@@ -1,0 +1,86 @@
+# 🤖 Delcom Price Agent — Telegram Avto-Javob Narx Boti
+
+Kompyuter jihozlari narxini so'ragan mijozlarga **avtomatik javob beruvchi** tizim.  
+Baza **Google Sheets (`Delcom Price Agent`) + Google Apps Script** ustida 24/7 bepul ishlaydi va 3 ta manbani har 1 soatda avtomatik yangilab turadi:
+
+1. **Telegram `@delcomuz` kanali** (`https://t.me/s/delcomuz`)
+2. **Age Computers** (Google Drive'dagi eng oxirgi `Price of Age Computers.xlsx` + `@agecomputer` Telegram kanali)
+3. **FortPro ostatka** (Gmail'dagi `FORT PRO TRADE <buzzshop@list.ru>` — `Остатки FortPro` xatlaridagi USD va UZS CSV fayllar)
+
+> **Maxfiylik:** Mijozlarga yuboriladigan javoblarda yetkazib beruvchilar nomi (`Delcom`, `Age Computers`, `FortPro`, ombor nomlari) **hech qachon ko'rsatilmaydi** — faqat siz belgilagan **ustama (%)** qo'shilgan tayyor sotuv narxi chiqadi.
+
+---
+
+## 📁 Loyiha tuzilmasi
+
+- `apps_script/Code.gs` — Google Apps Script asosiy dvigateli (baza sinxronizatsiyasi, qidiruv, ustama hisoblash, Telegram Business webhook va Userbot JSON API)
+- `apps_script/appsscript.json` — Apps Script manifesti (`Asia/Tashkent`)
+- `userbot/main.py` — Shaxsiy Telegram akkaunt (oddiy, Premium bo'lmagan) uchun yengil Telethon Userbot ko'prigi
+- `userbot/.env.example` — Userbot sozlamalari shabloni
+- `userbot/Dockerfile` — 24/7 VPS/Railway ishga tushirish uchun Docker fayl
+- `tests/test_apps_script.js` — Real baza bilan avtomatik test skripti
+
+---
+
+## 🚀 1-qadam: Google Apps Script ni ulash (5 daqiqa, 100% bepul)
+
+1. Google Drive'dagi **`Delcom Price Agent`** jadvalini oching.
+2. Yuqori menyudan **Extensions → Apps Script** (`Расширения → Apps Script`) ni bosing.
+3. Ochilgan `Code.gs` faylining ichini tozalab, `apps_script/Code.gs` kodini to'liq nusxalab qo'ying va **Save (Ctrl+S)** qiling.
+4. Yuqoridagi **Deploy → New deployment** tugmasini bosing:
+   - Type: **Web app**
+   - Execute as: **Me**
+   - Who has access: **Anyone**
+   - **Deploy** ni bosing va Google ruxsatlarini tasdiqlang.
+   - Chiqqan **Web app URL** ni nusxalab oling.
+5. `Delcom Price Agent` jadvalini yangilang (F5). Yuqorida **`🤖 Delcom Narx Bot`** menyusi chiqadi:
+   - **`🔄 Barcha bazalarni yangilash`** — birinchi sinxronizatsiyani ishga tushirish
+   - **`⏰ Avto-yangilashni yoqish (har 1 soat)`** — bazalar har soat avtomatik yangilanib turishi uchun
+   - **`🔑 API kalitini ko'rish / yaratish`** — Userbot uchun URL va API kalitni olish
+
+### ⚙️ Narx va ustamani boshqarish (`Settings` varag'i)
+
+Barcha sozlamalarni kodga tegmasdan to'g'ridan-to'g'ri **`Delcom Price Agent → Settings`** varag'idan o'zgartirishingiz mumkin:
+
+| Sozlama | Qiymat (misol) | Vazifasi |
+| --- | --- | --- |
+| `Ustama (%)` | `10` | Baza narxiga qo'shiladigan foyda foizi |
+| `USD kursi (UZS)` | `12900` | Dollar / so'm konvertatsiya kursi |
+| `Valyuta ko'rsatish` | `Ikkalasi` | `USD`, `UZS` yoki `Ikkalasi` (`$121 (≈ 1 561 000 so'm)`) |
+| `Manba ko'rsatish` | `OFF` | Yetkazib beruvchi nomlarini mijozlardan yashirish |
+| `Avto-javob holati` | `ON` | `OFF` qilsangiz, bot darhol to'xtaydi |
+
+---
+
+## 📱 2-qadam: Shaxsiy Telegram akkauntga ulash (2 ta usul)
+
+### A-usul: Telegram Premium bo'lsa — **100% serversiz (Telegram Business)**
+Hech qanday server yoki Python ishga tushirish shart emas!
+1. Telegramda `@BotFather` orqali yangi bot yarating (`/newbot`) va tokenini oling.
+2. `@BotFather` ichida: `/mybots` → botingiz → **Bot Settings → Business Mode → Turn on**.
+3. Google Sheets → **`🤖 Delcom Narx Bot` → `🔗 Telegram Webhook ulash`** orqali bot tokenini kiriting.
+4. Telefoningizdagi Telegramda: **Settings → Telegram Business → Chatbots** → o'z botingizni ulang.
+5. Tayyor! Shaxsiy lichkangizga narx so'rab yozganlarga Google Apps Script 24/7 bepul javob beradi.
+
+### B-usul: Oddiy (Premium bo'lmagan) Telegram akkaunt — **Telethon Userbot**
+`userbot/` papkasidagi yengil ko'prik orqali:
+1. [my.telegram.org](https://my.telegram.org) → **API development tools** dan `api_id` va `api_hash` oling.
+2. `userbot/.env.example` faylidan `.env` nusxa oling va to'ldiring:
+   - `TELEGRAM_API_ID`, `TELEGRAM_API_HASH`
+   - `APPS_SCRIPT_URL`, `APPS_SCRIPT_API_KEY` (Google Sheets menyusidan olinadi)
+3. Ishga tushiring:
+   ```bash
+   cd userbot
+   pip install -r requirements.txt
+   python main.py
+   ```
+4. Birinchi marta telefon raqamingiz va Telegram tasdiqlash kodini kiritasiz (sessiya faylga saqlanadi).
+
+#### Telegram "Избранное" (Saved Messages) buyruqlari:
+- `.bot on` — avto-javobni yoqish
+- `.bot off` — avto-javobni vaqtincha o'chirish
+- `.bot status` — holatni ko'rish
+- `.test i5 12400f` — mijozga qanday javob ketishini tekshirish
+- `.sync` — Delcom, Age va FortPro bazalarini darhol yangilash
+
+> **Xavfsizlik himoyasi:** Agar biror mijozga o'zingiz qo'lda javob yozsangiz, Userbot o'sha mijoz bilan 10 daqiqa davomida aralashmaydi. Oddiy "Salom / Rahmat / Ok" kabi xabarlarga esa javob yubormaydi.
