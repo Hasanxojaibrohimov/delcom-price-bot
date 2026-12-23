@@ -590,13 +590,14 @@ def build_pc_for_budget(
             "monitor": monitor, "keyboard": keyboard, "mouse": mouse,
         }
 
-        # 2) Trim if over budget (downgrade most expensive flexible slots first)
+        # 2) Trim if over budget (trim secondary parts FIRST before touching GPU/CPU!)
         def total_usd_of(s: Dict[str, Optional[ClassifiedPart]]) -> float:
             return sum(v.sell_usd for v in s.values() if v is not None)
 
-        trim_order = ["gpu", "cpu", "ram", "mb", "ssd", "case", "cooler", "monitor", "psu"]
-        for _ in range(12):
-            if total_usd_of(sel) <= budget_usd * 1.01:
+        trim_order = ["case", "cooler", "psu", "mb", "ssd", "monitor", "ram", "cpu", "gpu"]
+        for _ in range(40):
+            over = total_usd_of(sel) - budget_usd
+            if over <= 0:
                 break
             trimmed = False
             for slot in trim_order:
@@ -619,12 +620,18 @@ def build_pc_for_budget(
                 else:
                     alt_pool = pools[slot]
                 cheaper = [x for x in alt_pool if x.sell_usd < cur.sell_usd - 1]
-                if cheaper:
-                    # Step down to highest tier cheaper option
-                    cheaper.sort(key=lambda x: (-x.tier, -x.sell_usd, x.supplier_prio))
+                if not cheaper:
+                    continue
+                target_max = cur.sell_usd - over
+                fits = [x for x in cheaper if x.sell_usd <= target_max]
+                if fits:
+                    fits.sort(key=lambda x: (-x.tier, -x.sell_usd, x.supplier_prio))
+                    sel[slot] = fits[0]
+                else:
+                    cheaper.sort(key=lambda x: (x.sell_usd, x.supplier_prio))
                     sel[slot] = cheaper[0]
-                    trimmed = True
-                    break
+                trimmed = True
+                break
             if not trimmed:
                 break
 
@@ -634,7 +641,7 @@ def build_pc_for_budget(
         elif is_pro:
             upg_order = ["gpu", "cpu", "ram", "ssd", "cooler", "mb", "psu", "monitor", "case"]
         else:
-            upg_order = ["gpu", "cpu", "ssd", "ram", "monitor", "cooler", "mb", "case", "psu"]
+            upg_order = ["gpu", "cpu", "ssd", "ram", "monitor", "mb", "case", "cooler", "psu"]
 
         for _ in range(18):
             rem = budget_usd - total_usd_of(sel)
@@ -653,7 +660,7 @@ def build_pc_for_budget(
                     alt_pool = rams
                 elif slot == "psu":
                     rw = required_psu_watts(sel["cpu"], sel["gpu"])  # type: ignore[arg-type]
-                    alt_pool = [p for p in pools["psu"] if p.watts >= rw]
+                    alt_pool = [p for p in pools["psu"] if rw <= p.watts <= rw + 150]
                 elif slot == "cooler":
                     alt_pool = pools["cooler"]
                 elif slot == "case":
@@ -661,20 +668,20 @@ def build_pc_for_budget(
                 else:
                     alt_pool = pools[slot]
 
-                # Don't over-spend on PSU/Case/Cooler/Keyboard/Mouse beyond reasonable share
+                # Balanced share caps so budget goes into GPU/CPU/RAM/SSD, not oversized PSU/Cooler
                 slot_cap = budget_usd
                 if slot == "psu":
-                    slot_cap = max(budget_usd * 0.11, 70.0)
+                    slot_cap = max(budget_usd * 0.065, 50.0)
                 elif slot == "case":
-                    slot_cap = max(budget_usd * 0.10, 60.0)
+                    slot_cap = max(budget_usd * 0.065, 48.0)
                 elif slot == "cooler":
-                    slot_cap = max(budget_usd * 0.09, 45.0)
+                    slot_cap = max(budget_usd * (0.07 if budget_usd >= 2000 else 0.035), 25.0)
                 elif slot == "mb":
-                    slot_cap = max(budget_usd * 0.22, 120.0)
+                    slot_cap = max(budget_usd * (0.16 if budget_usd >= 2000 else 0.13), 85.0)
                 elif slot in ("keyboard", "mouse"):
                     slot_cap = min(budget_usd * 0.04, 65.0)
                 elif slot == "monitor":
-                    slot_cap = min(budget_usd * 0.28, 800.0)
+                    slot_cap = min(budget_usd * 0.26, 800.0)
 
                 better = [
                     x for x in alt_pool
