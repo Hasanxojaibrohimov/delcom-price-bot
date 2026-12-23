@@ -1,5 +1,6 @@
 """
-Catalog parsing, indexing, search, and customer-facing markup pricing engine.
+Catalog parsing, indexing, search, PC configuration quote calculator, and
+customer-facing markup pricing engine.
 Supports:
   1. Telegram @delcomuz channel posts
   2. Age Computers Excel ("Price of Age Computers.xlsx") + @agecomputer posts
@@ -62,7 +63,7 @@ KNOWN_BRANDS = [
     "Gamdias", "TRYX", "ID Cooling", "Maxsun", "Acer", "Dell", "Samsung", "LG", "BenQ",
     "Huawei", "Fujitsu", "TP-Link", "MikroTik", "Cortex", "APEX", "Premier", "Kingston",
     "Crucial", "WD", "Seagate", "Toshiba", "Epson", "Canon", "Xprinter", "Meetion",
-    "Manli", "Inno3D", "PNY", "HKC",
+    "Manli", "Inno3D", "PNY", "HKC", "Lexar", "Hiksemi", "Hikvision",
 ]
 
 HARDWARE_SYNONYMS: Dict[str, List[str]] = {
@@ -94,18 +95,24 @@ HARDWARE_SYNONYMS: Dict[str, List[str]] = {
     "blok": ["блок", "psu", "power"],
     "pitaniya": ["блок", "psu", "power"],
     "блок": ["блок", "psu", "power"],
+    "бп": ["блок", "psu", "power"],
+    "psu": ["блок", "psu", "power"],
     "plata": ["mb ", "motherboard", "плата", "материн"],
     "materinka": ["mb ", "motherboard", "плата", "материн"],
     "материнка": ["mb ", "motherboard", "плата"],
+    "mb": ["mb ", "motherboard", "плата"],
     "videokarta": ["rtx", "gtx", "radeon", "gpu", "geforce"],
     "vidyokarta": ["rtx", "gtx", "radeon", "gpu", "geforce"],
     "видеокарта": ["rtx", "gtx", "radeon", "gpu", "geforce"],
+    "gpu": ["rtx", "gtx", "radeon", "gpu", "geforce"],
     "protsessor": ["intel", "ryzen", "core", "cpu"],
     "prosessor": ["intel", "ryzen", "core", "cpu"],
     "pratsessor": ["intel", "ryzen", "core", "cpu"],
     "процессор": ["intel", "ryzen", "core", "cpu"],
+    "cpu": ["intel", "ryzen", "core", "cpu"],
     "operativka": ["ddr4", "ddr5", "ddr3", "ram", "dimm"],
     "озу": ["ddr4", "ddr5", "ddr3", "ram", "dimm"],
+    "ram": ["ddr4", "ddr5", "ddr3", "ram", "dimm"],
     "printer": ["принтер", "printer", "mfu"],
     "принтер": ["принтер", "printer", "mfu"],
     "kreslo": ["кресл", "chair"],
@@ -122,10 +129,79 @@ HARDWARE_SYNONYMS: Dict[str, List[str]] = {
     "sumka": ["сумка", "рюкзак", "bag", "backpack"],
 }
 
+# Prefix labels commonly used in PC configuration lists -> normalized category hint
+COMPONENT_LABEL_MAP: Dict[str, str] = {
+    "cpu": "cpu",
+    "protsessor": "cpu",
+    "prosessor": "cpu",
+    "pratsessor": "cpu",
+    "процессор": "cpu",
+    "проц": "cpu",
+    "mb": "mb",
+    "motherboard": "mb",
+    "plata": "mb",
+    "materinka": "mb",
+    "материнка": "mb",
+    "материнская плата": "mb",
+    "плата": "mb",
+    "ram": "ram",
+    "ozu": "ram",
+    "озу": "ram",
+    "operativka": "ram",
+    "оперативка": "ram",
+    "память": "ram",
+    "ssd": "ssd",
+    "nvme": "ssd",
+    "hdd": "hdd",
+    "xotira": "ssd",
+    "накопитель": "ssd",
+    "gpu": "gpu",
+    "vga": "gpu",
+    "videokarta": "gpu",
+    "vidyokarta": "gpu",
+    "видеокарта": "gpu",
+    "psu": "psu",
+    "bp": "psu",
+    "бп": "psu",
+    "blok": "psu",
+    "blok pitaniya": "psu",
+    "блок питания": "psu",
+    "case": "case",
+    "korpus": "case",
+    "keys": "case",
+    "корпус": "case",
+    "cooler": "cooler",
+    "kuler": "cooler",
+    "кулер": "cooler",
+    "охлаждение": "cooler",
+    "monitor": "monitor",
+    "manitor": "monitor",
+    "монитор": "monitor",
+    "keyboard": "klaviatura",
+    "klaviatura": "klaviatura",
+    "клавиатура": "klaviatura",
+    "mouse": "mishka",
+    "mishka": "mishka",
+    "мышь": "mishka",
+    "мышка": "mishka",
+}
+
+SYSTEM_KEYWORDS_RE = re.compile(
+    r"\b(ноутбук|notebook|laptop|macbook|aio|моноблок|all-in-one|server|сервер)\b",
+    re.I,
+)
+
+ACCESSORY_CASE_RE = re.compile(
+    r"\b(sleeve|bag|backpack|сумка|рюкзак|чехол|поверхность|powerbank)\b",
+    re.I,
+)
+
 FILLER_PHRASES = [
     "assalomu alaykum", "necha pul", "bor mi", "kerak edi", "olmoqchi edim",
     "aytib yuboring", "yozib yuboring", "bilmoqchi edim", "сколько стоит",
-    "есть ли", "в наличии",
+    "есть ли", "в наличии", "qancha bo'ladi", "qancha boladi", "hisoblab bering",
+    "xisoplab bering", "hisoblab ber", "xisoplab ber", "sborka qancha",
+    "konfiguratsiya", "konfugratsiya", "сборка сколько", "посчитайте",
 ]
 
 FILLER_WORDS = {
@@ -134,7 +210,9 @@ FILLER_WORDS = {
     "pul", "bormi", "mavjudmi", "kerak", "ayting", "сколько", "стоит", "цена",
     "цену", "подскажите", "нужен", "нужна", "нужно", "привет", "здравствуйте",
     "пожалуйста", "прайс", "va", "yoki", "bilan", "uchun", "и", "или", "на",
-    "по", "от", "до", "для", "the", "for", "with", "and",
+    "по", "от", "до", "для", "the", "for", "with", "and", "shu", "shuni",
+    "sborka", "сборка", "kompyuter", "компьютер", "pc", "пк", "hisobla",
+    "xisopla", "bo'ladi", "boladi", "jami", "итого",
 }
 
 CHITCHAT_RE = re.compile(
@@ -145,7 +223,8 @@ CHITCHAT_RE = re.compile(
 )
 
 PRICE_INTENT_RE = re.compile(
-    r"(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|цена|сколько|стоит|прайс|есть\s*ли|наличи|price|cost|buy|stock)",
+    r"(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|sborka|konfig|hisobla|xisopla|"
+    r"цена|сколько|стоит|прайс|сборка|посчита|есть\s*ли|наличи|price|cost|buy|stock)",
     re.I,
 )
 
@@ -196,7 +275,7 @@ def extract_brand(name: str) -> str:
 def is_hardware_keyword(tok: str) -> bool:
     if tok in HARDWARE_SYNONYMS:
         return True
-    if re.match(r"^(ssd|hdd|nvme|ddr\d|ram|cpu|gpu|psu|ups|rtx|gtx|rx|oled|ips|wifi|usb|hub|case|fan|aio|mac|macbook|iphone|ipad)$", tok):
+    if re.match(r"^(ssd|hdd|nvme|ddr\d|ram|cpu|gpu|psu|ups|rtx|gtx|rx|oled|ips|wifi|usb|hub|case|fan|aio|mac|macbook|iphone|ipad|mb)$", tok):
         return True
     return any(re.sub(r"[^a-z0-9]", "", b.lower()) == tok for b in KNOWN_BRANDS)
 
@@ -229,7 +308,6 @@ def parse_telegram_price_post(
     currency = "USD"
     price_type = "Kanal"
 
-    # Pattern 1: Wholesale price in parentheses
     m_opt = re.search(r"\((\d+(?:[.,]\d+)?)\s*(?:y\.?e\.?|у\.?е\.?|\$|usd)?\s*опт", text, re.I) or re.search(
         r"\(\s*опт\s*(\d+(?:[.,]\d+)?)\s*(?:y\.?e\.?|у\.?е\.?|\$|usd)?", text, re.I
     )
@@ -237,7 +315,6 @@ def parse_telegram_price_post(
         price = parse_number(m_opt.group(1))
         price_type = "Opt"
 
-    # Pattern 2: Standard USD / y.e. / у.е.
     if price <= 0:
         m_usd = re.search(
             r"(?:цена|narx|price)?[:\-\s]*(\d+(?:[.,]\d+)?)\s*(?:y\.?e\.?|у\.?е\.?|usd|\$)(?=$|[\s.,;:()!?\n])",
@@ -249,7 +326,6 @@ def parse_telegram_price_post(
             currency = "USD"
             price_type = "Kanal"
 
-    # Pattern 3: UZS
     if price <= 0:
         m_uzs = re.search(r"(\d[\d\s.,]{4,})\s*(?:сум|so'm|so‘m|uzs)(?=$|[\s.,;:()!?\n])", text, re.I)
         if m_uzs:
@@ -353,7 +429,6 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
                     out.append(row_vals)
             return out
 
-        # 1. Main Export sheet
         if "Export" in sheet_targets:
             for r in read_rows(sheet_targets["Export"]):
                 name = sanitize_title(r.get("A", ""))
@@ -378,7 +453,6 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
                     )
                 )
 
-        # 2. Extra audio brand sheets not in Export
         for sheet_name in ("Edifier", "Audio-technica", "Koss", "Fenda"):
             if sheet_name not in sheet_targets:
                 continue
@@ -500,6 +574,120 @@ def parse_fortpro_csv(raw_bytes: bytes, file_date: str = "") -> List[Product]:
 
 
 # ============================================================================
+# QUANTITY & CONFIGURATION LINE HELPERS
+# ============================================================================
+
+def extract_quantity(text: str) -> Tuple[int, str]:
+    """Extract optional item quantity (e.g. '2x DDR4 8GB', '5 ta FK10', 'DDR4 8GB x2')."""
+    s = text.strip()
+    qty = 1
+
+    # Leading: "2x ...", "2 x ...", "2*...", "2 ta ...", "2 dona ...", "2 шт ..."
+    m_lead = re.match(
+        r"^(\d{1,3})\s*(?:[xх×*]|ta|dona|шт\.?|pcs)\b[\s\-:]*",
+        s,
+        re.I,
+    )
+    if m_lead:
+        q = int(m_lead.group(1))
+        if 1 <= q <= 200:
+            qty = q
+            s = s[m_lead.end():].strip()
+            return qty, s
+
+    # Trailing: "... x2", "... 2x", "... 2 ta", "... 2 dona", "... 2 шт"
+    m_trail = re.search(
+        r"[\s\-]+(?:[xх×*]\s*(\d{1,3})|(\d{1,3})\s*(?:[xх×*]|ta|dona|шт\.?|pcs))$",
+        s,
+        re.I,
+    )
+    if m_trail:
+        q = int(m_trail.group(1) or m_trail.group(2))
+        if 1 <= q <= 200:
+            qty = q
+            s = s[:m_trail.start()].strip()
+            return qty, s
+
+    return qty, s
+
+
+def split_config_lines(raw_text: str) -> List[str]:
+    """Split a message into candidate configuration lines (multi-line or inline '+' / ';')."""
+    raw_lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+    if len(raw_lines) >= 2:
+        # Also split any line containing multiple '+' components like "i5 12400f + H610M"
+        expanded: List[str] = []
+        for ln in raw_lines:
+            if ln.count("+") >= 2 and not re.search(r"80\+", ln):
+                expanded.extend(p.strip() for p in re.split(r"\s+\+\s+", ln) if p.strip())
+            else:
+                expanded.append(ln)
+        return expanded
+
+    # Single line with inline separators: "i5 12400f + H610M + 16gb ddr4 + rtx 5060"
+    single = raw_lines[0] if raw_lines else ""
+    if single.count(" + ") >= 1 and not re.search(r"80\+\s", single):
+        parts = [p.strip() for p in re.split(r"\s+\+\s+", single) if p.strip()]
+        if len(parts) >= 2:
+            return parts
+    if single.count(";") >= 1:
+        parts = [p.strip() for p in single.split(";") if p.strip()]
+        if len(parts) >= 2:
+            return parts
+    if single.count(",") >= 2:
+        parts = [p.strip() for p in single.split(",") if p.strip()]
+        if len(parts) >= 3:
+            return parts
+    return raw_lines
+
+
+def parse_component_line(line: str) -> Tuple[int, Optional[str], str, str]:
+    """
+    Parse one configuration line.
+    Returns: (qty, category_hint, display_raw, search_query_text)
+    """
+    s = line.strip()
+    # Remove leading bullet or list numbering ("1.", "2)", "-", "•", "*")
+    s = re.sub(r"^(?:\d{1,2}\s*[.)]\s*|[-•*▪️▫️✅🔹🔸➤]+\s*)", "", s).strip()
+    display_raw = s
+
+    category_hint: Optional[str] = None
+    # Check for explicit component label prefix like "CPU: i5 12400f" or "БП - 650W"
+    m_lbl = re.match(r"^([a-zа-яё\s]{2,20})\s*[:\-–—]\s*(.+)$", s, re.I)
+    if m_lbl:
+        lbl_key = re.sub(r"\s+", " ", m_lbl.group(1).strip().lower())
+        if lbl_key in COMPONENT_LABEL_MAP:
+            category_hint = COMPONENT_LABEL_MAP[lbl_key]
+            s = m_lbl.group(2).strip()
+
+    qty, s = extract_quantity(s)
+
+    # Infer category hint if not explicitly labeled
+    low = s.lower()
+    if category_hint is None:
+        if re.search(r"\b(i[3579][\-\s]?\d{4,5}|ryzen\s*[3579]|core\s*ultra|pentium|celeron)\b", low):
+            category_hint = "cpu"
+        elif re.search(r"\b([hbzx]\d{3}m?|a\d{3}m?|mb|motherboard|plata|materinka|материн)\b", low):
+            category_hint = "mb"
+        elif re.search(r"\b(ddr[345]|ram|operativka|озу|sodimm|dimm)\b", low):
+            category_hint = "ram"
+        elif re.search(r"\b(ssd|nvme|m\.?2|sata)\b", low):
+            category_hint = "ssd"
+        elif re.search(r"\b(rtx|gtx|rx\s*\d{3,4}|radeon|geforce|videokarta|vidyokarta|видеокарта)\b", low):
+            category_hint = "gpu"
+        elif re.search(r"\b(\d{3,4}\s*w|psu|blok|pitaniya|блок|бп)\b", low):
+            category_hint = "psu"
+        elif re.search(r"\b(korpus|keys|корпус|case)\b", low):
+            category_hint = "case"
+        elif re.search(r"\b(kuler|cooler|кулер|водян|aio)\b", low):
+            category_hint = "cooler"
+        elif re.search(r"\b(monitor|manitor|монитор)\b", low):
+            category_hint = "monitor"
+
+    return qty, category_hint, display_raw, s
+
+
+# ============================================================================
 # SEARCH & CUSTOMER REPLY ENGINE
 # ============================================================================
 
@@ -577,15 +765,24 @@ class CatalogStore:
             return {"should_reply": False, "reason": "auto_reply_disabled", "matches_count": 0, "reply": ""}
 
         text = str(raw_message or "").strip()
-        if len(text) < 2 or len(text) > 400:
+        if len(text) < 2 or len(text) > 1500:
             return {"should_reply": False, "reason": "invalid_length", "matches_count": 0, "reply": ""}
 
         clean_chitchat = re.sub(r"[!?.,\s]+", " ", text.lower()).strip()
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
 
+        # 1) Check if this is a multi-item / PC configuration quote request
+        config_lines = split_config_lines(text)
+        if 2 <= len(config_lines) <= 15:
+            config_res = self._try_handle_configuration(config_lines)
+            if config_res is not None:
+                return config_res
+
+        # 2) Standard single-item price lookup
         has_price_intent = bool(PRICE_INTENT_RE.search(text))
-        cleaned = self._extract_query(text)
+        qty, stripped_qty_text = extract_quantity(text)
+        cleaned = self._extract_query(stripped_qty_text)
         tokens = [w for w in cleaned.split() if len(w) >= 2]
         if not tokens:
             return {"should_reply": False, "reason": "no_tokens", "matches_count": 0, "reply": ""}
@@ -594,14 +791,85 @@ class CatalogStore:
         if not has_price_intent and not has_model_like:
             return {"should_reply": False, "reason": "not_hardware_query", "matches_count": 0, "reply": ""}
 
-        matches = self._search(cleaned, tokens)
+        _, cat_hint, _, _ = parse_component_line(stripped_qty_text)
+        matches = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False)
         if not matches:
             return {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""}
 
-        reply = self._format_customer_reply(matches)
+        reply = self._format_customer_reply(matches, qty=qty)
         return {
             "should_reply": True,
             "matches_count": len(matches),
+            "reply": reply,
+        }
+
+    def _try_handle_configuration(self, lines: List[str]) -> Optional[Dict[str, object]]:
+        """Evaluate multi-line or '+'-separated PC configuration / multi-item list."""
+        parsed_entries = []
+        desktop_signals = 0
+
+        for ln in lines:
+            clean_cc = re.sub(r"[!?.,\s]+", " ", ln.lower()).strip()
+            if not clean_cc or CHITCHAT_RE.match(clean_cc):
+                continue
+
+            qty, cat_hint, display_raw, body = parse_component_line(ln)
+            cleaned = self._extract_query(body)
+            tokens = [w for w in cleaned.split() if len(w) >= 2]
+
+            # If line only had a category keyword like "korpus" or "Case: korpus"
+            if not tokens and cat_hint:
+                tokens = [cat_hint]
+                cleaned = cat_hint
+
+            if not tokens:
+                continue
+
+            # Ignore pure intro lines like "Assalomu alaykum, shu sborka qancha bo'ladi?"
+            has_hw = any(bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens)
+            if not has_hw and cat_hint is None:
+                continue
+
+            if cat_hint in ("cpu", "mb", "psu", "case", "gpu"):
+                desktop_signals += 1
+
+            parsed_entries.append((qty, cat_hint, display_raw, cleaned, tokens))
+
+        if len(parsed_entries) < 2:
+            return None
+
+        is_desktop_build = desktop_signals >= 2
+        matched_rows: List[Tuple[int, Product, str]] = []
+        unmatched_labels: List[str] = []
+
+        for qty, cat_hint, display_raw, cleaned, tokens in parsed_entries:
+            # Add category hint token if useful (e.g. "PSU: 650W" -> search includes "psu")
+            search_tokens = list(tokens)
+            if cat_hint in ("psu", "mb", "case", "cooler", "monitor", "ssd") and cat_hint not in search_tokens:
+                if not any(t in HARDWARE_SYNONYMS and cat_hint in t for t in search_tokens):
+                    search_tokens.append(cat_hint)
+
+            candidates = self._search(
+                cleaned,
+                search_tokens,
+                category_hint=cat_hint,
+                is_desktop_build=is_desktop_build,
+                limit=3,
+            )
+            if candidates:
+                matched_rows.append((qty, candidates[0], display_raw))
+            else:
+                unmatched_labels.append(display_raw)
+
+        # Require at least 2 matched components to treat as a configuration quote
+        if len(matched_rows) < 2:
+            return None
+
+        reply = self._format_config_reply(matched_rows, unmatched_labels)
+        return {
+            "should_reply": True,
+            "matches_count": len(matched_rows),
+            "is_config": True,
             "reply": reply,
         }
 
@@ -621,13 +889,88 @@ class CatalogStore:
             if re.search(prefix + esc + suffix, haystack, re.I):
                 return True
             clean_tok = re.sub(r"[^a-z0-9а-яё]", "", tok, flags=re.I)
-            if len(clean_tok) >= 4:
+            if len(clean_tok) >= 3:
                 esc_c = re.escape(clean_tok)
+                pre_c = r"(?:^|[^0-9])" if re.match(r"^\d", clean_tok) else ""
                 suf_c = r"(?:$|[^0-9])" if re.search(r"\d$", clean_tok) else ""
-                if re.search(esc_c + suf_c, compact_hay, re.I):
+                if re.search(pre_c + esc_c + suf_c, compact_hay, re.I):
                     return True
             return False
         return tok in haystack
+
+    def _category_adjustment(
+        self,
+        p: Product,
+        category_hint: Optional[str],
+        cleaned_query: str,
+        is_desktop_build: bool,
+    ) -> float:
+        """Apply domain-aware adjustments so PC component queries pick real components, not laptops/sleeves."""
+        if not category_hint:
+            return 1.0
+
+        txt = p.search_text
+        q_low = cleaned_query.lower()
+
+        # Component categories should NOT pick full laptops / AIO monoblocks / servers
+        if category_hint in ("cpu", "mb", "ram", "ssd", "hdd", "gpu", "psu", "cooler", "case"):
+            if SYSTEM_KEYWORDS_RE.search(txt) and not SYSTEM_KEYWORDS_RE.search(q_low):
+                return 0.35
+
+        if category_hint == "cpu":
+            if re.search(r"\b(intel|ryzen|core|lga\d{4}|am[45]|oem|box)\b", txt) and "mb " not in txt:
+                return 1.15
+            if "mb " in txt or "корпус" in txt or "кулер" in txt:
+                return 0.40
+
+        elif category_hint == "mb":
+            if re.search(r"(\bmb\b|motherboard|материн|плата)", txt):
+                return 1.15
+            return 0.50
+
+        elif category_hint == "ram":
+            if "mb " in txt or "rtx" in txt or "gtx" in txt or "ssd" in txt:
+                return 0.35
+            if is_desktop_build and "sodimm" in txt and "sodimm" not in q_low and "nout" not in q_low:
+                return 0.78
+            if re.search(r"\bddr[345]\b", txt):
+                return 1.12
+
+        elif category_hint == "ssd":
+            if re.search(r"\b(ssd|nvme|m\.2)\b", txt):
+                return 1.12
+            return 0.45
+
+        elif category_hint == "gpu":
+            if re.search(r"\b(rtx|gtx|radeon|geforce|gddr)\b", txt):
+                return 1.12
+            return 0.45
+
+        elif category_hint == "psu":
+            if re.search(r"(блок\s+питан|power\s+supply|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro)", txt):
+                return 1.15
+            if re.search(r"\b(ups|ибп|корпус)\b", txt):
+                return 0.40
+
+        elif category_hint == "case":
+            if ACCESSORY_CASE_RE.search(txt):
+                return 0.25
+            if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh)", txt):
+                return 1.12
+            return 0.45
+
+        elif category_hint == "cooler":
+            if "корпус" in txt and "кулер" in txt:
+                return 0.45
+            if re.search(r"(кулер|cooler|aio\s+liquid|fan)", txt):
+                return 1.12
+
+        elif category_hint == "monitor":
+            if re.search(r"(монитор|monitor|display)", txt):
+                return 1.12
+            return 0.45
+
+        return 1.0
 
     def _score_product(
         self,
@@ -635,9 +978,13 @@ class CatalogStore:
         tokens: List[str],
         compact_query: str,
         requested_brands: List[str],
+        category_hint: Optional[str] = None,
+        cleaned_query: str = "",
+        is_desktop_build: bool = False,
     ) -> float:
         if len(compact_query) >= 4 and p.compact_model and p.compact_model == compact_query:
-            return 1.0
+            adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)
+            return min(1.0, 1.0 * adj)
 
         matched_w = 0.0
         total_w = 0.0
@@ -666,9 +1013,19 @@ class CatalogStore:
         if numeric_tokens and not any(self._token_matches(t, p.search_text, p.compact_text) for t in numeric_tokens):
             score *= 0.30
 
+        adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)
+        score = min(1.0, score * adj)
         return score
 
-    def _search(self, cleaned_query: str, tokens: List[str]) -> List[Product]:
+    def _search(
+        self,
+        cleaned_query: str,
+        tokens: List[str],
+        category_hint: Optional[str] = None,
+        is_desktop_build: bool = False,
+        limit: Optional[int] = None,
+    ) -> List[Product]:
+        max_out = limit if limit is not None else self.max_results
         compact_q = re.sub(r"[^a-z0-9а-яё]", "", cleaned_query.lower(), flags=re.I)
         requested_brands = [
             b.lower()
@@ -680,10 +1037,20 @@ class CatalogStore:
         for p in self.all_products():
             if p.price <= 0:
                 continue
-            sc = self._score_product(p, tokens, compact_q, requested_brands)
+            sc = self._score_product(
+                p,
+                tokens,
+                compact_q,
+                requested_brands,
+                category_hint=category_hint,
+                cleaned_query=cleaned_query,
+                is_desktop_build=is_desktop_build,
+            )
             if sc >= self.min_score:
                 prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
-                scored.append((sc, prio, p.price, p))
+                # Normalize price to USD for fair tie-breaking
+                norm_price = p.price / self.usd_rate if p.currency == "UZS" else p.price
+                scored.append((sc, prio, norm_price, p))
 
         if not scored:
             return []
@@ -702,36 +1069,43 @@ class CatalogStore:
                 continue
             seen.add(dkey)
             unique.append(prod)
-            if len(unique) >= self.max_results:
+            if len(unique) >= max_out:
                 break
         return unique
 
-    def format_final_price(self, base_price: float, currency: str) -> str:
+    def compute_unit_prices(self, base_price: float, currency: str) -> Tuple[float, int]:
+        """Return exact customer-facing (final_usd, final_uzs) for one unit."""
         mult = 1.0 + (self.markup_percent / 100.0)
         cur = currency.upper()
-        mode = self.currency_display.lower()
 
         if cur == "UZS":
             final_uzs = round_to_thousand(base_price * mult)
-            approx_usd = math.ceil(final_uzs / self.usd_rate)
-            if mode == "usd":
-                return f"${format_int(approx_usd)}"
-            if mode == "uzs":
-                return f"{format_int(final_uzs)} so'm"
-            return f"{format_int(final_uzs)} so'm (≈ ${format_int(approx_usd)})"
+            approx_usd = float(math.ceil(final_uzs / self.usd_rate))
+            return approx_usd, final_uzs
 
         raw_usd = base_price * mult
         final_usd = math.ceil(raw_usd * 2.0) / 2.0 if raw_usd < 20 else float(math.ceil(raw_usd))
         final_uzs = round_to_thousand(final_usd * self.usd_rate)
-        usd_label = f"${format_int(final_usd)}" if final_usd.is_integer() else f"${final_usd:.1f}"
+        return final_usd, final_uzs
+
+    def format_money(self, usd_amount: float, uzs_amount: int, base_currency: str = "USD") -> str:
+        mode = self.currency_display.lower()
+        usd_label = f"${format_int(usd_amount)}" if float(usd_amount).is_integer() else f"${usd_amount:.1f}"
+        uzs_label = f"{format_int(uzs_amount)} so'm"
 
         if mode == "usd":
             return usd_label
         if mode == "uzs":
-            return f"{format_int(final_uzs)} so'm"
-        return f"{usd_label} (≈ {format_int(final_uzs)} so'm)"
+            return uzs_label
+        if base_currency.upper() == "UZS":
+            return f"{uzs_label} (≈ {usd_label})"
+        return f"{usd_label} (≈ {uzs_label})"
 
-    def _format_customer_reply(self, matches: List[Product]) -> str:
+    def format_final_price(self, base_price: float, currency: str) -> str:
+        final_usd, final_uzs = self.compute_unit_prices(base_price, currency)
+        return self.format_money(final_usd, final_uzs, base_currency=currency)
+
+    def _format_customer_reply(self, matches: List[Product], qty: int = 1) -> str:
         lines: List[str] = []
         if len(matches) == 1:
             lines.append("Assalomu alaykum! Mana so'ralgan mahsulot narxi:\n")
@@ -740,11 +1114,56 @@ class CatalogStore:
 
         for idx, item in enumerate(matches, 1):
             clean_title = strip_supplier_artifacts(item.name)
-            price_str = self.format_final_price(item.price, item.currency)
+            unit_usd, unit_uzs = self.compute_unit_prices(item.price, item.currency)
+            price_str = self.format_money(unit_usd, unit_uzs, base_currency=item.currency)
             prefix = f"{idx}. " if len(matches) > 1 else "• "
             lines.append(f"{prefix}{clean_title}")
-            lines.append(f"   💰 Narxi: {price_str}")
+            if qty > 1:
+                tot_str = self.format_money(unit_usd * qty, unit_uzs * qty, base_currency=item.currency)
+                lines.append(f"   💰 Narxi: {price_str} ({qty} dona = {tot_str})")
+            else:
+                lines.append(f"   💰 Narxi: {price_str}")
             lines.append("   ✅ Mavjud")
+
+        lines.append("\nBuyurtma berish yoki qo'shimcha ma'lumot uchun yozishingiz mumkin.")
+        return "\n".join(lines)
+
+    def _format_config_reply(
+        self,
+        matched_rows: List[Tuple[int, Product, str]],
+        unmatched_labels: List[str],
+    ) -> str:
+        lines: List[str] = ["Assalomu alaykum! Mana so'ralgan konfiguratsiya bo'yicha hisob-kitob:\n"]
+        total_usd = 0.0
+        total_uzs = 0
+
+        for idx, (qty, prod, _raw) in enumerate(matched_rows, 1):
+            clean_title = strip_supplier_artifacts(prod.name)
+            unit_usd, unit_uzs = self.compute_unit_prices(prod.price, prod.currency)
+            line_usd = unit_usd * qty
+            line_uzs = unit_uzs * qty
+            total_usd += line_usd
+            total_uzs += line_uzs
+
+            qty_prefix = f"{qty}× " if qty > 1 else ""
+            lines.append(f"{idx}. {qty_prefix}{clean_title}")
+            if qty > 1:
+                unit_str = self.format_money(unit_usd, unit_uzs, base_currency=prod.currency)
+                line_str = self.format_money(line_usd, line_uzs, base_currency=prod.currency)
+                lines.append(f"   💰 {qty} × {unit_str} = {line_str}")
+            else:
+                lines.append(f"   💰 {self.format_money(unit_usd, unit_uzs, base_currency=prod.currency)}")
+
+        lines.append("\n━━━━━━━━━━━━━━")
+        total_str = self.format_money(total_usd, total_uzs, base_currency="USD")
+        if unmatched_labels:
+            lines.append(f"🧮 Topilganlar jami: {total_str}")
+            lines.append("❓ Aniqlashtiriladi (bazada topilmadi):")
+            for lbl in unmatched_labels:
+                lines.append(f"   • {lbl}")
+        else:
+            lines.append(f"🧮 Jami: {total_str}")
+            lines.append("✅ Barcha qismlar mavjud")
 
         lines.append("\nBuyurtma berish yoki qo'shimcha ma'lumot uchun yozishingiz mumkin.")
         return "\n".join(lines)

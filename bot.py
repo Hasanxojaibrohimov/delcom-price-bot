@@ -412,8 +412,8 @@ async def main() -> None:
                 else:
                     await event.reply("⚠️ Variantlar: `.valyuta usd`, `.valyuta uzs`, `.valyuta ikkalasi`")
                 return
-            if low.startswith(".test "):
-                q = text[6:].strip()
+            if low.startswith(".test ") or low.startswith(".test\n"):
+                q = text[5:].strip()
                 res = store.handle_query(q)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"🧪 Mijozga ketadigan javob:\n\n{res['reply']}")
