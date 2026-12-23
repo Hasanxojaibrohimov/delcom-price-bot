@@ -59,10 +59,10 @@ PORT = int(os.environ.get("PORT", "8080"))
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
-OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "600"))
-CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "5"))
-MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "1.2"))
-MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "2.5"))
+OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
+CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
+MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
+MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
 last_owner_reply: Dict[int, float] = {}
@@ -446,14 +446,23 @@ async def main() -> None:
         chat_id = event.chat_id
         now = time.time()
 
-        if now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
+        if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
             logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
             return
 
         if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
+            logger.info("Skipping chat %s (cooldown)", chat_id)
             return
 
         res = store.handle_query(text)
+        logger.info(
+            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s",
+            chat_id,
+            len(text),
+            res["should_reply"],
+            res.get("reason", "matched"),
+            res["matches_count"],
+        )
         if not res["should_reply"] or not res["reply"]:
             return
 
