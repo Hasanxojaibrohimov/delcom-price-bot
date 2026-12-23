@@ -1,0 +1,716 @@
+"""
+Aidelcom Mini App & Admin Panel HTTP API Routes (aiohttp).
+
+Mounted directly onto the existing bot.py aiohttp application so the Mini App
+shares the live CatalogStore, markup/USD rate settings, and active Telethon
+connection for instant Telegram order alerts.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+import aiohttp
+from aiohttp import web
+
+from catalog import CatalogStore, format_int
+from miniapp_db import (
+    ALL_BUILDER_SLOTS,
+    CATEGORIES,
+    CORE_SLOTS,
+    MiniAppStorage,
+    VALID_ORDER_STATUSES,
+    build_auto_presets,
+    build_catalog_items,
+    check_build_compatibility,
+)
+
+logger = logging.getLogger("delcom-miniapp")
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+STATIC_DIR = WEB_DIR / "static"
+
+
+class MiniAppContext:
+    def __init__(
+        self,
+        store: CatalogStore,
+        storage: MiniAppStorage,
+        tg_client: Any = None,
+        sync_callback: Optional[Callable[[], Awaitable[Dict[str, int]]]] = None,
+        bot_api_key: str = "",
+    ) -> None:
+        self.store = store
+        self.storage = storage
+        self.tg_client = tg_client
+        self.sync_callback = sync_callback
+        self.bot_api_key = bot_api_key
+        self._mutation_ver = 0
+        self._cache_key: Optional[tuple] = None
+        self._cached_public_items: List[Dict[str, Any]] = []
+        self._cached_by_id: Dict[str, Dict[str, Any]] = {}
+        self._cached_presets: List[Dict[str, Any]] = []
+        self._admin_cache_key: Optional[tuple] = None
+        self._cached_admin_items: List[Dict[str, Any]] = []
+
+    def bump_version(self) -> None:
+        self._mutation_ver += 1
+
+    def _state_key(self) -> tuple:
+        counts = self.store.counts()
+        return (
+            self._mutation_ver,
+            counts.get("total", 0),
+            tuple(sorted((self.store.last_sync or {}).items())),
+            self.store.usd_rate,
+            self.store.markup_percent,
+            self.store.currency_display,
+        )
+
+    def get_public_catalog(self) -> tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]], List[Dict[str, Any]]]:
+        key = self._state_key()
+        if self._cache_key != key:
+            items = build_catalog_items(self.store, self.storage, include_admin_fields=False, include_hidden=False)
+            by_id = {it["id"]: it for it in items}
+            presets = build_auto_presets(items)
+            self._cached_public_items = items
+            self._cached_by_id = by_id
+            self._cached_presets = presets
+            self._cache_key = key
+        return self._cached_public_items, self._cached_by_id, self._cached_presets
+
+    def get_admin_catalog(self) -> List[Dict[str, Any]]:
+        key = self._state_key()
+        if self._admin_cache_key != key:
+            self._cached_admin_items = build_catalog_items(
+                self.store, self.storage, include_admin_fields=True, include_hidden=True
+            )
+            self._admin_cache_key = key
+        return self._cached_admin_items
+
+    def check_admin_auth(self, request: web.Request) -> bool:
+        settings = self.storage.get_settings()
+        pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
+        if not pin:
+            return True
+        hdr_pin = (request.headers.get("X-Admin-Pin") or "").strip()
+        if hdr_pin and hdr_pin == pin:
+            return True
+        if self.bot_api_key:
+            auth = request.headers.get("Authorization", "")
+            key = request.headers.get("X-API-Key", "")
+            if auth == f"Bearer {self.bot_api_key}" or key == self.bot_api_key:
+                return True
+        return False
+
+    async def notify_order_telegram(self, order: Dict[str, Any]) -> None:
+        """Send instant formatted order notification to Telegram (Saved Messages and/or Bot API)."""
+        lines = [
+            f"🛒 YANGI BUYURTMA #{order['order_no']}",
+            "━━━━━━━━━━━━━━",
+            f"👤 Mijoz: {order.get('customer_name') or 'Mehmon'}"
+            + (f" (@{order['tg_username']})" if order.get("tg_username") else ""),
+            f"📞 Telefon: {order['phone']}",
+        ]
+        if order.get("address"):
+            lines.append(f"📍 Manzil: {order['address']}")
+        if order.get("location_lat") is not None and order.get("location_lng") is not None:
+            lat, lng = order["location_lat"], order["location_lng"]
+            lines.append(f"🗺 Xarita: https://maps.google.com/?q={lat},{lng}")
+        if order.get("note"):
+            lines.append(f"📝 Izoh: {order['note']}")
+        lines.append(
+            "🛠 Yig'ish + Windows: " + ("Bepul qo'shilgan ✅" if order.get("include_assembly") else "Kerak emas")
+        )
+        lines.append("\n📦 Mahsulotlar:")
+        for idx, it in enumerate(order.get("items") or [], 1):
+            qty = int(it.get("qty", 1))
+            line_uzs = int(it.get("price_uzs", 0)) * qty
+            lines.append(f"{idx}. {qty}× {it['name']} — {format_int(line_uzs)} so'm")
+        lines.append("━━━━━━━━━━━━━━")
+        lines.append(
+            f"💰 JAMI: {format_int(order['total_uzs'])} so'm (${order['total_usd']:g} · kurs {int(order['usd_rate'])})"
+        )
+        text = "\n".join(lines)
+
+        # 1. Telethon active session -> Saved Messages ("me")
+        if self.tg_client is not None:
+            try:
+                if self.tg_client.is_connected():
+                    await self.tg_client.send_message("me", text)
+                    logger.info("Sent order %s notification to Telegram Saved Messages", order["order_no"])
+            except Exception as exc:
+                logger.error("Failed sending Telethon order notification: %s", exc)
+
+        # 2. Optional Telegram Bot API -> configured admin_chat_id
+        settings = self.storage.get_settings()
+        bot_token = (settings.get("tg_bot_token") or os.environ.get("TG_BOT_TOKEN") or "").strip()
+        chat_id = (settings.get("admin_chat_id") or os.environ.get("ADMIN_CHAT_ID") or "").strip()
+        if bot_token and chat_id:
+            url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(
+                        url,
+                        json={"chat_id": chat_id, "text": text, "disable_web_page_preview": True},
+                        timeout=aiohttp.ClientTimeout(total=10),
+                    ) as resp:
+                        if resp.status == 200:
+                            logger.info("Sent order %s via Bot API to chat %s", order["order_no"], chat_id)
+                        else:
+                            body = await resp.text()
+                            logger.warning("Bot API notify status=%s body=%s", resp.status, body[:200])
+            except Exception as exc:
+                logger.error("Failed Bot API order notification: %s", exc)
+
+
+def _public_settings(store: CatalogStore, storage: MiniAppStorage) -> Dict[str, Any]:
+    s = storage.get_settings()
+    return {
+        "store_name": s.get("store_name", "Aidelcom"),
+        "phone_1": s.get("phone_1", ""),
+        "phone_2": s.get("phone_2", ""),
+        "work_hours": s.get("work_hours", "Har kuni 10:00 - 20:00"),
+        "work_hours_ru": s.get("work_hours_ru", "Ежедневно 10:00 - 20:00"),
+        "telegram_handle": s.get("telegram_handle", "@delcomuz"),
+        "store_address_uz": s.get("store_address_uz", ""),
+        "store_address_ru": s.get("store_address_ru", ""),
+        "installment_months": int(s.get("installment_months") or 12),
+        "installment_markup_pct": float(s.get("installment_markup_pct") or 24),
+        "usd_rate": store.usd_rate,
+        "markup_percent": store.markup_percent,
+        "currency_display": store.currency_display,
+    }
+
+
+def _select_popular(items: List[Dict[str, Any]], limit: int = 20) -> List[Dict[str, Any]]:
+    featured = [i for i in items if i.get("featured") and i.get("in_stock")]
+    if len(featured) >= limit:
+        return featured[:limit]
+    seen = {i["id"] for i in featured}
+    out = list(featured)
+    preferred_cats = ["gpu", "cpu", "mb", "ram", "ssd", "monitor", "case", "psu", "cooler", "keyboard", "mouse", "headset"]
+    by_cat: Dict[str, List[Dict[str, Any]]] = {c: [] for c in preferred_cats}
+    for it in items:
+        if it["id"] in seen or not it.get("in_stock"):
+            continue
+        if it["category"] in by_cat and it["price_usd"] >= 15:
+            by_cat[it["category"]].append(it)
+    for c in preferred_cats:
+        by_cat[c].sort(key=lambda x: x["price_usd"])
+    # Round-robin pick mid-range popular parts across categories
+    idx_map = {c: max(0, len(by_cat[c]) // 3) for c in preferred_cats}
+    while len(out) < limit:
+        added = False
+        for c in preferred_cats:
+            arr = by_cat[c]
+            pos = idx_map[c]
+            if pos < len(arr):
+                out.append(arr[pos])
+                idx_map[c] = pos + 1
+                added = True
+                if len(out) >= limit:
+                    break
+        if not added:
+            break
+    return out[:limit]
+
+
+def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
+    # -----------------------------------------------------------------------
+    # HTML & Static Assets
+    # -----------------------------------------------------------------------
+    async def serve_index(_request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(WEB_DIR / "index.html")
+
+    async def serve_admin(_request: web.Request) -> web.StreamResponse:
+        return web.FileResponse(WEB_DIR / "admin.html")
+
+    app.router.add_get("/", serve_index)
+    app.router.add_get("/app", serve_index)
+    app.router.add_get("/app/", serve_index)
+    app.router.add_get("/admin", serve_admin)
+    app.router.add_get("/admin/", serve_admin)
+    if STATIC_DIR.exists():
+        app.router.add_static("/static/", path=str(STATIC_DIR), name="static")
+
+    # -----------------------------------------------------------------------
+    # Public Mini App API
+    # -----------------------------------------------------------------------
+    async def api_bootstrap(_request: web.Request) -> web.Response:
+        items, by_id, presets = ctx.get_public_catalog()
+        cat_counts: Dict[str, int] = {}
+        for it in items:
+            cat_counts[it["category"]] = cat_counts.get(it["category"], 0) + 1
+
+        categories_out = [
+            {**c, "count": cat_counts.get(c["id"], 0)}
+            for c in CATEGORIES
+            if cat_counts.get(c["id"], 0) > 0 or c["id"] in CORE_SLOTS
+        ]
+
+        # Builder pools (sorted: featured desc, in_stock desc, price asc)
+        builder_pool: Dict[str, List[Dict[str, Any]]] = {s: [] for s in ALL_BUILDER_SLOTS}
+        for it in items:
+            cat = it["category"]
+            if cat in builder_pool and it.get("builder_eligible"):
+                builder_pool[cat].append(it)
+        for s, arr in builder_pool.items():
+            arr.sort(key=lambda x: (not x.get("featured", False), not x.get("in_stock", True), x["price_usd"]))
+
+        # Enrich presets with resolved item objects + compatibility/FPS
+        presets_out = []
+        for pr in presets:
+            resolved = {k: by_id.get(v) for k, v in pr["slots"].items()}
+            comp = check_build_compatibility(resolved)
+            presets_out.append(
+                {
+                    **pr,
+                    "parts": resolved,
+                    "compatibility": comp,
+                }
+            )
+
+        return web.json_response(
+            {
+                "ok": True,
+                "settings": _public_settings(ctx.store, ctx.storage),
+                "total_products": len(items),
+                "categories": categories_out,
+                "presets": presets_out,
+                "builder_pool": builder_pool,
+                "popular": _select_popular(items, limit=20),
+            }
+        )
+
+    async def api_products(request: web.Request) -> web.Response:
+        items, _by_id, _presets = ctx.get_public_catalog()
+        q = (request.query.get("q") or "").strip().lower()
+        cat = (request.query.get("category") or "all").strip().lower()
+        in_stock_only = request.query.get("in_stock") in ("1", "true", "yes")
+        builder_slot = (request.query.get("builder_slot") or "").strip().lower()
+        sort_by = (request.query.get("sort") or "recommended").strip().lower()
+        page = max(1, int(request.query.get("page") or 1))
+        limit = min(100, max(1, int(request.query.get("limit") or 24)))
+
+        filtered = items
+        if builder_slot and builder_slot in ALL_BUILDER_SLOTS:
+            filtered = [i for i in filtered if i["category"] == builder_slot and i.get("builder_eligible")]
+        elif cat and cat != "all":
+            filtered = [i for i in filtered if i["category"] == cat]
+
+        if in_stock_only:
+            filtered = [i for i in filtered if i.get("in_stock")]
+
+        if q:
+            tokens = [t for t in re.split(r"\s+", q) if t]
+            def _match(it: Dict[str, Any]) -> bool:
+                hay = f"{it['name']} {it['brand']} {it.get('description', '')}".lower()
+                return all(t in hay for t in tokens)
+            filtered = [i for i in filtered if _match(i)]
+
+        if sort_by == "price_asc":
+            filtered = sorted(filtered, key=lambda x: (not x["in_stock"], x["price_uzs"]))
+        elif sort_by == "price_desc":
+            filtered = sorted(filtered, key=lambda x: (not x["in_stock"], -x["price_uzs"]))
+        else:
+            filtered = sorted(
+                filtered,
+                key=lambda x: (
+                    not x.get("featured", False),
+                    not x.get("in_stock", True),
+                    0 if x["category"] != "other" else 1,
+                    x["price_uzs"],
+                ),
+            )
+
+        total = len(filtered)
+        pages = max(1, (total + limit - 1) // limit)
+        start = (page - 1) * limit
+        page_items = filtered[start : start + limit]
+        return web.json_response(
+            {
+                "ok": True,
+                "total": total,
+                "page": page,
+                "pages": pages,
+                "items": page_items,
+            }
+        )
+
+    async def api_product_detail(request: web.Request) -> web.Response:
+        pid = request.match_info["id"]
+        items, by_id, _ = ctx.get_public_catalog()
+        prod = by_id.get(pid)
+        if not prod:
+            return web.json_response({"ok": False, "error": "Not found"}, status=404)
+        similar = [
+            i for i in items
+            if i["id"] != pid and i["category"] == prod["category"] and i["in_stock"]
+        ]
+        similar.sort(key=lambda x: abs(x["price_usd"] - prod["price_usd"]))
+        return web.json_response({"ok": True, "product": prod, "similar": similar[:6]})
+
+    async def api_compatibility(request: web.Request) -> web.Response:
+        body = await request.json()
+        slots = body.get("slots") or {}
+        _, by_id, _ = ctx.get_public_catalog()
+        resolved = {k: by_id.get(v) if isinstance(v, str) else None for k, v in slots.items()}
+        res = check_build_compatibility(resolved)
+        return web.json_response({"ok": True, **res})
+
+    async def api_create_order(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON"}, status=400)
+
+        phone = str(body.get("phone") or "").strip()
+        digits = re.sub(r"\D", "", phone)
+        if len(digits) < 9:
+            return web.json_response(
+                {"ok": False, "error": "Telefon raqamingizni to'liq kiriting"},
+                status=400,
+            )
+
+        raw_items = body.get("items") or []
+        if not isinstance(raw_items, list) or not raw_items:
+            return web.json_response({"ok": False, "error": "Savatcha bo'sh"}, status=400)
+
+        _, by_id, _ = ctx.get_public_catalog()
+        resolved_items = []
+        total_uzs = 0
+        total_usd = 0.0
+
+        for entry in raw_items:
+            pid = str(entry.get("id") or "")
+            qty = max(1, min(99, int(entry.get("qty") or 1)))
+            prod = by_id.get(pid)
+            if not prod:
+                continue
+            line_uzs = int(prod["price_uzs"]) * qty
+            line_usd = round(float(prod["price_usd"]) * qty, 2)
+            total_uzs += line_uzs
+            total_usd += line_usd
+            resolved_items.append(
+                {
+                    "id": prod["id"],
+                    "name": prod["name"],
+                    "category": prod["category"],
+                    "qty": qty,
+                    "price_uzs": int(prod["price_uzs"]),
+                    "price_usd": float(prod["price_usd"]),
+                }
+            )
+
+        if not resolved_items:
+            return web.json_response({"ok": False, "error": "Mahsulotlar topilmadi"}, status=400)
+
+        order = ctx.storage.create_order(
+            {
+                "customer_name": str(body.get("customer_name") or "").strip()[:120],
+                "tg_user_id": str(body.get("tg_user_id") or "").strip()[:64],
+                "tg_username": str(body.get("tg_username") or "").lstrip("@").strip()[:64],
+                "client_token": str(body.get("client_token") or "").strip()[:80],
+                "lang": "ru" if body.get("lang") == "ru" else "uz",
+                "phone": phone[:40],
+                "address": str(body.get("address") or "").strip()[:300],
+                "location_lat": body.get("location_lat"),
+                "location_lng": body.get("location_lng"),
+                "note": str(body.get("note") or "").strip()[:500],
+                "items": resolved_items,
+                "total_uzs": total_uzs,
+                "total_usd": round(total_usd, 1),
+                "usd_rate": ctx.store.usd_rate,
+                "markup_percent": ctx.store.markup_percent,
+                "include_assembly": bool(body.get("include_assembly", True)),
+            }
+        )
+
+        # Fire Telegram alert asynchronously without blocking HTTP response
+        asyncio.create_task(ctx.notify_order_telegram(order))
+        return web.json_response({"ok": True, "order": order}, status=201)
+
+    async def api_my_orders(request: web.Request) -> web.Response:
+        tg_user_id = (request.query.get("tg_user_id") or "").strip()
+        client_token = (request.query.get("client_token") or "").strip()
+        if not tg_user_id and not client_token:
+            return web.json_response({"ok": True, "orders": []})
+        orders = ctx.storage.list_orders(
+            tg_user_id=tg_user_id or None,
+            client_token=client_token or None,
+            limit=50,
+        )
+        return web.json_response({"ok": True, "orders": orders})
+
+    # -----------------------------------------------------------------------
+    # Admin API
+    # -----------------------------------------------------------------------
+    async def api_admin_auth_status(request: web.Request) -> web.Response:
+        settings = ctx.storage.get_settings()
+        pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
+        return web.json_response(
+            {
+                "ok": True,
+                "pin_required": bool(pin),
+                "authorized": ctx.check_admin_auth(request),
+            }
+        )
+
+    async def api_admin_login(request: web.Request) -> web.Response:
+        body = await request.json()
+        settings = ctx.storage.get_settings()
+        pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
+        entered = str(body.get("pin") or "").strip()
+        if not pin or entered == pin:
+            return web.json_response({"ok": True})
+        return web.json_response({"ok": False, "error": "PIN noto'g'ri"}, status=401)
+
+    async def api_admin_overview(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        orders = ctx.storage.list_orders(limit=500)
+        products = ctx.get_admin_catalog()
+        visible = sum(1 for p in products if not p.get("hidden"))
+        out_of_stock = sum(1 for p in products if not p.get("in_stock"))
+        cats_present = len({p["category"] for p in products})
+        return web.json_response(
+            {
+                "ok": True,
+                "orders_kpi": {
+                    "total": len(orders),
+                    "new": sum(1 for o in orders if o["status"] == "new"),
+                    "delivered": sum(1 for o in orders if o["status"] == "delivered"),
+                    "total_uzs": sum(int(o["total_uzs"]) for o in orders if o["status"] != "cancelled"),
+                },
+                "products_kpi": {
+                    "total": len(products),
+                    "visible": visible,
+                    "out_of_stock": out_of_stock,
+                    "categories": cats_present,
+                    "usd_rate": ctx.store.usd_rate,
+                    "markup_percent": ctx.store.markup_percent,
+                },
+                "last_sync": ctx.store.last_sync,
+                "counts": ctx.store.counts(),
+            }
+        )
+
+    async def api_admin_orders(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        status = (request.query.get("status") or "").strip()
+        orders = ctx.storage.list_orders(status=status if status in VALID_ORDER_STATUSES else None, limit=300)
+        return web.json_response({"ok": True, "orders": orders})
+
+    async def api_admin_update_order(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        oid = int(request.match_info["id"])
+        body = await request.json()
+        updated = ctx.storage.update_order_status(oid, str(body.get("status") or ""))
+        if not updated:
+            return web.json_response({"ok": False, "error": "Invalid order or status"}, status=400)
+        return web.json_response({"ok": True, "order": updated})
+
+    async def api_admin_delete_order(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        oid = int(request.match_info["id"])
+        ok = ctx.storage.delete_order(oid)
+        return web.json_response({"ok": ok})
+
+    async def api_admin_products(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        items = ctx.get_admin_catalog()
+        q = (request.query.get("q") or "").strip().lower()
+        cat = (request.query.get("category") or "all").strip().lower()
+        source = (request.query.get("source") or "all").strip().lower()
+        stock = (request.query.get("stock") or "all").strip().lower()
+        page = max(1, int(request.query.get("page") or 1))
+        limit = min(100, max(1, int(request.query.get("limit") or 40)))
+
+        filtered = items
+        if cat and cat != "all":
+            filtered = [i for i in filtered if i["category"] == cat]
+        if source and source != "all":
+            filtered = [i for i in filtered if (i.get("source") or "").lower() == source]
+        if stock == "in":
+            filtered = [i for i in filtered if i["in_stock"]]
+        elif stock == "out":
+            filtered = [i for i in filtered if not i["in_stock"]]
+        elif stock == "hidden":
+            filtered = [i for i in filtered if i.get("hidden")]
+        elif stock == "featured":
+            filtered = [i for i in filtered if i.get("featured")]
+        if q:
+            tokens = [t for t in re.split(r"\s+", q) if t]
+            filtered = [
+                i for i in filtered
+                if all(t in f"{i['name']} {i['brand']} {i.get('sku', '')}".lower() for t in tokens)
+            ]
+
+        total = len(filtered)
+        pages = max(1, (total + limit - 1) // limit)
+        start = (page - 1) * limit
+        return web.json_response(
+            {
+                "ok": True,
+                "total": total,
+                "page": page,
+                "pages": pages,
+                "items": filtered[start : start + limit],
+                "categories": CATEGORIES,
+            }
+        )
+
+    async def api_admin_create_product(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        body = await request.json()
+        if not str(body.get("name") or "").strip() or not body.get("price_usd"):
+            return web.json_response({"ok": False, "error": "Nom va USD narx shart"}, status=400)
+        created = ctx.storage.create_custom_product(body)
+        ctx.bump_version()
+        return web.json_response({"ok": True, "product": created}, status=201)
+
+    async def api_admin_update_product(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        pid = request.match_info["id"]
+        body = await request.json()
+        if pid.startswith("c_"):
+            res = ctx.storage.update_custom_product(pid, body)
+            if not res:
+                return web.json_response({"ok": False, "error": "Not found"}, status=404)
+        else:
+            res = ctx.storage.upsert_override(pid, body)
+        ctx.bump_version()
+        return web.json_response({"ok": True, "override": res})
+
+    async def api_admin_delete_product(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        pid = request.match_info["id"]
+        if pid.startswith("c_"):
+            ok = ctx.storage.delete_custom_product(pid)
+        else:
+            ctx.storage.upsert_override(pid, {"hidden": True})
+            ok = True
+        ctx.bump_version()
+        return web.json_response({"ok": ok})
+
+    async def api_admin_get_settings(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        s = ctx.storage.get_settings()
+        # Mask sensitive tokens slightly while showing whether configured
+        return web.json_response(
+            {
+                "ok": True,
+                "settings": {
+                    **s,
+                    "tg_bot_token_set": bool(s.get("tg_bot_token") or os.environ.get("TG_BOT_TOKEN")),
+                    "tg_bot_token": "",
+                    "admin_pin_set": bool(s.get("admin_pin") or os.environ.get("ADMIN_PIN")),
+                    "admin_pin": "",
+                    "usd_rate": ctx.store.usd_rate,
+                    "markup_percent": ctx.store.markup_percent,
+                    "currency_display": ctx.store.currency_display,
+                    "auto_reply_enabled": ctx.store.auto_reply_enabled,
+                },
+            }
+        )
+
+    async def api_admin_update_settings(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        body = await request.json()
+
+        # 1. Live CatalogStore settings (shared with Telegram auto-reply bot!)
+        store_changed = False
+        if "usd_rate" in body and body["usd_rate"] not in (None, ""):
+            val = float(body["usd_rate"])
+            if val > 1000:
+                ctx.store.usd_rate = val
+                store_changed = True
+        if "markup_percent" in body and body["markup_percent"] not in (None, ""):
+            val = float(body["markup_percent"])
+            if 0 <= val <= 300:
+                ctx.store.markup_percent = val
+                store_changed = True
+        if "currency_display" in body and str(body["currency_display"]).lower() in ("usd", "uzs", "ikkalasi"):
+            mode = str(body["currency_display"]).strip()
+            ctx.store.currency_display = mode.capitalize() if mode.lower() == "ikkalasi" else mode.upper()
+            store_changed = True
+        if "auto_reply_enabled" in body:
+            ctx.store.auto_reply_enabled = bool(body["auto_reply_enabled"])
+            store_changed = True
+        if store_changed:
+            ctx.store.save_state()
+
+        # 2. Mini App settings in SQLite
+        allowed_keys = {
+            "store_name",
+            "phone_1",
+            "phone_2",
+            "work_hours",
+            "work_hours_ru",
+            "telegram_handle",
+            "store_address_uz",
+            "store_address_ru",
+            "installment_months",
+            "installment_markup_pct",
+            "admin_chat_id",
+        }
+        db_updates = {k: body[k] for k in allowed_keys if k in body}
+        if "admin_pin" in body and body["admin_pin"] is not None:
+            # Allow explicitly clearing PIN with "__CLEAR__" or setting a new non-empty PIN
+            if body["admin_pin"] == "__CLEAR__":
+                db_updates["admin_pin"] = ""
+            elif str(body["admin_pin"]).strip():
+                db_updates["admin_pin"] = str(body["admin_pin"]).strip()
+        if "tg_bot_token" in body and str(body["tg_bot_token"]).strip():
+            db_updates["tg_bot_token"] = str(body["tg_bot_token"]).strip()
+
+        if db_updates:
+            ctx.storage.update_settings(db_updates)
+
+        ctx.bump_version()
+        return web.json_response({"ok": True})
+
+    async def api_admin_sync(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if not ctx.sync_callback:
+            return web.json_response({"ok": False, "error": "Sync not connected in local mode"}, status=400)
+        counts = await ctx.sync_callback()
+        ctx.bump_version()
+        return web.json_response({"ok": True, "counts": counts, "last_sync": ctx.store.last_sync})
+
+    app.router.add_get("/api/miniapp/bootstrap", api_bootstrap)
+    app.router.add_get("/api/miniapp/products", api_products)
+    app.router.add_get("/api/miniapp/products/{id}", api_product_detail)
+    app.router.add_post("/api/miniapp/compatibility", api_compatibility)
+    app.router.add_post("/api/miniapp/orders", api_create_order)
+    app.router.add_get("/api/miniapp/orders", api_my_orders)
+
+    app.router.add_get("/api/admin/auth-status", api_admin_auth_status)
+    app.router.add_post("/api/admin/login", api_admin_login)
+    app.router.add_get("/api/admin/overview", api_admin_overview)
+    app.router.add_get("/api/admin/orders", api_admin_orders)
+    app.router.add_patch("/api/admin/orders/{id}", api_admin_update_order)
+    app.router.add_delete("/api/admin/orders/{id}", api_admin_delete_order)
+    app.router.add_get("/api/admin/products", api_admin_products)
+    app.router.add_post("/api/admin/products", api_admin_create_product)
+    app.router.add_patch("/api/admin/products/{id}", api_admin_update_product)
+    app.router.add_delete("/api/admin/products/{id}", api_admin_delete_product)
+    app.router.add_get("/api/admin/settings", api_admin_get_settings)
+    app.router.add_patch("/api/admin/settings", api_admin_update_settings)
+    app.router.add_post("/api/admin/sync", api_admin_sync)

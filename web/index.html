@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Aidelcom — PC Konfigurator & Katalog</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23111827'/><text x='16' y='22' text-anchor='middle' fill='%23fff' font-family='sans-serif' font-weight='800' font-size='18'>A</text></svg>" />
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/app.css?v=1" />
+</head>
+<body>
+  <!-- Onboarding Overlay (first visit) -->
+  <div id="onboarding" class="onboarding hidden" aria-hidden="true">
+    <div class="onb-card">
+      <div class="onb-top">
+        <div class="onb-bars">
+          <span class="onb-bar active" data-step="0"></span>
+          <span class="onb-bar" data-step="1"></span>
+          <span class="onb-bar" data-step="2"></span>
+        </div>
+        <button id="onbLangBtn" class="pill-btn sm" type="button">🌐 RU</button>
+      </div>
+      <div id="onbVisual" class="onb-visual"></div>
+      <h2 id="onbTitle" class="onb-title"></h2>
+      <p id="onbDesc" class="onb-desc"></p>
+      <div class="onb-actions">
+        <button id="onbSkipBtn" class="btn-ghost" type="button"></button>
+        <button id="onbNextBtn" class="btn-primary" type="button"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Centered App Shell -->
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="app-header">
+      <div class="greeting-box">
+        <div class="greeting-sub" id="greetingSub">Xush kelibsiz 👋</div>
+        <div class="greeting-name" id="greetingName">Mehmon</div>
+      </div>
+      <div class="header-actions">
+        <span class="brand-chip" id="brandChip">Aidelcom</span>
+        <button id="langToggle" class="pill-btn" type="button" aria-label="Switch language">🌐 RU</button>
+      </div>
+    </header>
+
+    <!-- TAB 1: HOME & PC BUILDER -->
+    <main id="tab-home" class="tab-panel active">
+      <!-- Quick Search Trigger -->
+      <button id="homeSearchTrigger" class="search-trigger" type="button">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span id="homeSearchPlaceholder">Qism yoki model nomini qidirish</span>
+      </button>
+
+      <!-- Builder Heading -->
+      <div class="section-head">
+        <div>
+          <h1 class="section-title" id="builderHeading">Kompyuter yig‘ish</h1>
+          <span class="section-hint" id="builderHint">raqamlarga bosing</span>
+        </div>
+        <button id="resetBuildBtn" class="text-btn" type="button">Tozalash</button>
+      </div>
+
+      <!-- 4 Preset Pills -->
+      <div id="presetPills" class="preset-strip" role="tablist"></div>
+
+      <!-- Interactive Dark-Navy PC Case SVG Diagram -->
+      <section class="pc-diagram-card">
+        <div class="pc-diagram-wrap">
+          <svg class="pc-svg" viewBox="0 0 680 380" xmlns="http://www.w3.org/2000/svg" aria-label="PC Case Diagram">
+            <defs>
+              <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#0B1220"/>
+                <stop offset="100%" stop-color="#141F33"/>
+              </linearGradient>
+              <linearGradient id="glassGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#1E293B" stop-opacity="0.72"/>
+                <stop offset="100%" stop-color="#0F172A" stop-opacity="0.92"/>
+              </linearGradient>
+              <linearGradient id="gpuGrad" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0%" stop-color="#1F2937"/>
+                <stop offset="50%" stop-color="#283548"/>
+                <stop offset="100%" stop-color="#1E293B"/>
+              </linearGradient>
+              <filter id="cyanGlow" x="-30%" y="-30%" width="160%" height="160%">
+                <feGaussianBlur stdDeviation="4" result="blur"/>
+                <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+              </filter>
+            </defs>
+
+            <rect x="0" y="0" width="680" height="380" rx="22" fill="url(#bgGrad)"/>
+
+            <!-- Outer PC Chassis -->
+            <rect x="52" y="24" width="576" height="332" rx="18" fill="url(#glassGrad)" stroke="#334155" stroke-width="2.5"/>
+            <rect x="66" y="38" width="548" height="304" rx="12" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+
+            <!-- Motherboard PCB -->
+            <rect x="132" y="54" width="290" height="218" rx="10" fill="#131D30" stroke="#2B3B55" stroke-width="1.8"/>
+            <!-- VRM heatsinks -->
+            <rect x="148" y="68" width="32" height="80" rx="5" fill="#1E2D45" stroke="#334155"/>
+            <rect x="192" y="64" width="96" height="24" rx="5" fill="#1E2D45" stroke="#334155"/>
+
+            <!-- CPU Socket & Cooler Tower -->
+            <rect x="200" y="102" width="84" height="72" rx="8" fill="#1D2B42" stroke="#38BDF8" stroke-opacity="0.45" stroke-width="1.5"/>
+            <line x1="208" y1="114" x2="276" y2="114" stroke="#475569" stroke-width="2"/>
+            <line x1="208" y1="124" x2="276" y2="124" stroke="#475569" stroke-width="2"/>
+            <line x1="208" y1="134" x2="276" y2="134" stroke="#475569" stroke-width="2"/>
+            <line x1="208" y1="144" x2="276" y2="144" stroke="#475569" stroke-width="2"/>
+            <line x1="208" y1="154" x2="276" y2="154" stroke="#475569" stroke-width="2"/>
+            <circle cx="242" cy="138" r="22" fill="#0B1220" stroke="#22D3EE" stroke-width="2" filter="url(#cyanGlow)"/>
+            <circle cx="242" cy="138" r="7" fill="#22D3EE" opacity="0.8"/>
+
+            <!-- RAM Slots (Dual Channel RGB) -->
+            <rect x="312" y="76" width="12" height="98" rx="3" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.7"/>
+            <rect x="312" y="76" width="12" height="14" rx="2" fill="#22D3EE" filter="url(#cyanGlow)"/>
+            <rect x="332" y="76" width="12" height="98" rx="3" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.7"/>
+            <rect x="332" y="76" width="12" height="14" rx="2" fill="#22D3EE" filter="url(#cyanGlow)"/>
+            <rect x="352" y="76" width="10" height="98" rx="3" fill="#0F172A" stroke="#334155"/>
+            <rect x="370" y="76" width="10" height="98" rx="3" fill="#0F172A" stroke="#334155"/>
+
+            <!-- M.2 NVMe SSD Slot -->
+            <rect x="198" y="186" width="106" height="18" rx="4" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.4"/>
+            <rect x="206" y="191" width="46" height="8" rx="2" fill="#334155"/>
+
+            <!-- Graphics Card (GPU) -->
+            <rect x="150" y="212" width="262" height="44" rx="8" fill="url(#gpuGrad)" stroke="#475569" stroke-width="1.8"/>
+            <rect x="166" y="220" width="228" height="4" rx="2" fill="#22D3EE" opacity="0.85" filter="url(#cyanGlow)"/>
+            <circle cx="212" cy="236" r="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+            <circle cx="282" cy="236" r="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+            <circle cx="352" cy="236" r="12" fill="#0F172A" stroke="#334155" stroke-width="1.5"/>
+
+            <!-- PSU Shroud (Bottom) -->
+            <rect x="78" y="284" width="388" height="48" rx="8" fill="#0F172A" stroke="#334155" stroke-width="1.8"/>
+            <rect x="96" y="296" width="144" height="24" rx="5" fill="#162235" stroke="#2D3E58"/>
+            <text x="168" y="312" text-anchor="middle" fill="#64748B" font-size="11" font-family="Inter, sans-serif" font-weight="700">POWER SUPPLY</text>
+
+            <!-- Rear Exhaust Fan -->
+            <g class="fan-spin" style="transform-origin: 96px 110px">
+              <circle cx="96" cy="110" r="24" fill="#0B1220" stroke="#22D3EE" stroke-width="2" opacity="0.85"/>
+              <path d="M96 90 L102 106 L96 110 L90 106 Z M116 110 L100 116 L96 110 L100 104 Z M96 130 L90 114 L96 110 L102 114 Z M76 110 L92 104 L96 110 L92 116 Z" fill="#38BDF8" opacity="0.55"/>
+              <circle cx="96" cy="110" r="5" fill="#1E293B" stroke="#22D3EE"/>
+            </g>
+
+            <!-- Front 3 Intake Fans -->
+            <g class="fan-spin" style="transform-origin: 545px 96px">
+              <circle cx="545" cy="96" r="34" fill="#0B1220" stroke="#22D3EE" stroke-width="2.2" filter="url(#cyanGlow)"/>
+              <path d="M545 68 L553 90 L545 96 L537 90 Z M573 96 L551 104 L545 96 L551 88 Z M545 124 L537 102 L545 96 L553 102 Z M517 96 L539 88 L545 96 L539 104 Z" fill="#38BDF8" opacity="0.55"/>
+              <circle cx="545" cy="96" r="7" fill="#0F172A" stroke="#22D3EE"/>
+            </g>
+            <g class="fan-spin" style="transform-origin: 545px 190px">
+              <circle cx="545" cy="190" r="34" fill="#0B1220" stroke="#22D3EE" stroke-width="2.2" filter="url(#cyanGlow)"/>
+              <path d="M545 162 L553 184 L545 190 L537 184 Z M573 190 L551 198 L545 190 L551 182 Z M545 218 L537 196 L545 190 L553 196 Z M517 190 L539 182 L545 190 L539 198 Z" fill="#38BDF8" opacity="0.55"/>
+              <circle cx="545" cy="190" r="7" fill="#0F172A" stroke="#22D3EE"/>
+            </g>
+            <g class="fan-spin" style="transform-origin: 545px 284px">
+              <circle cx="545" cy="284" r="34" fill="#0B1220" stroke="#22D3EE" stroke-width="2.2" filter="url(#cyanGlow)"/>
+              <path d="M545 256 L553 278 L545 284 L537 278 Z M573 284 L551 292 L545 284 L551 276 Z M545 312 L537 290 L545 284 L553 290 Z M517 284 L539 276 L545 284 L539 292 Z" fill="#38BDF8" opacity="0.55"/>
+              <circle cx="545" cy="284" r="7" fill="#0F172A" stroke="#22D3EE"/>
+            </g>
+          </svg>
+
+          <!-- 8 Interactive Numbered Hotspots positioned over the SVG -->
+          <button class="hotspot active" data-slot="cpu" style="left:35.5%; top:36%;" type="button" title="CPU">1</button>
+          <button class="hotspot" data-slot="cooler" style="left:35.5%; top:20%;" type="button" title="Cooler">2</button>
+          <button class="hotspot" data-slot="ram" style="left:49.5%; top:32%;" type="button" title="RAM">3</button>
+          <button class="hotspot" data-slot="mb" style="left:23.5%; top:46%;" type="button" title="Motherboard">4</button>
+          <button class="hotspot" data-slot="ssd" style="left:37%; top:51%;" type="button" title="SSD">5</button>
+          <button class="hotspot" data-slot="gpu" style="left:44%; top:62%;" type="button" title="GPU">6</button>
+          <button class="hotspot" data-slot="psu" style="left:46%; top:81%;" type="button" title="PSU">7</button>
+          <button class="hotspot" data-slot="case" style="left:80%; top:50%;" type="button" title="Case">8</button>
+        </div>
+
+        <!-- Selected Hotspot Quick Bar -->
+        <div id="selectedHotspotBar" class="hotspot-bar"></div>
+      </section>
+
+      <!-- Compatibility Status Banner -->
+      <div id="compatBanner" class="compat-banner ok"></div>
+
+      <!-- 8 Core Component Rows -->
+      <section class="builder-list-card">
+        <div class="card-subhead" id="coreSlotsTitle">Asosiy qismlar (8 ta)</div>
+        <div id="coreSlotsList" class="slot-rows"></div>
+      </section>
+
+      <!-- 5 Optional Peripherals -->
+      <section class="builder-list-card">
+        <div class="card-subhead" id="periphSlotsTitle">Qo‘shimcha periferiya (ixtiyoriy)</div>
+        <div id="periphSlotsList" class="slot-rows"></div>
+      </section>
+
+      <!-- 1080p FPS Estimator -->
+      <section class="fps-card">
+        <div class="fps-head">
+          <span class="fps-title" id="fpsHeading">Taxminiy o‘yin samaradorligi (1080p)</span>
+          <span class="power-badge" id="powerBadge">~250W</span>
+        </div>
+        <div id="fpsBars" class="fps-bars"></div>
+      </section>
+
+      <!-- Build Price & Add to Cart Summary -->
+      <section class="summary-card">
+        <div class="summary-row">
+          <div>
+            <div class="summary-label" id="buildTotalLabel">Yig‘ma narxi</div>
+            <div class="summary-price" id="buildTotalUzs">0 so‘m</div>
+            <div class="summary-sub" id="buildTotalSub"></div>
+          </div>
+          <div class="installment-box">
+            <div class="inst-label" id="installmentLabel">Bo‘lib to‘lash (12 oy)</div>
+            <div class="inst-val" id="installmentVal">0 so‘m/oy</div>
+          </div>
+        </div>
+        <button id="addBuildToCartBtn" class="btn-primary full lg" type="button">
+          Yig‘mani savatchaga qo‘shish
+        </button>
+      </section>
+
+      <!-- 4 Service Info Pills -->
+      <section class="service-pills" id="servicePills"></section>
+
+      <!-- Popular Parts Horizontal Carousel -->
+      <section class="popular-section">
+        <div class="section-head">
+          <h2 class="section-title sm" id="popularHeading">Eng ko‘p so‘raladigan qismlar</h2>
+          <button id="popularAllBtn" class="text-btn accent" type="button">Barchasi →</button>
+        </div>
+        <div id="popularCarousel" class="popular-carousel"></div>
+      </section>
+    </main>
+
+    <!-- TAB 2: CATALOG -->
+    <main id="tab-catalog" class="tab-panel">
+      <div class="catalog-sticky">
+        <div class="search-box">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <input id="catalogSearch" type="search" placeholder="Model yoki nom bo‘yicha qidirish..." autocomplete="off" />
+          <button id="catalogSearchClear" class="icon-clear hidden" type="button">×</button>
+        </div>
+
+        <div id="catalogCatChips" class="chip-strip"></div>
+
+        <div class="catalog-controls">
+          <label class="toggle-check">
+            <input id="catalogInStock" type="checkbox" checked />
+            <span id="inStockLabel">Faqat sotuvdagilar</span>
+          </label>
+          <select id="catalogSort" class="select-sm">
+            <option value="recommended" id="sortRec">Tavsiya etilgan</option>
+            <option value="price_asc" id="sortAsc">Avval arzonlari</option>
+            <option value="price_desc" id="sortDesc">Avval qimmatlari</option>
+          </select>
+        </div>
+        <div id="catalogCountLine" class="catalog-count"></div>
+      </div>
+
+      <div id="catalogGrid" class="product-grid"></div>
+      <div class="load-more-wrap">
+        <button id="catalogLoadMore" class="btn-outline hidden" type="button">Ko‘proq yuklash</button>
+      </div>
+    </main>
+
+    <!-- TAB 3: CART & CHECKOUT -->
+    <main id="tab-cart" class="tab-panel">
+      <h1 class="page-title" id="cartHeading">Savatcha</h1>
+      <div id="cartEmpty" class="empty-state hidden">
+        <div class="empty-icon">🛒</div>
+        <div class="empty-title" id="cartEmptyTitle">Savatchangiz bo‘sh</div>
+        <p class="empty-desc" id="cartEmptyDesc">Kompyuter yig‘ing yoki katalogdan kerakli qismlarni qo‘shing</p>
+        <div class="empty-actions">
+          <button class="btn-primary" type="button" onclick="switchTab('home')" id="goBuilderBtn">Konfiguratorga o‘tish</button>
+          <button class="btn-outline" type="button" onclick="switchTab('catalog')" id="goCatalogBtn">Katalogga o‘tish</button>
+        </div>
+      </div>
+
+      <div id="cartContent" class="hidden">
+        <div id="cartItemsList" class="cart-list"></div>
+
+        <!-- Free Assembly & Windows Notice -->
+        <label class="assembly-card">
+          <input id="includeAssembly" type="checkbox" checked />
+          <div>
+            <div class="assembly-title" id="assemblyTitle">Yig‘ib, Windows o‘rnatib berish — Bepul</div>
+            <div class="assembly-sub" id="assemblySub">To‘liq test va drayverlar bilan buyurtmaga qo‘shiladi</div>
+          </div>
+        </label>
+
+        <!-- Checkout Form -->
+        <form id="checkoutForm" class="checkout-card" novalidate>
+          <h2 class="checkout-title" id="checkoutTitle">Yetkazib berish ma’lumotlari</h2>
+
+          <div class="field">
+            <label for="orderPhone" id="phoneLabel">Telefon raqamingiz *</label>
+            <input id="orderPhone" type="tel" placeholder="+998 90 123 45 67" required />
+            <div id="phoneError" class="field-error hidden"></div>
+          </div>
+
+          <div class="field">
+            <label for="orderAddress" id="addressLabel">Manzil</label>
+            <input id="orderAddress" type="text" placeholder="Shahar, tuman, ko‘cha..." />
+            <button id="shareLocationBtn" class="btn-loc" type="button">📍 Lokatsiyani yuborish</button>
+            <div id="locationStatus" class="loc-status hidden"></div>
+          </div>
+
+          <div class="field">
+            <label for="orderNote" id="noteLabel">Izoh (ixtiyoriy)</label>
+            <textarea id="orderNote" rows="2" placeholder="Qo‘shimcha istak yoki yetkazib berish vaqti..."></textarea>
+          </div>
+
+          <div class="checkout-total">
+            <div>
+              <div class="summary-label" id="cartTotalLabel">Jami to‘lov</div>
+              <div class="summary-price" id="cartTotalUzs">0 so‘m</div>
+              <div class="summary-sub" id="cartTotalUsd"></div>
+            </div>
+          </div>
+
+          <button id="submitOrderBtn" class="btn-primary full lg" type="submit">Buyurtmani tasdiqlash</button>
+        </form>
+      </div>
+    </main>
+
+    <!-- TAB 4: PROFILE -->
+    <main id="tab-profile" class="tab-panel">
+      <section class="profile-card">
+        <div class="avatar" id="profileAvatar">M</div>
+        <div>
+          <div class="profile-name" id="profileName">Mehmon</div>
+          <div class="profile-sub" id="profileSub">Telegram Mini App</div>
+        </div>
+      </section>
+
+      <section class="profile-section">
+        <div class="section-head">
+          <h2 class="section-title sm" id="myOrdersTitle">Mening buyurtmalarim</h2>
+          <button id="refreshOrdersBtn" class="text-btn" type="button">Yangilash</button>
+        </div>
+        <div id="myOrdersList" class="orders-list"></div>
+      </section>
+
+      <section class="store-info-card" id="storeInfoCard"></section>
+    </main>
+  </div>
+
+  <!-- Sticky Bottom Navigation -->
+  <nav class="bottom-nav" aria-label="Primary Navigation">
+    <button class="nav-item active" data-tab="home" type="button">
+      <span class="nav-ico">🏠</span>
+      <span class="nav-lbl" id="navHome">Bosh sahifa</span>
+    </button>
+    <button class="nav-item" data-tab="catalog" type="button">
+      <span class="nav-ico">🔍</span>
+      <span class="nav-lbl" id="navCatalog">Katalog</span>
+    </button>
+    <button class="nav-item" data-tab="cart" type="button">
+      <span class="nav-ico-wrap">
+        <span class="nav-ico">🛒</span>
+        <span id="cartBadge" class="nav-badge hidden">0</span>
+      </span>
+      <span class="nav-lbl" id="navCart">Savatcha</span>
+    </button>
+    <button class="nav-item" data-tab="profile" type="button">
+      <span class="nav-ico">👤</span>
+      <span class="nav-lbl" id="navProfile">Profil</span>
+    </button>
+  </nav>
+
+  <!-- Slot Picker Bottom Sheet -->
+  <div id="slotModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" onclick="closeModal('slotModal')"></div>
+    <div class="sheet">
+      <div class="sheet-head">
+        <div>
+          <h3 id="slotModalTitle" class="sheet-title"></h3>
+          <div id="slotModalSub" class="sheet-sub"></div>
+        </div>
+        <button class="close-btn" type="button" onclick="closeModal('slotModal')">×</button>
+      </div>
+      <div class="sheet-filters">
+        <input id="slotSearch" type="search" class="input-sm" placeholder="Qidirish..." />
+        <label id="slotCompatWrap" class="toggle-check sm">
+          <input id="slotCompatOnly" type="checkbox" checked />
+          <span id="slotCompatLabel">Faqat moslari</span>
+        </label>
+      </div>
+      <div id="slotOptionsList" class="slot-options-list"></div>
+    </div>
+  </div>
+
+  <!-- Product Detail Modal -->
+  <div id="productModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" onclick="closeModal('productModal')"></div>
+    <div class="sheet">
+      <div class="sheet-head">
+        <h3 id="prodModalCat" class="sheet-title"></h3>
+        <button class="close-btn" type="button" onclick="closeModal('productModal')">×</button>
+      </div>
+      <div id="prodModalBody" class="prod-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Service Info / Order Success Modal -->
+  <div id="infoModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" onclick="closeModal('infoModal')"></div>
+    <div class="sheet compact">
+      <div class="sheet-head">
+        <h3 id="infoModalTitle" class="sheet-title"></h3>
+        <button class="close-btn" type="button" onclick="closeModal('infoModal')">×</button>
+      </div>
+      <div id="infoModalBody" class="info-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>

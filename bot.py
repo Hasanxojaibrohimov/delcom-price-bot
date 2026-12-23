@@ -216,7 +216,13 @@ def check_api_auth(request: web.Request) -> bool:
     return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
 
 
-def build_web_app(client: TelegramClient) -> web.Application:
+from miniapp_db import MiniAppStorage
+from miniapp_routes import MiniAppContext, register_miniapp_routes
+
+miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
+
+
+def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app = web.Application(client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
@@ -292,15 +298,25 @@ def build_web_app(client: TelegramClient) -> web.Application:
     async def api_sync(request: web.Request) -> web.Response:
         if not check_api_auth(request):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if client is None:
+            return web.json_response({"ok": False, "error": "Telegram client unavailable"}, status=503)
         counts = await sync_all(client)
         return web.json_response({"ok": True, "counts": counts})
 
-    app.router.add_get("/", health)
     app.router.add_get("/health", health)
     app.router.add_post("/api/search", api_search)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
     app.router.add_post("/api/sync", api_sync)
+
+    miniapp_ctx = MiniAppContext(
+        store=store,
+        storage=miniapp_storage,
+        tg_client=client,
+        sync_callback=(lambda: sync_all(client)) if client is not None else None,
+        bot_api_key=BOT_API_KEY,
+    )
+    register_miniapp_routes(app, miniapp_ctx)
     return app
 
 
