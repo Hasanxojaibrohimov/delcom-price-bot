@@ -705,6 +705,7 @@ class CatalogStore:
         self.usd_rate: float = float(os.environ.get("USD_RATE", "12900"))
         self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "Ikkalasi")
         self.auto_reply_enabled: bool = os.environ.get("AUTO_REPLY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
+        self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.min_score: float = 0.55
         self.max_results: int = 5
         self._load_state()
@@ -723,6 +724,8 @@ class CatalogStore:
                 self.currency_display = str(data["currency_display"])
             if "auto_reply_enabled" in data:
                 self.auto_reply_enabled = bool(data["auto_reply_enabled"])
+            if "admin_notify_enabled" in data:
+                self.admin_notify_enabled = bool(data["admin_notify_enabled"])
         except Exception:
             pass
 
@@ -735,6 +738,7 @@ class CatalogStore:
                     "usd_rate": self.usd_rate,
                     "currency_display": self.currency_display,
                     "auto_reply_enabled": self.auto_reply_enabled,
+                    "admin_notify_enabled": self.admin_notify_enabled,
                 },
                 f,
                 ensure_ascii=False,
@@ -760,8 +764,13 @@ class CatalogStore:
             "total": sum(len(v) for v in self.by_source.values()),
         }
 
-    def handle_query(self, raw_message: str) -> Dict[str, object]:
-        if not self.auto_reply_enabled:
+    def handle_query(
+        self,
+        raw_message: str,
+        include_admin: bool = False,
+        routed_intent: Optional[object] = None,
+    ) -> Dict[str, object]:
+        if not self.auto_reply_enabled and not include_admin:
             return {"should_reply": False, "reason": "auto_reply_disabled", "matches_count": 0, "reply": ""}
 
         text = str(raw_message or "").strip()
@@ -772,10 +781,63 @@ class CatalogStore:
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
 
-        # 1) Check if this is a multi-item / PC configuration quote request
+        # 0) Autonomous Budget PC Builder ($500 - $5000) via Free AI Router
+        from ai_router import FreeAIRouter
+        from pc_builder import (
+            MAX_BUDGET_USD,
+            MIN_BUDGET_USD,
+            build_pc_for_budget,
+            format_admin_build,
+            format_customer_build,
+        )
+
+        routed = routed_intent if routed_intent is not None else FreeAIRouter().route_local(text, self.usd_rate)
+        if getattr(routed, "intent", "") == "budget_build" and getattr(routed, "budget_usd", None) is not None:
+            budget = float(routed.budget_usd)
+            if budget < MIN_BUDGET_USD or budget > MAX_BUDGET_USD:
+                reply_oob = (
+                    f"Assalomu alaykum! Avtomatik konfiguratsiya yig'ish hozircha "
+                    f"${int(MIN_BUDGET_USD)} dan ${format_int(MAX_BUDGET_USD)} gacha bo'lgan budjetlar uchun ishlaydi.\n"
+                    f"Masalan: «900$ lik gaming kompyuter yig'ib ber» yoki «600$ ofis kompyuter monitor bilan» deb yozing."
+                )
+                return {
+                    "should_reply": True,
+                    "is_budget_build": True,
+                    "matches_count": 0,
+                    "router_provider": getattr(routed, "provider_used", "local_nlu"),
+                    "reply": reply_oob,
+                    "admin_reply": "" if not include_admin else f"🔐 ADMIN: Budjet chegaradan tashqarida (${budget:g})",
+                }
+
+            build = build_pc_for_budget(
+                self,
+                budget_usd=budget,
+                role=getattr(routed, "role", "universal"),
+                with_monitor=bool(getattr(routed, "with_monitor", False)),
+                with_peripherals=bool(getattr(routed, "with_peripherals", False)),
+                router_provider=getattr(routed, "provider_used", "local_nlu"),
+            )
+            if build is not None:
+                res_obj: Dict[str, object] = {
+                    "should_reply": True,
+                    "is_budget_build": True,
+                    "matches_count": len(build.parts),
+                    "role": build.role,
+                    "budget_usd": build.budget_usd,
+                    "total_sell_usd": build.total_sell_usd,
+                    "total_sell_uzs": build.total_sell_uzs,
+                    "compatible": build.compatible,
+                    "router_provider": build.router_provider,
+                    "reply": format_customer_build(build),
+                }
+                if include_admin:
+                    res_obj["admin_reply"] = format_admin_build(build)
+                return res_obj
+
+        # 1) Multi-item / custom PC configuration quote request
         config_lines = split_config_lines(text)
         if 2 <= len(config_lines) <= 15:
-            config_res = self._try_handle_configuration(config_lines)
+            config_res = self._try_handle_configuration(config_lines, include_admin=include_admin)
             if config_res is not None:
                 return config_res
 
@@ -797,13 +859,20 @@ class CatalogStore:
             return {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""}
 
         reply = self._format_customer_reply(matches, qty=qty)
-        return {
+        out: Dict[str, object] = {
             "should_reply": True,
             "matches_count": len(matches),
             "reply": reply,
         }
+        if include_admin:
+            out["admin_reply"] = self._format_admin_items([(qty, m) for m in matches], title="Mahsulot qidiruvi")
+        return out
 
-    def _try_handle_configuration(self, lines: List[str]) -> Optional[Dict[str, object]]:
+    def _try_handle_configuration(
+        self,
+        lines: List[str],
+        include_admin: bool = False,
+    ) -> Optional[Dict[str, object]]:
         """Evaluate multi-line or '+'-separated PC configuration / multi-item list."""
         parsed_entries = []
         desktop_signals = 0
@@ -817,7 +886,6 @@ class CatalogStore:
             cleaned = self._extract_query(body)
             tokens = [w for w in cleaned.split() if len(w) >= 2]
 
-            # If line only had a category keyword like "korpus" or "Case: korpus"
             if not tokens and cat_hint:
                 tokens = [cat_hint]
                 cleaned = cat_hint
@@ -825,7 +893,6 @@ class CatalogStore:
             if not tokens:
                 continue
 
-            # Ignore pure intro lines like "Assalomu alaykum, shu sborka qancha bo'ladi?"
             has_hw = any(bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens)
             if not has_hw and cat_hint is None:
                 continue
@@ -843,7 +910,6 @@ class CatalogStore:
         unmatched_labels: List[str] = []
 
         for qty, cat_hint, display_raw, cleaned, tokens in parsed_entries:
-            # Add category hint token if useful (e.g. "PSU: 650W" -> search includes "psu")
             search_tokens = list(tokens)
             if cat_hint in ("psu", "mb", "case", "cooler", "monitor", "ssd") and cat_hint not in search_tokens:
                 if not any(t in HARDWARE_SYNONYMS and cat_hint in t for t in search_tokens):
@@ -861,17 +927,23 @@ class CatalogStore:
             else:
                 unmatched_labels.append(display_raw)
 
-        # Require at least 2 matched components to treat as a configuration quote
         if len(matched_rows) < 2:
             return None
 
         reply = self._format_config_reply(matched_rows, unmatched_labels)
-        return {
+        res: Dict[str, object] = {
             "should_reply": True,
             "matches_count": len(matched_rows),
             "is_config": True,
             "reply": reply,
         }
+        if include_admin:
+            res["admin_reply"] = self._format_admin_items(
+                [(q, p) for q, p, _ in matched_rows],
+                title="Konfiguratsiya hisob-kitobi",
+                sum_total=True,
+            )
+        return res
 
     def _extract_query(self, text: str) -> str:
         s = re.sub(r"[?!,;:\"'()\[\]{}]+", " ", text.lower())
@@ -1167,3 +1239,58 @@ class CatalogStore:
 
         lines.append("\nBuyurtma berish yoki qo'shimcha ma'lumot uchun yozishingiz mumkin.")
         return "\n".join(lines)
+
+    def _format_admin_items(
+        self,
+        rows: List[Tuple[int, Product]],
+        title: str = "Admin hisoboti",
+        sum_total: bool = False,
+    ) -> str:
+        lines: List[str] = [f"🔐 ADMIN HISOBOTI — {title}\n"]
+        tot_cost_usd = 0.0
+        tot_cost_uzs = 0
+        tot_sell_usd = 0.0
+        tot_sell_uzs = 0
+
+        for idx, (qty, p) in enumerate(rows, 1):
+            if p.currency.upper() == "UZS":
+                cost_uzs = int(round(p.price))
+                cost_usd = round(p.price / self.usd_rate, 2)
+            else:
+                cost_usd = round(p.price, 2)
+                cost_uzs = int(round(p.price * self.usd_rate))
+
+            sell_usd, sell_uzs = self.compute_unit_prices(p.price, p.currency)
+            c_usd_tot = round(cost_usd * qty, 2)
+            c_uzs_tot = cost_uzs * qty
+            s_usd_tot = round(sell_usd * qty, 2)
+            s_uzs_tot = sell_uzs * qty
+            pr_usd = round(s_usd_tot - c_usd_tot, 2)
+            pr_uzs = s_uzs_tot - c_uzs_tot
+
+            tot_cost_usd += c_usd_tot
+            tot_cost_uzs += c_uzs_tot
+            tot_sell_usd += s_usd_tot
+            tot_sell_uzs += s_uzs_tot
+
+            stock_str = f"{p.stock} dona" if str(p.stock).isdigit() else (p.stock or "Bor")
+            qty_lbl = f"{qty}× " if qty > 1 else ""
+            c_lbl = f"${format_int(c_usd_tot)}" if abs(c_usd_tot - round(c_usd_tot)) < 0.05 else f"${c_usd_tot:.1f}"
+            s_lbl = f"${format_int(s_usd_tot)}" if abs(s_usd_tot - round(s_usd_tot)) < 0.05 else f"${s_usd_tot:.1f}"
+            p_lbl = f"${format_int(pr_usd)}" if abs(pr_usd - round(pr_usd)) < 0.05 else f"${pr_usd:.1f}"
+            lines.append(f"{idx}. [{p.source} | Ostatka: {stock_str}] {qty_lbl}{p.name}")
+            lines.append(
+                f"   Tannarx: {c_lbl} | Sotuv: {s_lbl} ({format_int(s_uzs_tot)} so'm) | Foyda: +{p_lbl} (+{format_int(pr_uzs)} so'm)"
+            )
+
+        if sum_total and rows:
+            tot_pr_usd = round(tot_sell_usd - tot_cost_usd, 2)
+            tot_pr_uzs = tot_sell_uzs - tot_cost_uzs
+            margin = (tot_pr_usd / tot_cost_usd * 100.0) if tot_cost_usd > 0 else 0.0
+            lines.append("\n━━━━━━━━━━━━━━")
+            lines.append(f"📦 Jami tannarx: ${format_int(tot_cost_usd)} ({format_int(tot_cost_uzs)} so'm)")
+            lines.append(f"💰 Jami sotuv:   ${format_int(tot_sell_usd)} ({format_int(tot_sell_uzs)} so'm)")
+            lines.append(f"📈 Sof foyda:    +${format_int(tot_pr_usd)} (+{format_int(tot_pr_uzs)} so'm | {margin:.1f}%)")
+
+        return "\n".join(lines)
+

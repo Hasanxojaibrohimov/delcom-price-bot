@@ -25,6 +25,7 @@ import glob
 import logging
 import os
 import random
+import re
 import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -34,6 +35,7 @@ from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
+from ai_router import FreeAIRouter
 from catalog import (
     CatalogStore,
     Product,
@@ -65,6 +67,7 @@ MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
+ai_router = FreeAIRouter()
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -223,9 +226,11 @@ def build_web_app(client: TelegramClient) -> web.Application:
                 "service": "delcom-price-bot",
                 "telegram_connected": tg_connected,
                 "auto_reply_enabled": store.auto_reply_enabled,
+                "admin_notify_enabled": store.admin_notify_enabled,
                 "markup_percent": store.markup_percent,
                 "usd_rate": store.usd_rate,
                 "currency_display": store.currency_display,
+                "ai_router_providers": ai_router.active_providers(),
                 "counts": store.counts(),
                 "last_sync": store.last_sync,
             }
@@ -235,8 +240,37 @@ def build_web_app(client: TelegramClient) -> web.Application:
         if not check_api_auth(request):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         body = await request.json()
-        res = store.handle_query(body.get("text", ""))
+        text = str(body.get("text", ""))
+        include_admin = bool(body.get("admin", False))
+        routed = await ai_router.route_async(text, store.usd_rate)
+        res = store.handle_query(text, include_admin=include_admin, routed_intent=routed)
         return web.json_response({"ok": True, **res})
+
+    async def api_settings(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        body = await request.json()
+        if "markup_percent" in body:
+            store.markup_percent = float(body["markup_percent"])
+        if "usd_rate" in body:
+            store.usd_rate = float(body["usd_rate"])
+        if "currency_display" in body:
+            store.currency_display = str(body["currency_display"])
+        if "auto_reply_enabled" in body:
+            store.auto_reply_enabled = bool(body["auto_reply_enabled"])
+        if "admin_notify_enabled" in body:
+            store.admin_notify_enabled = bool(body["admin_notify_enabled"])
+        store.save_state()
+        return web.json_response(
+            {
+                "ok": True,
+                "markup_percent": store.markup_percent,
+                "usd_rate": store.usd_rate,
+                "currency_display": store.currency_display,
+                "auto_reply_enabled": store.auto_reply_enabled,
+                "admin_notify_enabled": store.admin_notify_enabled,
+            }
+        )
 
     async def api_upload_fortpro(request: web.Request) -> web.Response:
         if not check_api_auth(request):
@@ -264,6 +298,7 @@ def build_web_app(client: TelegramClient) -> web.Application:
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
     app.router.add_post("/api/search", api_search)
+    app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
     app.router.add_post("/api/sync", api_sync)
     return app
@@ -316,14 +351,12 @@ async def main() -> None:
 
         # Saved Messages admin controls + direct CSV/XLSX upload
         if event.chat_id == me.id:
-            # Allow dropping FortPro CSV or Age XLSX directly into Saved Messages!
             if event.document and event.file and event.file.name:
                 fname = event.file.name.lower()
                 if fname.endswith(".csv"):
                     raw = await event.download_media(bytes)
                     if raw:
                         os.makedirs(DATA_DIR, exist_ok=True)
-                        # Keep USD & UZS separately by detecting currency
                         parsed = parse_fortpro_csv(raw)
                         slot = "fortpro_2.csv" if any(p.currency == "UZS" for p in parsed) else "fortpro_1.csv"
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
@@ -357,10 +390,29 @@ async def main() -> None:
                 store.save_state()
                 await event.reply("⏸️ Avto-javob O'CHIRILDI.")
                 return
+            if low == ".log on":
+                store.admin_notify_enabled = True
+                store.save_state()
+                await event.reply("✅ Admin foyda/tannarx hisobotlari YOQILDI (Saved Messages'ga keladi).")
+                return
+            if low == ".log off":
+                store.admin_notify_enabled = False
+                store.save_state()
+                await event.reply("⏸️ Admin foyda/tannarx hisobotlari O'CHIRILDI.")
+                return
+            if low == ".ai":
+                provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
+                await event.reply(
+                    f"🧠 Bepul AI Router holati (pullik API yo'q):\n{provs}\n\n"
+                    "Istalgan bepul kalit (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY) Railway'ga qo'shilsa avtomatik ulanadi."
+                )
+                return
             if low == ".bot status":
                 c = store.counts()
                 await event.reply(
                     f"🤖 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
+                    f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
+                    f"🧠 AI Router: {', '.join(ai_router.active_providers())}\n"
                     f"📊 Jami baza: {c['total']} ta mahsulot\n"
                     f"   • Delcom: {c['delcom']}\n"
                     f"   • Age Excel: {c['age_xlsx']}\n"
@@ -401,7 +453,7 @@ async def main() -> None:
                         return
                 except Exception:
                     pass
-                await event.reply("⚠️ Format: `.kurs 12950`")
+                await event.reply("⚠️ Format: `.kurs 12250`")
                 return
             if low.startswith(".valyuta "):
                 mode = text.split(None, 1)[1].strip()
@@ -412,11 +464,36 @@ async def main() -> None:
                 else:
                     await event.reply("⚠️ Variantlar: `.valyuta usd`, `.valyuta uzs`, `.valyuta ikkalasi`")
                 return
+            if low.startswith(".build ") or low.startswith(".build\n"):
+                q = text[6:].strip()
+                if not re.search(r"(kompyuter|sborka|yig|pc|пк|комп)", q, re.I):
+                    q = f"{q} kompyuter yig'ib ber"
+                routed = await ai_router.route_async(q, store.usd_rate)
+                res = store.handle_query(q, include_admin=True, routed_intent=routed)
+                if res["should_reply"] and res["reply"]:
+                    await event.reply(f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}")
+                    if res.get("admin_reply"):
+                        await client.send_message(me.id, str(res["admin_reply"]))
+                else:
+                    await event.reply(f"⚠️ Konfiguratsiya topilmadi (sabab: {res.get('reason', 'nomaʼlum')}).")
+                return
+            if low.startswith(".admin ") or low.startswith(".admin\n"):
+                q = text[6:].strip()
+                routed = await ai_router.route_async(q, store.usd_rate)
+                res = store.handle_query(q, include_admin=True, routed_intent=routed)
+                if res.get("admin_reply"):
+                    await event.reply(str(res["admin_reply"]))
+                else:
+                    await event.reply(f"⚠️ Topilmadi (sabab: {res.get('reason', 'topilmadi')}).")
+                return
             if low.startswith(".test ") or low.startswith(".test\n"):
                 q = text[5:].strip()
-                res = store.handle_query(q)
+                routed = await ai_router.route_async(q, store.usd_rate)
+                res = store.handle_query(q, include_admin=True, routed_intent=routed)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"🧪 Mijozga ketadigan javob:\n\n{res['reply']}")
+                    if res.get("admin_reply"):
+                        await client.send_message(me.id, str(res["admin_reply"]))
                 else:
                     await event.reply(f"🧪 Javob yuborilmaydi (sabab: {res.get('reason', 'topilmadi')}).")
                 return
@@ -454,14 +531,16 @@ async def main() -> None:
             logger.info("Skipping chat %s (cooldown)", chat_id)
             return
 
-        res = store.handle_query(text)
+        routed = await ai_router.route_async(text, store.usd_rate)
+        res = store.handle_query(text, include_admin=store.admin_notify_enabled, routed_intent=routed)
         logger.info(
-            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s",
+            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s router=%s",
             chat_id,
             len(text),
             res["should_reply"],
             res.get("reason", "matched"),
             res["matches_count"],
+            res.get("router_provider", "local_nlu"),
         )
         if not res["should_reply"] or not res["reply"]:
             return
@@ -470,8 +549,18 @@ async def main() -> None:
             await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
 
         last_bot_reply[chat_id] = time.time()
+        # Customer receives ONLY the customer-safe selling price reply!
         await event.reply(str(res["reply"]))
         logger.info("Auto-replied to chat %s (%d matches)", chat_id, res["matches_count"])
+
+        # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages
+        if store.admin_notify_enabled and res.get("admin_reply"):
+            try:
+                cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
+                header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
+                await client.send_message(me.id, header + str(res["admin_reply"]))
+            except Exception as exc:
+                logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
     logger.info("Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
     try:

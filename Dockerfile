@@ -7,7 +7,7 @@ ENV DATA_DIR=/app/data
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY catalog.py bot.py ./
+COPY ai_router.py pc_builder.py catalog.py bot.py ./
 RUN mkdir -p /app/data
 
 CMD ["python", "bot.py"]
