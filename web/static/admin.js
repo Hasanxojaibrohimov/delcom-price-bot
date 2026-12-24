@@ -96,6 +96,7 @@ const st = {
   overview: null,
   categories: [],
   prod: { q: "", category: "all", source: "all", stock: "all", page: 1, pages: 1, total: 0, items: [] },
+  cards: { q: "", status: "all", page: 1, pages: 1, total: 0, items: [], stats: null, worker: null },
 };
 
 const t = () => I18N[st.lang] || I18N.uz;
@@ -113,7 +114,9 @@ function toast(msg) {
 async function api(url, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (st.pin) headers["X-Admin-Pin"] = st.pin;
-  if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+  if (opts.body && !(opts.body instanceof FormData) && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
+  }
   const res = await fetch(url, { ...opts, headers });
   if (res.status === 401) {
     document.getElementById("pinOverlay").classList.remove("hidden");
@@ -145,6 +148,7 @@ function switchTab(tab) {
   document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   document.querySelectorAll(".sb-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   if (tab === "orders") loadOrders();
+  if (tab === "cards") loadCardsTab();
   if (tab === "products") loadProducts();
   if (tab === "settings") loadSettings();
 }
@@ -550,5 +554,177 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("prodSourceFilter").addEventListener("change", (e) => { st.prod.source = e.target.value; st.prod.page = 1; loadProducts(); });
   document.getElementById("prodStockFilter").addEventListener("change", (e) => { st.prod.stock = e.target.value; st.prod.page = 1; loadProducts(); });
 
+  // V5 Smart Cards tab listeners
+  document.getElementById("refreshCardsBtn").addEventListener("click", loadCardsTab);
+  document.getElementById("startCardQueueBtn").addEventListener("click", async () => {
+    const res = await api("/api/admin/cards/queue/start", { method: "POST" });
+    if (res.ok) {
+      toast("⚡ Kartochka navbati ishga tushirildi!");
+      loadCardsTab();
+    }
+  });
+  document.querySelectorAll("#cardStatusFilters .pill").forEach((b) => {
+    b.addEventListener("click", () => {
+      st.cards.status = b.dataset.cstatus;
+      st.cards.page = 1;
+      document.querySelectorAll("#cardStatusFilters .pill").forEach((x) => x.classList.toggle("active", x === b));
+      loadCardsList();
+    });
+  });
+  let cTimer = null;
+  document.getElementById("cardSearch").addEventListener("input", (e) => {
+    st.cards.q = e.target.value.trim();
+    st.cards.page = 1;
+    clearTimeout(cTimer);
+    cTimer = setTimeout(loadCardsList, 250);
+  });
+  document.getElementById("cardImgForm").addEventListener("submit", submitCardImgForm);
+
   init();
 });
+
+/* ---------------- V5 Smart Product Cards & Zero-Token Telemetry ---------------- */
+async function loadCardsTab() {
+  await Promise.all([loadCardsStats(), loadCardsList()]);
+}
+
+async function loadCardsStats() {
+  const data = await api("/api/admin/cards/stats");
+  if (!data.ok) return;
+  st.cards.stats = data.stats;
+  st.cards.worker = data.worker;
+  const s = data.stats;
+  const warnBadge = document.getElementById("warnCardBadge");
+  if (warnBadge) {
+    warnBadge.textContent = String(s.mismatch_warnings || 0);
+    warnBadge.classList.toggle("hidden", !(s.mismatch_warnings > 0));
+  }
+  const el = document.getElementById("v5CardsKpi");
+  if (!el) return;
+  el.innerHTML = `
+    <div class="kpi-card"><div class="kpi-lbl">Bazadagi jami (noyob)</div><div class="kpi-val">${fmtNum(s.total_unique_products)}</div><div class="td-sub">Barcha yetkazib beruvchilar: ${fmtNum((data.catalog_counts || {}).total || 0)}</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Tayyor kartochkalar</div><div class="kpi-val accent">${fmtNum(s.ready_cards)}</div><div class="td-sub">Diskda: ${fmtNum(s.cards_on_disk)} ta</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Tasdiqlangan haqiqiy rasm</div><div class="kpi-val green">${fmtNum(s.verified_real_images)}</div><div class="td-sub">@delcomuz/@agecomputer + rasmiy</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Rasmi topilmagan</div><div class="kpi-val">${fmtNum(s.missing_images)}</div><div class="td-sub">Matnli xavfsiz rejim</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Noto‘g‘ri rasm ogohlantirish</div><div class="kpi-val red">${fmtNum(s.mismatch_warnings)}</div><div class="td-sub">Hash/model nazorati</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Telegram file_id keshi</div><div class="kpi-val accent">${fmtNum(s.telegram_file_id_cached)}</div><div class="td-sub">Kesh hit: ${fmtNum(s.file_id_cache_hits)}</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">AI tokensiz so‘rovlar</div><div class="kpi-val green">${fmtNum(s.zero_token_queries)}</div><div class="td-sub">AI token sarfi: ${fmtNum(s.ai_tokens_total)} (${s.zero_token_ratio_pct}%)</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Javob berish tezligi</div><div class="kpi-val">${s.avg_response_ms} ms</div><div class="td-sub">Zero-Token RapidFuzz</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">Xotira va trafik</div><div class="kpi-val">${s.cards_disk_mb} MB</div><div class="td-sub">RAM: ${s.server_rss_mb} MB · DB: ${s.db_size_mb} MB · Tejalgan: ${s.traffic_saved_mb} MB</div></div>
+  `;
+}
+
+async function loadCardsList() {
+  const qs = new URLSearchParams({
+    q: st.cards.q,
+    status: st.cards.status,
+    page: String(st.cards.page),
+    limit: "24",
+  });
+  const data = await api(`/api/admin/cards/list?${qs}`);
+  if (!data.ok) return;
+  st.cards.items = data.items || [];
+  st.cards.total = data.total || 0;
+  st.cards.pages = data.pages || 1;
+  renderCardsGrid();
+}
+
+function renderCardsGrid() {
+  const grid = document.getElementById("cardsGrid");
+  if (!st.cards.items.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1;text-align:center;color:var(--muted);padding:32px">Mahsulot kartochkalari topilmadi</div>`;
+  } else {
+    grid.innerHTML = st.cards.items.map((c) => {
+      const hasImg = Boolean(c.card_url);
+      const badge = c.mismatch_warning
+        ? `<span class="tag red">⚠️ Ogohlantirish</span>`
+        : (c.is_ready_verified ? `<span class="tag green">✅ ${esc(c.image_source || "verified")}</span>` : `<span class="tag">📝 Rasmsiz</span>`);
+      const fidTag = (c.telegram_file_id || c.telethon_file_id) ? `<span class="tag amber">⚡ file_id</span>` : "";
+      return `
+        <div class="v5-card">
+          <div class="v5-card-thumb">
+            ${hasImg ? `<a href="${esc(c.card_url)}" target="_blank"><img src="${esc(c.card_url)}" loading="lazy" alt="${esc(c.display_name)}" /></a>` : `<div class="v5-card-placeholder">🖼<br/>Haqiqiy rasm hali tasdiqlanmagan<br/><small>(Mijozga rasmsiz matn ketadi)</small></div>`}
+          </div>
+          <div class="v5-card-body">
+            <div class="v5-card-title">${esc(c.display_name)}</div>
+            <div class="v5-card-meta">
+              ${badge} ${fidTag}
+              <span>${esc(c.brand || c.category_label || "")}</span>
+            </div>
+            <div class="td-sub"><b>${fmtNum(c.price_uzs)} so‘m</b> · ${esc(c.stock_status || "")} · ${(c.suppliers || []).join(", ")}</div>
+            ${c.mismatch_warning ? `<div class="v5-card-warn">⚠️ ${esc(c.mismatch_warning)}</div>` : ""}
+          </div>
+          <div class="v5-card-foot">
+            <button class="icon-btn" type="button" onclick='openCardImgModal(${JSON.stringify({ id: c.product_id, name: c.display_name }).replace(/'/g, "&#39;")})'>🖼 Rasmni almashtirish</button>
+            ${hasImg ? `<button class="icon-btn danger" type="button" onclick="flagCardImage('${esc(c.product_id)}')" title="Noto'g'ri rasm">⚠️</button>` : ""}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  document.getElementById("cardsPagination").innerHTML = `
+    <span>${t().pageInfo(st.cards.page, st.cards.pages, st.cards.total)}</span>
+    <div class="act-row">
+      <button class="btn-outline" type="button" ${st.cards.page <= 1 ? "disabled" : ""} onclick="goCardsPage(${st.cards.page - 1})">${t().prev}</button>
+      <button class="btn-outline" type="button" ${st.cards.page >= st.cards.pages ? "disabled" : ""} onclick="goCardsPage(${st.cards.page + 1})">${t().next}</button>
+    </div>
+  `;
+}
+
+window.goCardsPage = function (p) { st.cards.page = p; loadCardsList(); };
+
+window.openCardImgModal = function (info) {
+  document.getElementById("ciProductId").value = info.id;
+  document.getElementById("ciProdLabel").textContent = info.name;
+  document.getElementById("ciFile").value = "";
+  document.getElementById("ciUrl").value = "";
+  document.getElementById("cardImgModal").classList.remove("hidden");
+};
+
+window.closeCardImgModal = function () {
+  document.getElementById("cardImgModal").classList.add("hidden");
+};
+
+async function submitCardImgForm(e) {
+  e.preventDefault();
+  const pid = document.getElementById("ciProductId").value;
+  const fileEl = document.getElementById("ciFile");
+  const urlVal = document.getElementById("ciUrl").value.trim();
+  const btn = document.getElementById("ciSubmitBtn");
+  btn.disabled = true;
+  btn.textContent = "⏳ Yaratilmoqda...";
+  try {
+    let res;
+    if (fileEl.files && fileEl.files.length > 0) {
+      const fd = new FormData();
+      fd.append("file", fileEl.files[0]);
+      res = await api(`/api/admin/cards/${pid}/image`, { method: "POST", body: fd });
+    } else if (urlVal) {
+      res = await api(`/api/admin/cards/${pid}/image`, { method: "POST", body: JSON.stringify({ image_url: urlVal }) });
+    } else {
+      toast("⚠️ Rasm fayli yoki URL kiriting");
+      return;
+    }
+    if (res.ok) {
+      closeCardImgModal();
+      toast("✅ 1080×1080 DELCOM kartochka yangilandi!");
+      loadCardsTab();
+    } else {
+      toast("❌ " + (res.error || "Xatolik"));
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🖼 Kartochka yaratish";
+  }
+}
+
+window.flagCardImage = async function (pid) {
+  if (!confirm("Ushbu rasmni noto‘g‘ri deb belgilab, rasmsiz matn rejimiga o‘tkazasizmi?")) return;
+  const res = await api(`/api/admin/cards/${pid}/flag`, { method: "POST", body: JSON.stringify({}) });
+  if (res.ok) {
+    toast("⚠️ Rasm o‘chirildi — endi faqat matnli javob ketadi");
+    loadCardsTab();
+  }
+};
+

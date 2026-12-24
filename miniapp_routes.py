@@ -44,12 +44,18 @@ class MiniAppContext:
         tg_client: Any = None,
         sync_callback: Optional[Callable[[], Awaitable[Dict[str, int]]]] = None,
         bot_api_key: str = "",
+        cards_db: Any = None,
+        card_worker: Any = None,
+        zero_search: Any = None,
     ) -> None:
         self.store = store
         self.storage = storage
         self.tg_client = tg_client
         self.sync_callback = sync_callback
         self.bot_api_key = bot_api_key
+        self.cards_db = cards_db
+        self.card_worker = card_worker
+        self.zero_search = zero_search
         self._mutation_ver = 0
         self._cache_key: Optional[tuple] = None
         self._cached_public_items: List[Dict[str, Any]] = []
@@ -60,6 +66,8 @@ class MiniAppContext:
 
     def bump_version(self) -> None:
         self._mutation_ver += 1
+        if self.zero_search is not None:
+            self.zero_search.invalidate_index()
 
     def _state_key(self) -> tuple:
         counts = self.store.counts()
@@ -693,6 +701,229 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
         counts = await ctx.sync_callback()
         ctx.bump_version()
         return web.json_response({"ok": True, "counts": counts, "last_sync": ctx.store.last_sync})
+
+    # -----------------------------------------------------------------------
+    # AIDelcom V5 — Smart Product Cards, Zero Token Search & Admin Image Mgmt
+    # -----------------------------------------------------------------------
+    async def api_serve_card(request: web.Request) -> web.StreamResponse:
+        if ctx.cards_db is None:
+            return web.Response(status=404, text="Cards DB unavailable")
+        pid = request.match_info["id"].removesuffix(".jpg")
+        rec = ctx.cards_db.get_by_id(pid)
+        if not rec or not rec.get("is_ready_verified") or not os.path.exists(rec["card_path"]):
+            return web.Response(status=404, text="Card not found")
+        resp = web.FileResponse(rec["card_path"])
+        resp.headers["Cache-Control"] = "public, max-age=3600"
+        return resp
+
+    async def api_serve_priced_card(request: web.Request) -> web.StreamResponse:
+        if ctx.cards_db is None:
+            return web.Response(status=404, text="Cards DB unavailable")
+        from card_renderer import stamp_price_on_existing_card
+
+        pid = request.match_info["id"]
+        rec = ctx.cards_db.get_by_id(pid)
+        if not rec or not rec.get("is_ready_verified") or not os.path.exists(rec["card_path"]):
+            return web.Response(status=404, text="Card not found")
+        live_uzs = ctx.zero_search.get_live_price_uzs(rec) if ctx.zero_search else int(rec.get("price_uzs") or 0)
+        img_bytes = await asyncio.to_thread(stamp_price_on_existing_card, rec["card_path"], live_uzs)
+        return web.Response(body=img_bytes, content_type="image/jpeg", headers={"Cache-Control": "no-cache"})
+
+    async def api_v1_card_search(request: web.Request) -> web.Response:
+        if ctx.zero_search is None:
+            return web.json_response({"ok": False, "error": "Zero token search unavailable"}, status=503)
+        q = (request.query.get("q") or "").strip()
+        if not q:
+            return web.json_response({"ok": False, "error": "Missing query q"}, status=400)
+        zt = ctx.zero_search.process_message(q, session_id="", include_admin=False, is_bot_api=True)
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "query": q,
+            "mode": zt.mode,
+            "tokens_used": zt.tokens_used,
+            "latency_ms": round(zt.latency_ms, 2),
+            "has_verified_card": zt.has_verified_card,
+            "caption": zt.caption,
+            "text_reply": zt.text_reply,
+        }
+        if zt.product:
+            p = zt.product
+            payload["product"] = {
+                "product_id": p["product_id"],
+                "brand": p["brand"],
+                "model": p["model"],
+                "display_name": p["display_name"],
+                "category": p["category"],
+                "specs": p["specs"],
+                "price_uzs": ctx.zero_search.get_live_price_uzs(p),
+                "stock_status": p["stock_status"],
+                "in_stock": p["in_stock"],
+                "has_verified_card": zt.has_verified_card,
+                "card_url": f"/api/cards/{p['product_id']}.jpg" if zt.has_verified_card else None,
+                "priced_card_url": f"/api/cards/{p['product_id']}/priced.jpg" if zt.has_verified_card else None,
+                "file_id_cached": bool(p.get("telegram_file_id") or p.get("telethon_file_id")),
+            }
+        if zt.candidates:
+            payload["candidates"] = [
+                {
+                    "product_id": c["product_id"],
+                    "display_name": c["display_name"],
+                    "price_uzs": int(c.get("price_uzs") or 0),
+                    "has_verified_card": bool(c.get("is_ready_verified")),
+                    "card_url": f"/api/cards/{c['product_id']}.jpg" if c.get("is_ready_verified") else None,
+                }
+                for c in zt.candidates
+            ]
+        return web.json_response(payload)
+
+    async def api_admin_cards_stats(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if ctx.cards_db is None:
+            return web.json_response({"ok": False, "error": "Cards DB unavailable"}, status=503)
+        stats = ctx.cards_db.get_stats()
+        worker = ctx.card_worker.status_dict() if ctx.card_worker is not None else {"running": False}
+        return web.json_response({"ok": True, "stats": stats, "worker": worker, "catalog_counts": ctx.store.counts()})
+
+    async def api_admin_cards_list(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if ctx.cards_db is None:
+            return web.json_response({"ok": False, "error": "Cards DB unavailable"}, status=503)
+        q = (request.query.get("q") or "").strip()
+        status = (request.query.get("status") or "all").strip().lower()
+        cat = (request.query.get("category") or "all").strip().lower()
+        page = max(1, int(request.query.get("page") or 1))
+        limit = min(80, max(1, int(request.query.get("limit") or 24)))
+        data = ctx.cards_db.list_admin_cards(q=q, status=status, category=cat, page=page, limit=limit)
+        for it in data["items"]:
+            it["card_url"] = f"/api/cards/{it['product_id']}.jpg?v={it.get('card_sha256', '')[:8]}" if it.get("is_ready_verified") else ""
+        return web.json_response({"ok": True, **data})
+
+    async def api_admin_card_replace_image(request: web.Request) -> web.Response:
+        """Admin manual image replacement: accepts multipart file upload OR JSON {image_url}."""
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if ctx.cards_db is None:
+            return web.json_response({"ok": False, "error": "Cards DB unavailable"}, status=503)
+
+        import hashlib
+        from card_renderer import analyze_image_cleanliness, render_product_card
+        from image_finder import download_image_bytes
+
+        pid = request.match_info["id"]
+        prod = ctx.cards_db.get_by_id(pid)
+        if not prod:
+            return web.json_response({"ok": False, "error": "Product not found"}, status=404)
+
+        raw_bytes: Optional[bytes] = None
+        orig_url = "admin_manual_upload"
+
+        ctype = (request.content_type or "").lower()
+        if "multipart/" in ctype:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name in ("file", "image"):
+                    raw_bytes = await part.read(decode=False)
+                elif part.name == "image_url":
+                    u = (await part.text()).strip()
+                    if u.startswith("http"):
+                        orig_url = u
+        else:
+            body = await request.json()
+            u = str(body.get("image_url") or "").strip()
+            if u.startswith("http"):
+                orig_url = u
+                async with aiohttp.ClientSession() as session:
+                    raw_bytes = await download_image_bytes(session, u)
+
+        if not raw_bytes and orig_url.startswith("http"):
+            async with aiohttp.ClientSession() as session:
+                raw_bytes = await download_image_bytes(session, orig_url)
+
+        if not raw_bytes or len(raw_bytes) < 1000:
+            return web.json_response({"ok": False, "error": "Rasm fayli yoki URL yuklab bo'lmadi"}, status=400)
+
+        check = await asyncio.to_thread(analyze_image_cleanliness, raw_bytes)
+        if check.get("w", 0) < 200 or check.get("h", 0) < 200:
+            return web.json_response(
+                {"ok": False, "error": f"Rasm sifati juda past ({check.get('w')}x{check.get('h')})"},
+                status=400,
+            )
+
+        card_path = os.path.join(ctx.cards_db.cards_dir, f"{pid}.jpg")
+        raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+        card_bytes, card_sha = await asyncio.to_thread(
+            render_product_card,
+            raw_bytes,
+            prod.get("brand") or "",
+            prod.get("display_name") or "",
+            prod.get("category_label") or "",
+            prod.get("specs") or [],
+            card_path,
+            None,
+        )
+        ctx.cards_db.save_verified_card(
+            product_id=pid,
+            original_image_url=orig_url,
+            image_source="admin_manual",
+            image_sha256=raw_sha,
+            card_path=card_path,
+            card_sha256=card_sha,
+            card_size_bytes=len(card_bytes),
+            verification_score=1.0,
+            verification_notes="admin_manual_verified",
+            verified_state="admin_approved",
+        )
+        ctx.bump_version()
+        return web.json_response(
+            {
+                "ok": True,
+                "product_id": pid,
+                "card_url": f"/api/cards/{pid}.jpg?v={card_sha[:8]}",
+                "size_bytes": len(card_bytes),
+            }
+        )
+
+    async def api_admin_card_flag(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if ctx.cards_db is None:
+            return web.json_response({"ok": False, "error": "Cards DB unavailable"}, status=503)
+        pid = request.match_info["id"]
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        reason = str(body.get("reason") or "Admin tomonidan noto'g'ri rasm deb belgilandi")
+        ok = ctx.cards_db.flag_wrong_image(pid, reason=reason)
+        ctx.bump_version()
+        return web.json_response({"ok": ok})
+
+    async def api_admin_cards_queue_start(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if ctx.cards_db is None:
+            return web.json_response({"ok": False, "error": "Cards DB unavailable"}, status=503)
+        sync_res = ctx.cards_db.sync_from_catalog(ctx.store)
+        if ctx.card_worker is not None:
+            ctx.card_worker.start()
+            ctx.card_worker.trigger_now()
+        ctx.bump_version()
+        return web.json_response({"ok": True, "sync": sync_res})
+
+    app.router.add_get("/api/cards/{id}.jpg", api_serve_card)
+    app.router.add_get("/api/cards/{id}/priced.jpg", api_serve_priced_card)
+    app.router.add_get("/api/v1/card-search", api_v1_card_search)
+
+    app.router.add_get("/api/admin/cards/stats", api_admin_cards_stats)
+    app.router.add_get("/api/admin/cards/list", api_admin_cards_list)
+    app.router.add_post("/api/admin/cards/{id}/image", api_admin_card_replace_image)
+    app.router.add_post("/api/admin/cards/{id}/flag", api_admin_card_flag)
+    app.router.add_post("/api/admin/cards/queue/start", api_admin_cards_queue_start)
 
     app.router.add_get("/api/miniapp/bootstrap", api_bootstrap)
     app.router.add_get("/api/miniapp/products", api_products)

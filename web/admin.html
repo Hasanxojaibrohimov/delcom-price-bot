@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/admin.css?v=1" />
+  <link rel="stylesheet" href="/static/admin.css?v=5" />
 </head>
 <body>
   <!-- Optional PIN Lock Overlay -->
@@ -29,8 +29,8 @@
       <div class="sb-brand">
         <div class="sb-logo">A</div>
         <div>
-          <div class="sb-title">Aidelcom</div>
-          <div class="sb-sub">Admin Panel</div>
+          <div class="sb-title">Aidelcom V5</div>
+          <div class="sb-sub">Smart Cards & Admin</div>
         </div>
       </div>
 
@@ -39,6 +39,11 @@
           <span>📦</span>
           <span id="navOrders">Buyurtmalar</span>
           <span id="newOrderBadge" class="sb-badge hidden">0</span>
+        </button>
+        <button class="sb-item" data-tab="cards" type="button">
+          <span>🖼</span>
+          <span id="navCards">Smart Kartochkalar</span>
+          <span id="warnCardBadge" class="sb-badge hidden">0</span>
         </button>
         <button class="sb-item" data-tab="products" type="button">
           <span>🛍</span>
@@ -90,6 +95,34 @@
         </div>
       </section>
 
+      <!-- TAB V5: SMART PRODUCT CARDS & ZERO-TOKEN TELEMETRY -->
+      <section id="tab-cards" class="panel">
+        <div class="panel-head">
+          <h1 id="cardsHeading">Smart Kartochkalar & Zero-Token Statistika (V5)</h1>
+          <div class="act-row">
+            <button id="startCardQueueBtn" class="btn-primary" type="button">⚡ Navbatni ishga tushirish</button>
+            <button id="refreshCardsBtn" class="btn-outline" type="button">↻ Yangilash</button>
+          </div>
+        </div>
+
+        <div id="v5CardsKpi" class="kpi-grid five"></div>
+
+        <div id="cardStatusFilters" class="filter-pills">
+          <button class="pill active" data-cstatus="all" type="button">Barchasi</button>
+          <button class="pill" data-cstatus="verified" type="button">✅ Tasdiqlangan</button>
+          <button class="pill" data-cstatus="missing" type="button">📝 Rasmi topilmagan</button>
+          <button class="pill" data-cstatus="warning" type="button">⚠️ Ogohlantirishlar</button>
+          <button class="pill" data-cstatus="cached" type="button">⚡ File ID kesh</button>
+        </div>
+
+        <div class="toolbar">
+          <input id="cardSearch" type="search" class="input" placeholder="Model, brend yoki Product ID bo‘yicha qidirish..." />
+        </div>
+
+        <div id="cardsGrid" class="cards-grid"></div>
+        <div id="cardsPagination" class="pagination" style="background:var(--surface);border:1px solid var(--border);border-radius:12px;margin-top:14px"></div>
+      </section>
+
       <!-- TAB 2: PRODUCTS -->
       <section id="tab-products" class="panel">
         <div class="panel-head">
@@ -107,6 +140,7 @@
             <option value="delcom">Delcom</option>
             <option value="age computers">Age Computers</option>
             <option value="fortpro">FortPro</option>
+            <option value="r23">R23</option>
             <option value="custom">Custom</option>
           </select>
           <select id="prodStockFilter" class="select">
@@ -306,7 +340,35 @@
     </form>
   </div>
 
+  <!-- Manual Admin Image Replacement Modal (V5) -->
+  <div id="cardImgModal" class="modal hidden">
+    <div class="modal-backdrop" onclick="closeCardImgModal()"></div>
+    <form id="cardImgForm" class="modal-box">
+      <div class="modal-head">
+        <h3 id="cardImgModalTitle">Mahsulot rasmini qo‘lda almashtirish</h3>
+        <button type="button" class="close-btn" onclick="closeCardImgModal()">×</button>
+      </div>
+      <div class="modal-body">
+        <input id="ciProductId" type="hidden" />
+        <p class="hint" id="ciProdLabel" style="margin-top:0"></p>
+        <div class="form-row">
+          <label>1) Kompyuterdan haqiqiy rasm yuklash (JPG / PNG / WebP)</label>
+          <input id="ciFile" type="file" accept="image/*" />
+        </div>
+        <div class="form-row">
+          <label>2) Yoki ishonchli rasm URL manzili</label>
+          <input id="ciUrl" type="url" placeholder="https://..." />
+        </div>
+        <p class="hint sm">Rasm avtomatik ravishda 1080×1080 DELCOM shabloniga tushiriladi, Telegram file_id keshi yangilanadi va tasdiqlangan deb belgilanadi.</p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn-outline" onclick="closeCardImgModal()">Bekor qilish</button>
+        <button type="submit" class="btn-primary" id="ciSubmitBtn">🖼 Kartochka yaratish</button>
+      </div>
+    </form>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/admin.js?v=1"></script>
+  <script src="/static/admin.js?v=5"></script>
 </body>
 </html>

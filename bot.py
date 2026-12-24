@@ -32,10 +32,11 @@ from typing import Dict, List, Optional
 
 from aiohttp import web
 from dotenv import load_dotenv
-from telethon import TelegramClient, events
+from telethon import TelegramClient, events, utils as tg_utils
 from telethon.sessions import StringSession
 
 from ai_router import FreeAIRouter
+from card_renderer import stamp_price_on_existing_card
 from catalog import (
     CatalogStore,
     Product,
@@ -46,15 +47,20 @@ from catalog import (
     normalize_key,
     parse_age_xlsx,
     parse_fortpro_csv,
+    parse_r23_price_file,
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
+from image_finder import CardQueueWorker, index_telegram_photos_via_telethon
 from pc_builder import (
     MAX_BUDGET_USD,
     MIN_BUDGET_USD,
     build_pc_for_budget,
     format_customer_build,
 )
+from product_cards_db import ProductCardsDB
+from tg_bot_api import TelegramBotAPIRunner
+from zero_token_search import ZeroTokenSearchEngine
 
 load_dotenv()
 
@@ -71,13 +77,23 @@ BOT_API_KEY = (os.environ.get("BOT_API_KEY") or "").strip()
 PORT = int(os.environ.get("PORT", "8080"))
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
+PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
 OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
 CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
+SEED_MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_seed", "verified_images_seed.json")
+
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
+cards_db = ProductCardsDB(
+    db_path=os.path.join(DATA_DIR, "product_cards.db"),
+    cards_dir=os.path.join(DATA_DIR, "cards"),
+)
+zero_search = ZeroTokenSearchEngine(store=store, cards_db=cards_db, public_base_url=PUBLIC_BASE_URL)
+card_worker: Optional[CardQueueWorker] = None
+tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 ai_router = FreeAIRouter()
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
@@ -110,6 +126,31 @@ def load_fortpro_from_disk() -> int:
     return len(items)
 
 
+def load_r23_from_disk() -> int:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    r23_files = sorted(
+        glob.glob(os.path.join(DATA_DIR, "r23_*.csv"))
+        + glob.glob(os.path.join(DATA_DIR, "r23_*.xlsx"))
+    )
+    items: List[Product] = []
+    seen = set()
+    for path in r23_files:
+        try:
+            with open(path, "rb") as f:
+                parsed = parse_r23_price_file(f.read(), filename=os.path.basename(path))
+            for prod in parsed:
+                k = normalize_key(f"{prod.name}|{prod.currency}")
+                if k not in seen:
+                    seen.add(k)
+                    items.append(prod)
+        except Exception as exc:
+            logger.error("Failed parsing R23 file %s: %s", path, exc)
+    if items or r23_files:
+        store.set_source_products("r23", items, utc_now_str())
+        logger.info("Loaded %d R23 products from %d file(s)", len(items), len(r23_files))
+    return len(items)
+
+
 def load_age_fallback_from_disk() -> int:
     for fname in ("age_latest.xlsx", "age_fallback.xlsx"):
         path = os.path.join(DATA_DIR, fname)
@@ -124,6 +165,75 @@ def load_age_fallback_from_disk() -> int:
             except Exception as exc:
                 logger.error("Failed parsing Age Excel %s: %s", path, exc)
     return 0
+
+
+def sync_cards_incremental() -> Dict[str, int]:
+    """Incrementally sync new products & update live UZS prices/stock without rebuilding existing cards."""
+    res = cards_db.sync_from_catalog(store)
+    zero_search.invalidate_index()
+    if card_worker is not None and res.get("new_queued", 0) > 0:
+        card_worker.trigger_now()
+    logger.info(
+        "V5 Cards incremental sync: unique=%d new_queued=%d updated=%d",
+        res["unique_total"],
+        res["new_queued"],
+        res["updated"],
+    )
+    return res
+
+
+async def send_telethon_product_card(
+    client: TelegramClient,
+    chat_id: int,
+    product: Dict[str, object],
+    caption: str,
+    reply_to: Optional[int] = None,
+    include_price_in_image: bool = False,
+) -> bool:
+    """
+    Send a verified 1080x1080 DELCOM product card via Telethon using Telegram media cache
+    so we never re-upload bytes or re-render cards on repeat requests.
+    Falls back cleanly to text-only if image is missing or unverified.
+    """
+    pid = str(product["product_id"])
+    card_path = str(product.get("card_path") or "")
+    is_verified = bool(product.get("is_ready_verified")) and bool(card_path) and os.path.exists(card_path)
+
+    if not is_verified:
+        await client.send_message(chat_id, caption, reply_to=reply_to)
+        return False
+
+    # On-demand live UZS price badge stamped into image via Python Pillow
+    if include_price_in_image:
+        live_uzs = zero_search.get_live_price_uzs(product)
+        priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, card_path, live_uzs)
+        priced_bytes_io = __import__("io").BytesIO(priced_bytes)
+        priced_bytes_io.name = f"{pid}_priced.jpg"
+        await client.send_file(chat_id, priced_bytes_io, caption=caption, reply_to=reply_to)
+        return True
+
+    # 1. Reuse cached Telegram media reference (0 upload bytes, 0 AI tokens!)
+    cache_peer = str(product.get("telethon_cache_peer") or "").strip()
+    cache_mid = product.get("telethon_cache_msg_id")
+    if cache_peer and cache_mid:
+        try:
+            peer_arg: object = int(cache_peer) if cache_peer.lstrip("-").isdigit() else cache_peer
+            cached_msg = await client.get_messages(peer_arg, ids=int(cache_mid))
+            if cached_msg and getattr(cached_msg, "media", None):
+                await client.send_file(chat_id, cached_msg.media, caption=caption, reply_to=reply_to)
+                cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
+                return True
+        except Exception as exc:
+            logger.debug("Telethon media cache refresh needed for %s: %s", pid, exc)
+
+    # 2. First-time upload -> save packed file_id & media reference permanently!
+    sent = await client.send_file(chat_id, card_path, caption=caption, reply_to=reply_to)
+    try:
+        packed = tg_utils.pack_bot_file_id(sent.media) if getattr(sent, "media", None) else ""
+        cards_db.save_telethon_cache(pid, packed or "", str(chat_id), int(sent.id))
+    except Exception as exc:
+        logger.debug("Failed saving telethon file_id cache for %s: %s", pid, exc)
+    return True
 
 
 async def sync_telegram_channel_posts(
@@ -198,9 +308,14 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
+    load_r23_from_disk()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
     await sync_telegram_channel_posts(client, "agecomputer", "Age Computers", "age_tg", limit=150)
+    # Index channel photos for Priority #1 real product images
+    await index_telegram_photos_via_telethon(client, cards_db, "delcomuz", limit=300)
+    await index_telegram_photos_via_telethon(client, cards_db, "agecomputer", limit=400)
+    sync_cards_incremental()
     c = store.counts()
     logger.info("Full sync complete: %s", c)
     return c
@@ -213,9 +328,6 @@ async def periodic_sync_loop(client: TelegramClient) -> None:
             await sync_all(client)
         except Exception as exc:
             logger.error("Periodic sync error: %s", exc)
-
-
-PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
 
 
 # ============================================================================
@@ -333,8 +445,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "2.0.0",
+                "version": "5.0.0",
                 "telegram_connected": tg_connected,
+                "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
                 "markup_mode": store.markup_mode,
@@ -345,6 +458,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "currency_display": store.currency_display,
                 "ai_router_providers": ai_router.active_providers(),
                 "counts": store.counts(),
+                "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
                 "profit_today": store.get_profit_summary(),
                 "last_sync": store.last_sync,
@@ -568,7 +682,27 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             with open(os.path.join(DATA_DIR, f"fortpro_{idx}.csv"), "wb") as f:
                 f.write(raw)
         count = load_fortpro_from_disk()
+        sync_cards_incremental()
         return web.json_response({"ok": True, "fortpro_count": count, "counts": store.counts()})
+
+    async def api_upload_r23(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        body = await request.json()
+        files = body.get("files") or []
+        if not files:
+            return web.json_response({"ok": False, "error": "No files provided"}, status=400)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        for old in glob.glob(os.path.join(DATA_DIR, "r23_*")):
+            os.remove(old)
+        for idx, item in enumerate(files, 1):
+            raw = base64.b64decode(item["content_b64"])
+            ext = ".xlsx" if str(item.get("filename", "")).lower().endswith(".xlsx") else ".csv"
+            with open(os.path.join(DATA_DIR, f"r23_{idx}{ext}"), "wb") as f:
+                f.write(raw)
+        count = load_r23_from_disk()
+        sync_cards_incremental()
+        return web.json_response({"ok": True, "r23_count": count, "counts": store.counts()})
 
     async def api_sync(request: web.Request) -> web.Response:
         if not check_api_auth(request):
@@ -587,6 +721,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app.router.add_get("/api/profit", api_profit)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
+    app.router.add_post("/api/r23", api_upload_r23)
     app.router.add_post("/api/sync", api_sync)
 
     miniapp_ctx = MiniAppContext(
@@ -595,6 +730,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         tg_client=client,
         sync_callback=(lambda: sync_all(client)) if client is not None else None,
         bot_api_key=BOT_API_KEY,
+        cards_db=cards_db,
+        card_worker=card_worker,
+        zero_search=zero_search,
     )
     register_miniapp_routes(app, miniapp_ctx)
     return app
@@ -605,14 +743,16 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
 # ============================================================================
 
 async def main() -> None:
-    global tg_connected, tg_user_name
+    global tg_connected, tg_user_name, card_worker, tg_bot_runner
 
     if not TG_API_ID or not TG_API_HASH or not TG_SESSION:
         raise SystemExit("ERROR: TG_API_ID, TG_API_HASH, and TG_SESSION must be set.")
 
-    # Pre-load local baseline data immediately
+    # Pre-load local baseline data immediately (Delcom/Age/FortPro/R23)
     load_fortpro_from_disk()
+    load_r23_from_disk()
     load_age_fallback_from_disk()
+    sync_cards_incremental()
 
     logger.info("Connecting to Telegram via StringSession...")
     client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
@@ -625,7 +765,31 @@ async def main() -> None:
     tg_user_name = f"{me.first_name or ''} {me.last_name or ''}".strip()
     logger.info("Telegram authorized successfully! User ID=%s", me.id)
 
-    # Start HTTP health & FortPro sync server
+    # Initialize V5 background card worker & optional Bot API interactive runner
+    card_worker = CardQueueWorker(
+        cards_db=cards_db,
+        tg_client=client,
+        seed_manifest_path=SEED_MANIFEST_PATH,
+        batch_size=20,
+        per_item_delay=0.6,
+    )
+
+    async def _notify_admin_saved(text_msg: str) -> None:
+        try:
+            await client.send_message(me.id, text_msg)
+        except Exception as exc:
+            logger.debug("Admin notify error: %s", exc)
+
+    tg_bot_runner = TelegramBotAPIRunner(
+        store=store,
+        storage=miniapp_storage,
+        cards_db=cards_db,
+        search_engine=zero_search,
+        notify_admin_cb=_notify_admin_saved,
+        public_base_url=PUBLIC_BASE_URL,
+    )
+
+    # Start HTTP health & FortPro/R23/Admin sync server
     web_app = build_web_app(client)
     runner = web.AppRunner(web_app)
     await runner.setup()
@@ -633,11 +797,13 @@ async def main() -> None:
     await site.start()
     logger.info("HTTP server listening on port %d", PORT)
 
-    # Initial live sync from @delcomuz & @agecomputer
+    # Initial live sync from @delcomuz & @agecomputer + incremental card sync
     await sync_all(client)
 
-    # Start background hourly sync
+    # Start background hourly sync, non-blocking V5 card worker, and optional Bot API runner
     sync_task = asyncio.create_task(periodic_sync_loop(client))
+    card_worker.start()
+    tg_bot_runner.start()
 
     # --- Saved Messages Admin Commands & Manual Takeover Tracker ---
     @client.on(events.NewMessage(outgoing=True))
@@ -645,10 +811,24 @@ async def main() -> None:
         if not event.is_private:
             return
 
-        # Saved Messages admin controls + direct CSV/XLSX upload
+        # Saved Messages admin controls + direct CSV/XLSX upload (FortPro, Age, R23)
         if event.chat_id == me.id:
             if event.document and event.file and event.file.name:
                 fname = event.file.name.lower()
+                if "r23" in fname and (fname.endswith(".csv") or fname.endswith(".xlsx")):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        os.makedirs(DATA_DIR, exist_ok=True)
+                        ext = ".xlsx" if fname.endswith(".xlsx") else ".csv"
+                        with open(os.path.join(DATA_DIR, f"r23_1{ext}"), "wb") as f:
+                            f.write(raw)
+                        total_r23 = load_r23_from_disk()
+                        sres = sync_cards_incremental()
+                        await event.reply(
+                            f"✅ R23 prays yuklandi! Mahsulotlar: {total_r23}\n"
+                            f"🆕 Yangi kartochkalar navbatiga qo'shildi: {sres['new_queued']}"
+                        )
+                    return
                 if fname.endswith(".csv"):
                     raw = await event.download_media(bytes)
                     if raw:
@@ -658,7 +838,11 @@ async def main() -> None:
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
                             f.write(raw)
                         total_fp = load_fortpro_from_disk()
-                        await event.reply(f"✅ FortPro fayl yuklandi! Jami FortPro mahsulotlar: {total_fp}")
+                        sres = sync_cards_incremental()
+                        await event.reply(
+                            f"✅ FortPro fayl yuklandi! Jami FortPro: {total_fp}\n"
+                            f"🆕 Yangi kartochka navbati: {sres['new_queued']} | Narx yangilandi: {sres['updated']}"
+                        )
                     return
                 if fname.endswith(".xlsx"):
                     raw = await event.download_media(bytes)
@@ -668,13 +852,53 @@ async def main() -> None:
                             f.write(raw)
                         items = parse_age_xlsx(raw, file_date=datetime.now().strftime("%Y-%m-%d"))
                         store.set_source_products("age_xlsx", items, utc_now_str())
-                        await event.reply(f"✅ Age Excel yuklandi! Jami: {len(items)} ta mahsulot.")
+                        sres = sync_cards_incremental()
+                        await event.reply(
+                            f"✅ Age Excel yuklandi! Jami: {len(items)} ta.\n"
+                            f"🆕 Yangi kartochka navbati: {sres['new_queued']} | Narx yangilandi: {sres['updated']}"
+                        )
                     return
 
             text = (event.raw_text or "").strip()
             if not text.startswith("."):
                 return
             low = text.lower()
+
+            if low == ".cards":
+                st = cards_db.get_stats()
+                await event.reply(
+                    f"🖼 AIDelcom V5 — Smart Product Cards holati:\n"
+                    f"• Noyob mahsulotlar: {st['total_unique_products']}\n"
+                    f"• Tayyor kartochkalar: {st['ready_cards']}\n"
+                    f"• Tasdiqlangan haqiqiy rasm: {st['verified_real_images']}\n"
+                    f"• Rasmi topilmagan: {st['missing_images']}\n"
+                    f"• Ogohlantirishlar: {st['mismatch_warnings']}\n"
+                    f"• Telegram file_id keshi: {st['telegram_file_id_cached']} (hit: {st['file_id_cache_hits']})\n"
+                    f"• AI tokensiz so'rovlar: {st['zero_token_queries']} (AI token: {st['ai_tokens_total']})\n"
+                    f"• O'rtacha tezlik: {st['avg_response_ms']} ms\n"
+                    f"• Disk / RAM: {st['cards_disk_mb']} MB / {st['server_rss_mb']} MB (tejalgan trafik: {st['traffic_saved_mb']} MB)"
+                )
+                return
+
+            if low.startswith(".card "):
+                q = text[6:].strip()
+                zt = zero_search.process_message(q, session_id=str(me.id), include_admin=True, is_bot_api=False)
+                if zt.mode in ("single_card", "priced_card") and zt.product:
+                    await send_telethon_product_card(
+                        client,
+                        me.id,
+                        zt.product,
+                        zt.caption,
+                        reply_to=event.id,
+                        include_price_in_image=zt.include_price_in_image,
+                    )
+                    if zt.admin_reply:
+                        await client.send_message(me.id, zt.admin_reply)
+                elif zt.mode == "disambiguate":
+                    await event.reply(zt.text_reply)
+                else:
+                    await event.reply("⚠️ Ushbu model bo'yicha kartochka topilmadi.")
+                return
 
             if low == ".bot on":
                 store.auto_reply_enabled = True
@@ -700,17 +924,19 @@ async def main() -> None:
                 provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
                 await event.reply(
                     f"🧠 Bepul AI Router holati (pullik API yo'q):\n{provs}\n\n"
-                    "Istalgan bepul kalit (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY) Railway'ga qo'shilsa avtomatik ulanadi."
+                    "⚡ Oddiy mahsulot qidirish va kartochka yuborish: 0 AI token (Zero Token Search)."
                 )
                 return
             if low == ".bot status":
                 c = store.counts()
                 prof = store.get_profit_summary()
+                vst = cards_db.get_stats()
                 await event.reply(
-                    f"🤖 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
+                    f"🤖 AIDelcom V5 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
                     f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
-                    f"🧠 AI Router: {', '.join(ai_router.active_providers())}\n"
-                    f"📊 Jami baza: {c['total']} ta mahsulot\n"
+                    f"📊 Jami baza: {c['total']} ta ({vst['total_unique_products']} noyob)\n"
+                    f"🖼 Tayyor kartochkalar: {vst['verified_real_images']} | File ID kesh: {vst['telegram_file_id_cached']}\n"
+                    f"⚡ Zero-token so'rovlar: {vst['zero_token_queries']} (o'rtacha {vst['avg_response_ms']} ms)\n"
                     f"{format_freshness_lines(store)}\n"
                     f"💰 Ustama: {store.margin_summary_str()}\n"
                     f"💵 USD kursi: {format_int(store.usd_rate)} so'm\n"
@@ -719,7 +945,7 @@ async def main() -> None:
                 )
                 return
             if low == ".sync":
-                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro)...")
+                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
                 c = await sync_all(client)
                 await event.reply(
                     f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
@@ -730,6 +956,7 @@ async def main() -> None:
             # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
             cmd_reply = apply_admin_setting_command(text, store)
             if cmd_reply is not None:
+                sync_cards_incremental()
                 await event.reply(cmd_reply)
                 return
 
@@ -774,7 +1001,7 @@ async def main() -> None:
         if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
             last_owner_reply[event.chat_id] = now
 
-    # --- Incoming Personal DM Auto-Reply ---
+    # --- Incoming Personal DM Auto-Reply (V5 Zero Token Search First!) ---
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
         if not store.auto_reply_enabled:
@@ -783,10 +1010,10 @@ async def main() -> None:
             return
 
         text = (event.raw_text or "").strip()
-        if len(text) < 2:
+        if len(text) < 1:
             return
 
-        # Strict security guard (Requirement #13): NEVER accept or reply to admin dot-commands from strangers!
+        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
         if text.startswith("."):
             logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
             return
@@ -807,6 +1034,100 @@ async def main() -> None:
             return
 
         sid = str(chat_id)
+        cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
+
+        # === AIDelcom V5: ZERO TOKEN SEARCH PIPELINE (0 AI TOKENS!) ===
+        zt = zero_search.process_message(
+            text,
+            session_id=sid,
+            include_admin=store.admin_notify_enabled,
+            is_bot_api=False,
+        )
+
+        if zt.mode == "ignore":
+            return
+
+        if zt.mode in ("single_card", "priced_card") and zt.product:
+            last_bot_reply[chat_id] = time.time()
+            await send_telethon_product_card(
+                client,
+                chat_id,
+                zt.product,
+                zt.caption,
+                reply_to=event.id,
+                include_price_in_image=zt.include_price_in_image,
+            )
+            logger.info(
+                "V5 Zero-Token card reply chat=%s product=%s verified_img=%s latency=%.1fms tokens=0",
+                chat_id,
+                zt.product["product_id"],
+                zt.has_verified_card,
+                zt.latency_ms,
+            )
+            if store.admin_notify_enabled and zt.admin_reply:
+                try:
+                    header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
+                    await client.send_message(me.id, header + zt.admin_reply)
+                except Exception as exc:
+                    logger.warning("Failed sending admin V5 summary: %s", exc)
+            return
+
+        if zt.mode == "disambiguate" and zt.text_reply:
+            last_bot_reply[chat_id] = time.time()
+            await event.reply(zt.text_reply)
+            logger.info("V5 Disambiguation sent to chat=%s (%d options, tokens=0)", chat_id, len(zt.candidates))
+            return
+
+        if zt.mode == "kit_album" and zt.album_products:
+            last_bot_reply[chat_id] = time.time()
+            files_to_send = [p["card_path"] for p in zt.album_products if p.get("card_path") and os.path.exists(p["card_path"])][:10]
+            if files_to_send:
+                await client.send_file(chat_id, files_to_send, caption=zt.caption, reply_to=event.id)
+                logger.info("V5 Kit album sent to chat=%s (%d cards, tokens=0)", chat_id, len(files_to_send))
+                return
+
+        if zt.mode == "action_reply" and zt.text_reply:
+            last_bot_reply[chat_id] = time.time()
+            await event.reply(zt.text_reply)
+            if zt.action_type == "order" and zt.product:
+                try:
+                    live_uzs = zero_search.get_live_price_uzs(zt.product)
+                    miniapp_storage.create_order(
+                        {
+                            "customer_name": cust_name,
+                            "tg_user_id": str(chat_id),
+                            "tg_username": str(getattr(sender, "username", "") or ""),
+                            "phone": "Telegram DM",
+                            "items": [
+                                {
+                                    "id": zt.product["product_id"],
+                                    "name": zt.product["display_name"],
+                                    "category": zt.product["category"],
+                                    "qty": 1,
+                                    "price_uzs": live_uzs,
+                                    "price_usd": float(zt.product.get("price_usd") or 0),
+                                }
+                            ],
+                            "total_uzs": live_uzs,
+                            "total_usd": float(zt.product.get("price_usd") or 0),
+                            "usd_rate": store.usd_rate,
+                            "markup_percent": store.markup_percent,
+                            "include_assembly": False,
+                        }
+                    )
+                except Exception as exc:
+                    logger.warning("Order save error: %s", exc)
+            if store.admin_notify_enabled and zt.admin_reply:
+                try:
+                    header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
+                    await client.send_message(me.id, header + zt.admin_reply)
+                except Exception:
+                    pass
+            return
+
+        # === Existing Multi-Item Table & Autonomous PC Builder Path ===
+        if len(text) < 2:
+            return
         routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
         res = store.handle_query(
             text,
@@ -831,24 +1152,25 @@ async def main() -> None:
             await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
 
         last_bot_reply[chat_id] = time.time()
-        # Customer receives ONLY the customer-safe selling price reply!
         await event.reply(str(res["reply"]))
         logger.info("Auto-replied to chat %s (%d matches)", chat_id, res["matches_count"])
 
-        # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages
         if store.admin_notify_enabled and res.get("admin_reply"):
             try:
-                cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
                 header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
                 await client.send_message(me.id, header + str(res["admin_reply"]))
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
-    logger.info("Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
+    logger.info("AIDelcom V5 Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
     try:
         await client.run_until_disconnected()
     finally:
         sync_task.cancel()
+        if card_worker is not None:
+            card_worker.stop()
+        if tg_bot_runner is not None:
+            tg_bot_runner.stop()
         await runner.cleanup()
 
 

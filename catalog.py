@@ -54,6 +54,7 @@ SUPPLIER_PRIORITY = {
     "delcom": 1,
     "age computers": 2,
     "fortpro": 3,
+    "r23": 4,
 }
 
 KNOWN_BRANDS = [
@@ -576,6 +577,75 @@ def parse_fortpro_csv(raw_bytes: bytes, file_date: str = "") -> List[Product]:
     return products
 
 
+def parse_r23_price_file(raw_bytes: bytes, filename: str = "r23.csv", file_date: str = "") -> List[Product]:
+    """Parse R23 supplier CSV or XLSX price list into unified Product records."""
+    fname = (filename or "").lower()
+    if fname.endswith(".xlsx"):
+        items = parse_age_xlsx(raw_bytes, file_date=file_date)
+        for p in items:
+            p.source = "R23"
+            p.sku = p.sku.replace("AGE-", "R23-") if p.sku.startswith("AGE-") else f"R23-{p.sku}"
+            p.source_url = f"R23 Excel ({filename})"
+        return items
+
+    items = parse_fortpro_csv(raw_bytes, file_date=file_date)
+    if not items:
+        try:
+            text = raw_bytes.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw_bytes.decode("cp1251", errors="replace")
+        lines = text.splitlines()
+        delim = ";" if any(";" in ln for ln in lines[:10]) else ","
+        header_idx = -1
+        for i, ln in enumerate(lines[:10]):
+            low_ln = ln.lower()
+            if any(k in low_ln for k in ("наименование", "номенклатура", "товар", "name", "model", "mahsulot")) and any(
+                k in low_ln for k in ("цена", "price", "narx")
+            ):
+                header_idx = i
+                break
+        if header_idx >= 0:
+            reader = csv.reader(lines[header_idx:], delimiter=delim)
+            header = [h.strip().lower() for h in (next(reader, None) or [])]
+            name_i = next((i for i, h in enumerate(header) if any(k in h for k in ("наимен", "номенкл", "товар", "name", "model", "mahsulot"))), 0)
+            price_i = next((i for i, h in enumerate(header) if any(k in h for k in ("цена", "price", "narx"))), len(header) - 1)
+            stock_i = next((i for i, h in enumerate(header) if any(k in h for k in ("остат", "stock", "qty", "kol"))), -1)
+            for row in reader:
+                if len(row) <= max(name_i, price_i):
+                    continue
+                clean_name = sanitize_title(row[name_i])
+                price = parse_number(row[price_i])
+                if len(clean_name) < 3 or price <= 0:
+                    continue
+                stock_val = row[stock_i].strip() if 0 <= stock_i < len(row) else "Bor"
+                if stock_val == "0":
+                    continue
+                cur = "UZS" if price >= 10000 else "USD"
+                items.append(
+                    Product(
+                        sku=f"R23-{len(items) + 1}",
+                        name=clean_name,
+                        brand=extract_brand(clean_name),
+                        model=clean_name,
+                        params="",
+                        price=price,
+                        currency=cur,
+                        stock=stock_val or "Bor",
+                        source="R23",
+                        price_type="So'm" if cur == "UZS" else "Opt",
+                        date=file_date,
+                        source_url=f"R23 CSV ({filename})",
+                    )
+                )
+    for idx, p in enumerate(items, 1):
+        p.source = "R23"
+        p.sku = f"R23-{idx}"
+        p.source_url = f"R23 CSV ({filename})"
+        if file_date and not p.date:
+            p.date = file_date
+    return items
+
+
 # ============================================================================
 # QUANTITY & CONFIGURATION LINE HELPERS
 # ============================================================================
@@ -792,7 +862,7 @@ class CatalogStore:
 
     def all_products(self) -> List[Product]:
         out: List[Product] = []
-        for k in ("delcom", "age_tg", "age_xlsx", "fortpro"):
+        for k in ("delcom", "age_tg", "age_xlsx", "fortpro", "r23"):
             out.extend(self.by_source.get(k, []))
         return out
 
@@ -826,7 +896,7 @@ class CatalogStore:
         """Report newest date, age in days, and freshness status per supplier source."""
         now = datetime.now(TASHKENT_TZ)
         report: Dict[str, Dict[str, object]] = {}
-        for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+        for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
             items = self.by_source.get(key, [])
             dates = [self._parse_date(p.date) for p in items]
             valid = [d for d in dates if d is not None]
@@ -847,7 +917,7 @@ class CatalogStore:
     def stale_warnings(self) -> List[str]:
         rep = self.freshness_report()
         warns: List[str] = []
-        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
         for k, info in rep.items():
             if info["status"] in ("WARN", "STALE"):
                 warns.append(f"{names.get(k, k)}: {info['latest_date']} ({info['age_days']} kun oldingi)")
@@ -859,6 +929,7 @@ class CatalogStore:
             "age_xlsx": len(self.by_source.get("age_xlsx", [])),
             "age_tg": len(self.by_source.get("age_tg", [])),
             "fortpro": len(self.by_source.get("fortpro", [])),
+            "r23": len(self.by_source.get("r23", [])),
             "total": sum(len(v) for v in self.by_source.values()),
         }
 
@@ -1687,10 +1758,10 @@ class CatalogStore:
 
 def format_freshness_lines(cat_store: CatalogStore) -> str:
     rep = cat_store.freshness_report()
-    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
     icons = {"FRESH": "🟢", "OK": "🟢", "WARN": "🟡", "STALE": "🔴", "EMPTY": "⚪"}
     lines: List[str] = []
-    for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+    for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
         info = rep[key]
         ico = icons.get(str(info["status"]), "⚪")
         age_str = f", {info['age_days']} kun" if info["age_days"] is not None else ""
