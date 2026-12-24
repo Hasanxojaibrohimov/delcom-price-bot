@@ -39,10 +39,21 @@ from ai_router import FreeAIRouter
 from catalog import (
     CatalogStore,
     Product,
+    apply_admin_setting_command,
+    format_freshness_lines,
+    format_int,
+    format_profit_report,
     normalize_key,
     parse_age_xlsx,
     parse_fortpro_csv,
     parse_telegram_price_post,
+    strip_supplier_artifacts,
+)
+from pc_builder import (
+    MAX_BUDGET_USD,
+    MIN_BUDGET_USD,
+    build_pc_for_budget,
+    format_customer_build,
 )
 
 load_dotenv()
@@ -204,8 +215,11 @@ async def periodic_sync_loop(client: TelegramClient) -> None:
             logger.error("Periodic sync error: %s", exc)
 
 
+PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
+
+
 # ============================================================================
-# HTTP HEALTH & REMOTE SYNC API (for Railway + Daily FortPro Gmail Sync)
+# HTTP HEALTH, UNIFIED PUBLIC API v1 (Website / Telegram / ChatGPT) & SYNC API
 # ============================================================================
 
 def check_api_auth(request: web.Request) -> bool:
@@ -216,23 +230,261 @@ def check_api_auth(request: web.Request) -> bool:
     return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
 
 
+@web.middleware
+async def cors_middleware(request: web.Request, handler) -> web.StreamResponse:
+    if request.method == "OPTIONS":
+        resp: web.StreamResponse = web.Response(status=204)
+    else:
+        resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key"
+    return resp
+
+
+def build_openapi_spec() -> Dict[str, object]:
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "AIDelcom Unified Hardware Pricing & PC Builder API",
+            "version": "2.0.0",
+            "description": (
+                "Yagona mahsulotlar bazasi va avtomatik kompyuter yig'ish algoritmi "
+                "(Website, Telegram Bot va ChatGPT Actions uchun mijoz-xavfsiz API)."
+            ),
+        },
+        "servers": [{"url": PUBLIC_BASE_URL}],
+        "paths": {
+            "/api/v1/products": {
+                "get": {
+                    "operationId": "searchProducts",
+                    "summary": "Kompyuter qismlari narxini qidirish (mijoz narxi, USD va UZS)",
+                    "parameters": [
+                        {"name": "q", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "default": 5}},
+                    ],
+                    "responses": {"200": {"description": "Mos mahsulotlar ro'yxati (faqat sotuv narxi)"}},
+                }
+            },
+            "/api/v1/quote": {
+                "post": {
+                    "operationId": "calculateQuote",
+                    "summary": "Erkin matn bo'yicha narx hisoblash, budjet sborka, tahrirlash va narxsiz chiqarish",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["text"],
+                                    "properties": {
+                                        "text": {"type": "string", "description": "Masalan: '800$ ga kompyuter xisoplab ber' yoki 'RTX 5060 qo'y'"},
+                                        "session_id": {"type": "string", "description": "Oldingi konfiguratsiyani eslab qolish uchun chat/sessiya ID"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Mijozga tayyor konfiguratsiya yoki narx javobi"}},
+                }
+            },
+            "/api/v1/build": {
+                "post": {
+                    "operationId": "buildPcForBudget",
+                    "summary": "$500-$5000 budjetga 20+ variant ichidan eng unumdor mos PC yig'ish",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["budget_usd"],
+                                    "properties": {
+                                        "budget_usd": {"type": "number", "minimum": 500, "maximum": 5000},
+                                        "role": {"type": "string", "enum": ["gaming", "office", "design", "render", "universal"], "default": "universal"},
+                                        "with_monitor": {"type": "boolean", "default": False},
+                                        "with_keyboard": {"type": "boolean", "default": False},
+                                        "with_mouse": {"type": "boolean", "default": False},
+                                        "prefer_platform": {"type": "string", "enum": ["intel", "amd"]},
+                                        "session_id": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Strukturaviy mijoz-xavfsiz PC konfiguratsiyasi"}},
+                }
+            },
+        },
+    }
+
+
 def build_web_app(client: TelegramClient) -> web.Application:
-    app = web.Application(client_max_size=15 * 1024 * 1024)
+    app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "ok": True,
                 "service": "delcom-price-bot",
+                "version": "2.0.0",
                 "telegram_connected": tg_connected,
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
+                "markup_mode": store.markup_mode,
                 "markup_percent": store.markup_percent,
+                "markup_fixed_usd": store.markup_fixed_usd,
+                "product_margins": store.product_margins,
                 "usd_rate": store.usd_rate,
                 "currency_display": store.currency_display,
                 "ai_router_providers": ai_router.active_providers(),
                 "counts": store.counts(),
+                "freshness": store.freshness_report(),
+                "profit_today": store.get_profit_summary(),
                 "last_sync": store.last_sync,
+            }
+        )
+
+    async def openapi_json(_request: web.Request) -> web.Response:
+        return web.json_response(build_openapi_spec())
+
+    async def api_v1_products(request: web.Request) -> web.Response:
+        q = (request.query.get("q") or "").strip()
+        try:
+            limit = int(request.query.get("limit") or "5")
+        except ValueError:
+            limit = 5
+        items = store.search_public(q, limit=limit)
+        return web.json_response(
+            {
+                "ok": True,
+                "query": q,
+                "count": len(items),
+                "usd_rate": store.usd_rate,
+                "items": items,
+            }
+        )
+
+    async def api_v1_quote(request: web.Request) -> web.Response:
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        sid = str(body.get("session_id") or "").strip()
+        record_profit = bool(body.get("record_profit", True))
+
+        # Strict customer security: never allow dot-commands on public endpoint
+        if text.startswith("."):
+            return web.json_response(
+                {"ok": True, "should_reply": False, "reason": "admin_command_blocked", "matches_count": 0, "reply": ""}
+            )
+
+        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
+        # Always include_admin=False on public unified API v1!
+        res = store.handle_query(
+            text,
+            include_admin=False,
+            routed_intent=routed,
+            session_id=sid or None,
+            record_profit=record_profit,
+        )
+        safe_keys = (
+            "should_reply",
+            "reason",
+            "reply",
+            "matches_count",
+            "is_budget_build",
+            "is_config",
+            "is_no_price",
+            "role",
+            "budget_usd",
+            "total_sell_usd",
+            "total_sell_uzs",
+            "compatible",
+            "candidates_evaluated",
+            "chosen_vendor",
+            "router_provider",
+        )
+        safe_payload = {k: res[k] for k in safe_keys if k in res}
+        if sid:
+            safe_payload["session_id"] = sid
+        return web.json_response({"ok": True, **safe_payload})
+
+    async def api_v1_build(request: web.Request) -> web.Response:
+        body = await request.json()
+        try:
+            budget = float(body.get("budget_usd", 0))
+        except (TypeError, ValueError):
+            return web.json_response({"ok": False, "error": "Invalid budget_usd"}, status=400)
+        if budget < MIN_BUDGET_USD or budget > MAX_BUDGET_USD:
+            return web.json_response(
+                {"ok": False, "error": f"Budget must be between ${int(MIN_BUDGET_USD)} and ${int(MAX_BUDGET_USD)}"},
+                status=400,
+            )
+
+        role = str(body.get("role", "universal")).lower()
+        if role not in ("gaming", "office", "design", "render", "universal"):
+            role = "universal"
+        with_monitor = bool(body.get("with_monitor", False))
+        with_keyboard = bool(body.get("with_keyboard", False))
+        with_mouse = bool(body.get("with_mouse", False))
+        prefer_platform = body.get("prefer_platform")
+        if prefer_platform not in ("intel", "amd"):
+            prefer_platform = None
+        sid = str(body.get("session_id") or "").strip()
+        record_profit = bool(body.get("record_profit", True))
+
+        build = build_pc_for_budget(
+            store,
+            budget_usd=budget,
+            role=role,
+            with_monitor=with_monitor,
+            with_keyboard=with_keyboard,
+            with_mouse=with_mouse,
+            prefer_platform=prefer_platform,
+            router_provider="api_v1",
+        )
+        if build is None:
+            return web.json_response({"ok": False, "error": "No compatible build found in current catalog"}, status=404)
+
+        if sid:
+            store.chat_sessions[sid] = build
+        if record_profit:
+            store.record_quote(
+                sid,
+                f"API build ${int(budget)} {role}",
+                build.total_cost_usd,
+                build.total_sell_usd,
+                build.total_cost_uzs,
+                build.total_sell_uzs,
+                kind="api_build",
+            )
+
+        public_parts = [
+            {
+                "slot": slot,
+                "name": strip_supplier_artifacts(part.product.name),
+                "qty": qty,
+                "price_usd": part.sell_usd,
+                "price_uzs": part.sell_uzs,
+            }
+            for slot, part, qty in build.parts
+        ]
+        return web.json_response(
+            {
+                "ok": True,
+                "budget_usd": build.budget_usd,
+                "role": build.role,
+                "with_monitor": build.with_monitor,
+                "with_keyboard": build.with_keyboard,
+                "with_mouse": build.with_mouse,
+                "compatible": build.compatible,
+                "compatibility_notes": build.compatibility_notes,
+                "candidates_evaluated": build.candidates_evaluated,
+                "chosen_vendor": build.chosen_vendor,
+                "total_sell_usd": build.total_sell_usd,
+                "total_sell_uzs": build.total_sell_uzs,
+                "parts": public_parts,
+                "reply": format_customer_build(build),
+                "session_id": sid or None,
             }
         )
 
@@ -242,16 +494,36 @@ def build_web_app(client: TelegramClient) -> web.Application:
         body = await request.json()
         text = str(body.get("text", ""))
         include_admin = bool(body.get("admin", False))
-        routed = await ai_router.route_async(text, store.usd_rate)
-        res = store.handle_query(text, include_admin=include_admin, routed_intent=routed)
+        sid = str(body.get("session_id") or "").strip() or None
+        record_profit = bool(body.get("record_profit", False))
+        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
+        res = store.handle_query(
+            text,
+            include_admin=include_admin,
+            routed_intent=routed,
+            session_id=sid,
+            record_profit=record_profit,
+        )
         return web.json_response({"ok": True, **res})
+
+    async def api_profit(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        day_str = (request.query.get("date") or "").strip() or None
+        return web.json_response({"ok": True, **store.get_profit_summary(day_str=day_str)})
 
     async def api_settings(request: web.Request) -> web.Response:
         if not check_api_auth(request):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         body = await request.json()
+        if "markup_mode" in body and body["markup_mode"] in ("percent", "fixed"):
+            store.markup_mode = str(body["markup_mode"])
         if "markup_percent" in body:
             store.markup_percent = float(body["markup_percent"])
+        if "markup_fixed_usd" in body:
+            store.markup_fixed_usd = float(body["markup_fixed_usd"])
+        if "product_margins" in body and isinstance(body["product_margins"], dict):
+            store.product_margins = body["product_margins"]
         if "usd_rate" in body:
             store.usd_rate = float(body["usd_rate"])
         if "currency_display" in body:
@@ -264,7 +536,10 @@ def build_web_app(client: TelegramClient) -> web.Application:
         return web.json_response(
             {
                 "ok": True,
+                "markup_mode": store.markup_mode,
                 "markup_percent": store.markup_percent,
+                "markup_fixed_usd": store.markup_fixed_usd,
+                "product_margins": store.product_margins,
                 "usd_rate": store.usd_rate,
                 "currency_display": store.currency_display,
                 "auto_reply_enabled": store.auto_reply_enabled,
@@ -293,11 +568,16 @@ def build_web_app(client: TelegramClient) -> web.Application:
         if not check_api_auth(request):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         counts = await sync_all(client)
-        return web.json_response({"ok": True, "counts": counts})
+        return web.json_response({"ok": True, "counts": counts, "freshness": store.freshness_report()})
 
     app.router.add_get("/", health)
     app.router.add_get("/health", health)
+    app.router.add_get("/openapi.json", openapi_json)
+    app.router.add_get("/api/v1/products", api_v1_products)
+    app.router.add_post("/api/v1/quote", api_v1_quote)
+    app.router.add_post("/api/v1/build", api_v1_build)
     app.router.add_post("/api/search", api_search)
+    app.router.add_get("/api/profit", api_profit)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
     app.router.add_post("/api/sync", api_sync)
@@ -409,18 +689,17 @@ async def main() -> None:
                 return
             if low == ".bot status":
                 c = store.counts()
+                prof = store.get_profit_summary()
                 await event.reply(
                     f"🤖 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
                     f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
                     f"🧠 AI Router: {', '.join(ai_router.active_providers())}\n"
                     f"📊 Jami baza: {c['total']} ta mahsulot\n"
-                    f"   • Delcom: {c['delcom']}\n"
-                    f"   • Age Excel: {c['age_xlsx']}\n"
-                    f"   • Age Kanal: {c['age_tg']}\n"
-                    f"   • FortPro: {c['fortpro']}\n"
-                    f"💰 Ustama: {store.markup_percent:g}%\n"
-                    f"💵 USD kursi: {int(store.usd_rate)} so'm\n"
-                    f"💱 Valyuta: {store.currency_display}"
+                    f"{format_freshness_lines(store)}\n"
+                    f"💰 Ustama: {store.margin_summary_str()}\n"
+                    f"💵 USD kursi: {format_int(store.usd_rate)} so'm\n"
+                    f"💱 Valyuta: {store.currency_display}\n"
+                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: ${format_int(prof['profit_usd'])})"
                 )
                 return
             if low == ".sync":
@@ -428,48 +707,23 @@ async def main() -> None:
                 c = await sync_all(client)
                 await event.reply(
                     f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
-                    f"Delcom: {c['delcom']} | Age Excel: {c['age_xlsx']} | Age Kanal: {c['age_tg']} | FortPro: {c['fortpro']}"
+                    f"{format_freshness_lines(store)}"
                 )
                 return
-            if low.startswith(".ustama "):
-                try:
-                    val = float(text.split(None, 1)[1].replace("%", "").replace(",", "."))
-                    if 0 <= val <= 300:
-                        store.markup_percent = val
-                        store.save_state()
-                        await event.reply(f"✅ Yangi ustama saqlandi: {val:g}%")
-                        return
-                except Exception:
-                    pass
-                await event.reply("⚠️ Format: `.ustama 12`")
+
+            # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
+            cmd_reply = apply_admin_setting_command(text, store)
+            if cmd_reply is not None:
+                await event.reply(cmd_reply)
                 return
-            if low.startswith(".kurs "):
-                try:
-                    val = float(text.split(None, 1)[1].replace(" ", "").replace(",", "."))
-                    if val > 1000:
-                        store.usd_rate = val
-                        store.save_state()
-                        await event.reply(f"✅ Yangi USD kursi saqlandi: {int(val)} so'm")
-                        return
-                except Exception:
-                    pass
-                await event.reply("⚠️ Format: `.kurs 12250`")
-                return
-            if low.startswith(".valyuta "):
-                mode = text.split(None, 1)[1].strip()
-                if mode.lower() in ("usd", "uzs", "ikkalasi"):
-                    store.currency_display = mode.capitalize() if mode.lower() == "ikkalasi" else mode.upper()
-                    store.save_state()
-                    await event.reply(f"✅ Valyuta ko'rsatish: {store.currency_display}")
-                else:
-                    await event.reply("⚠️ Variantlar: `.valyuta usd`, `.valyuta uzs`, `.valyuta ikkalasi`")
-                return
+
+            owner_sid = str(me.id)
             if low.startswith(".build ") or low.startswith(".build\n"):
                 q = text[6:].strip()
-                if not re.search(r"(kompyuter|sborka|yig|pc|пк|комп)", q, re.I):
+                if not re.search(r"(kompyuter|sborka|yig|hisobla|xisopla|pc|пк|комп)", q, re.I):
                     q = f"{q} kompyuter yig'ib ber"
-                routed = await ai_router.route_async(q, store.usd_rate)
-                res = store.handle_query(q, include_admin=True, routed_intent=routed)
+                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
+                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}")
                     if res.get("admin_reply"):
@@ -479,8 +733,8 @@ async def main() -> None:
                 return
             if low.startswith(".admin ") or low.startswith(".admin\n"):
                 q = text[6:].strip()
-                routed = await ai_router.route_async(q, store.usd_rate)
-                res = store.handle_query(q, include_admin=True, routed_intent=routed)
+                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
+                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
                 if res.get("admin_reply"):
                     await event.reply(str(res["admin_reply"]))
                 else:
@@ -488,8 +742,8 @@ async def main() -> None:
                 return
             if low.startswith(".test ") or low.startswith(".test\n"):
                 q = text[5:].strip()
-                routed = await ai_router.route_async(q, store.usd_rate)
-                res = store.handle_query(q, include_admin=True, routed_intent=routed)
+                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
+                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"🧪 Mijozga ketadigan javob:\n\n{res['reply']}")
                     if res.get("admin_reply"):
@@ -516,6 +770,11 @@ async def main() -> None:
         if len(text) < 2:
             return
 
+        # Strict security guard (Requirement #13): NEVER accept or reply to admin dot-commands from strangers!
+        if text.startswith("."):
+            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
+            return
+
         sender = await event.get_sender()
         if not sender or getattr(sender, "bot", False) or getattr(sender, "is_self", False):
             return
@@ -531,8 +790,15 @@ async def main() -> None:
             logger.info("Skipping chat %s (cooldown)", chat_id)
             return
 
-        routed = await ai_router.route_async(text, store.usd_rate)
-        res = store.handle_query(text, include_admin=store.admin_notify_enabled, routed_intent=routed)
+        sid = str(chat_id)
+        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
+        res = store.handle_query(
+            text,
+            include_admin=store.admin_notify_enabled,
+            routed_intent=routed,
+            session_id=sid,
+            record_profit=True,
+        )
         logger.info(
             "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s router=%s",
             chat_id,

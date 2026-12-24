@@ -21,6 +21,7 @@ import re
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
 
@@ -261,6 +262,8 @@ def sanitize_title(title: str) -> str:
 def strip_supplier_artifacts(title: str) -> str:
     s = sanitize_title(title)
     s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop)\b", "", s, flags=re.I)
+    s = re.sub(r"\s*\(\s*на\s+количеств[еа][^)]*\)", "", s, flags=re.I)
+    s = re.sub(r"\s*\(\s*опт[^)]*\)", "", s, flags=re.I)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -691,9 +694,18 @@ def parse_component_line(line: str) -> Tuple[int, Optional[str], str, str]:
 # SEARCH & CUSTOMER REPLY ENGINE
 # ============================================================================
 
+TASHKENT_TZ = timezone(timedelta(hours=5))
+
+
+def tashkent_today_str() -> str:
+    return datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
+
+
 class CatalogStore:
     def __init__(self, state_path: str = "data/state.json") -> None:
         self.state_path = state_path
+        data_dir = os.path.dirname(state_path) or "."
+        self.quotes_log_path = os.path.join(data_dir, "quotes_log.json")
         self.by_source: Dict[str, List[Product]] = {
             "delcom": [],
             "age_xlsx": [],
@@ -701,13 +713,20 @@ class CatalogStore:
             "fortpro": [],
         }
         self.last_sync: Dict[str, str] = {}
+        self.markup_mode: str = os.environ.get("MARKUP_MODE", "percent")  # "percent" | "fixed"
         self.markup_percent: float = float(os.environ.get("MARKUP_PERCENT", "10"))
-        self.usd_rate: float = float(os.environ.get("USD_RATE", "12900"))
+        self.markup_fixed_usd: float = float(os.environ.get("MARKUP_FIXED_USD", "20"))
+        self.product_margins: Dict[str, Dict[str, object]] = {}
+        self.usd_rate: float = float(os.environ.get("USD_RATE", "12250"))
         self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "Ikkalasi")
         self.auto_reply_enabled: bool = os.environ.get("AUTO_REPLY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
+        self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
+        self.stale_max_days: int = int(os.environ.get("STALE_MAX_DAYS", "60"))
         self.min_score: float = 0.55
         self.max_results: int = 5
+        # Stateful per-chat / per-session memory (stores PCBuildResult or custom config items)
+        self.chat_sessions: Dict[str, object] = {}
         self._load_state()
 
     def _load_state(self) -> None:
@@ -716,8 +735,14 @@ class CatalogStore:
         try:
             with open(self.state_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if "markup_mode" in data and data["markup_mode"] in ("percent", "fixed"):
+                self.markup_mode = str(data["markup_mode"])
             if "markup_percent" in data:
                 self.markup_percent = float(data["markup_percent"])
+            if "markup_fixed_usd" in data:
+                self.markup_fixed_usd = float(data["markup_fixed_usd"])
+            if "product_margins" in data and isinstance(data["product_margins"], dict):
+                self.product_margins = data["product_margins"]
             if "usd_rate" in data:
                 self.usd_rate = float(data["usd_rate"])
             if "currency_display" in data:
@@ -734,7 +759,10 @@ class CatalogStore:
         with open(self.state_path, "w", encoding="utf-8") as f:
             json.dump(
                 {
+                    "markup_mode": self.markup_mode,
                     "markup_percent": self.markup_percent,
+                    "markup_fixed_usd": self.markup_fixed_usd,
+                    "product_margins": self.product_margins,
                     "usd_rate": self.usd_rate,
                     "currency_display": self.currency_display,
                     "auto_reply_enabled": self.auto_reply_enabled,
@@ -744,6 +772,19 @@ class CatalogStore:
                 ensure_ascii=False,
                 indent=2,
             )
+
+    def margin_summary_str(self) -> str:
+        if self.markup_mode == "fixed":
+            base = f"${self.markup_fixed_usd:g} (belgilangan)"
+        else:
+            base = f"{self.markup_percent:g}% (foizli)"
+        if not self.product_margins:
+            return base
+        ov = ", ".join(
+            f"{k}: {'$' + str(v['value']) if v.get('mode') == 'fixed' else str(v['value']) + '%'}"
+            for k, v in self.product_margins.items()
+        )
+        return f"{base} | Alohida: {ov}"
 
     def set_source_products(self, key: str, items: List[Product], timestamp: str) -> None:
         self.by_source[key] = items
@@ -755,6 +796,63 @@ class CatalogStore:
             out.extend(self.by_source.get(k, []))
         return out
 
+    def _parse_date(self, date_str: str) -> Optional[datetime]:
+        m = re.search(r"(\d{4}-\d{2}-\d{2})", str(date_str or ""))
+        if not m:
+            return None
+        try:
+            return datetime.strptime(m.group(1), "%Y-%m-%d").replace(tzinfo=TASHKENT_TZ)
+        except ValueError:
+            return None
+
+    def fresh_products(self) -> List[Product]:
+        """Return only in-stock products whose price list date is within stale_max_days (Requirement #7)."""
+        now = datetime.now(TASHKENT_TZ)
+        out: List[Product] = []
+        for p in self.all_products():
+            if p.price <= 0:
+                continue
+            if str(p.stock).strip() == "0":
+                continue
+            dt = self._parse_date(p.date)
+            if dt is not None:
+                age_days = (now - dt).days
+                if age_days > self.stale_max_days:
+                    continue
+            out.append(p)
+        return out
+
+    def freshness_report(self) -> Dict[str, Dict[str, object]]:
+        """Report newest date, age in days, and freshness status per supplier source."""
+        now = datetime.now(TASHKENT_TZ)
+        report: Dict[str, Dict[str, object]] = {}
+        for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+            items = self.by_source.get(key, [])
+            dates = [self._parse_date(p.date) for p in items]
+            valid = [d for d in dates if d is not None]
+            if not valid:
+                report[key] = {"count": len(items), "latest_date": "nomaʼlum", "age_days": None, "status": "EMPTY" if not items else "OK"}
+                continue
+            newest = max(valid)
+            age = max(0, (now - newest).days)
+            status = "STALE" if age > self.stale_max_days else ("WARN" if age > self.stale_warn_days else "FRESH")
+            report[key] = {
+                "count": len(items),
+                "latest_date": newest.strftime("%Y-%m-%d"),
+                "age_days": age,
+                "status": status,
+            }
+        return report
+
+    def stale_warnings(self) -> List[str]:
+        rep = self.freshness_report()
+        warns: List[str] = []
+        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+        for k, info in rep.items():
+            if info["status"] in ("WARN", "STALE"):
+                warns.append(f"{names.get(k, k)}: {info['latest_date']} ({info['age_days']} kun oldingi)")
+        return warns
+
     def counts(self) -> Dict[str, int]:
         return {
             "delcom": len(self.by_source.get("delcom", [])),
@@ -764,11 +862,84 @@ class CatalogStore:
             "total": sum(len(v) for v in self.by_source.values()),
         }
 
+    # --- Daily Potential Profit Ledger (Requirement #5: .profit today) ---
+    def record_quote(
+        self,
+        session_id: str,
+        query: str,
+        cost_usd: float,
+        sell_usd: float,
+        cost_uzs: int,
+        sell_uzs: int,
+        kind: str = "build",
+    ) -> None:
+        entry = {
+            "date": tashkent_today_str(),
+            "ts": datetime.now(TASHKENT_TZ).strftime("%H:%M:%S"),
+            "session_id": str(session_id or ""),
+            "kind": kind,
+            "query": str(query or "")[:120],
+            "cost_usd": round(cost_usd, 2),
+            "sell_usd": round(sell_usd, 2),
+            "profit_usd": round(sell_usd - cost_usd, 2),
+            "cost_uzs": int(cost_uzs),
+            "sell_uzs": int(sell_uzs),
+            "profit_uzs": int(sell_uzs - cost_uzs),
+        }
+        try:
+            os.makedirs(os.path.dirname(self.quotes_log_path) or ".", exist_ok=True)
+            entries = []
+            if os.path.exists(self.quotes_log_path):
+                with open(self.quotes_log_path, "r", encoding="utf-8") as f:
+                    entries = json.load(f)
+            entries.append(entry)
+            # Keep last 2000 quote records
+            entries = entries[-2000:]
+            with open(self.quotes_log_path, "w", encoding="utf-8") as f:
+                json.dump(entries, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+    def get_profit_summary(self, day_str: Optional[str] = None) -> Dict[str, object]:
+        target_day = day_str or tashkent_today_str()
+        entries = []
+        if os.path.exists(self.quotes_log_path):
+            try:
+                with open(self.quotes_log_path, "r", encoding="utf-8") as f:
+                    entries = [e for e in json.load(f) if e.get("date") == target_day]
+            except Exception:
+                entries = []
+
+        tot_cost_usd = round(sum(float(e.get("cost_usd", 0)) for e in entries), 2)
+        tot_sell_usd = round(sum(float(e.get("sell_usd", 0)) for e in entries), 2)
+        tot_prof_usd = round(sum(float(e.get("profit_usd", 0)) for e in entries), 2)
+        tot_cost_uzs = int(sum(int(e.get("cost_uzs", 0)) for e in entries))
+        tot_sell_uzs = int(sum(int(e.get("sell_uzs", 0)) for e in entries))
+        tot_prof_uzs = int(sum(int(e.get("profit_uzs", 0)) for e in entries))
+        avg_margin = round((tot_prof_usd / tot_cost_usd * 100.0), 1) if tot_cost_usd > 0 else 0.0
+
+        return {
+            "date": target_day,
+            "quotes_count": len(entries),
+            "cost_usd": tot_cost_usd,
+            "sell_usd": tot_sell_usd,
+            "profit_usd": tot_prof_usd,
+            "cost_uzs": tot_cost_uzs,
+            "sell_uzs": tot_sell_uzs,
+            "profit_uzs": tot_prof_uzs,
+            "avg_margin_pct": avg_margin,
+        }
+
+    def has_session(self, session_id: Optional[str]) -> bool:
+        return bool(session_id and str(session_id) in self.chat_sessions)
+
     def handle_query(
         self,
         raw_message: str,
         include_admin: bool = False,
         routed_intent: Optional[object] = None,
+        session_id: Optional[str] = None,
+        record_profit: bool = False,
     ) -> Dict[str, object]:
         if not self.auto_reply_enabled and not include_admin:
             return {"should_reply": False, "reason": "auto_reply_disabled", "matches_count": 0, "reply": ""}
@@ -777,34 +948,160 @@ class CatalogStore:
         if len(text) < 2 or len(text) > 1500:
             return {"should_reply": False, "reason": "invalid_length", "matches_count": 0, "reply": ""}
 
+        # Security guard (Requirement #13): never execute or respond to dot-prefixed admin commands via query engine
+        if text.startswith("."):
+            return {"should_reply": False, "reason": "admin_command_blocked", "matches_count": 0, "reply": ""}
+
         clean_chitchat = re.sub(r"[!?.,\s]+", " ", text.lower()).strip()
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
 
-        # 0) Autonomous Budget PC Builder ($500 - $5000) via Free AI Router
         from ai_router import FreeAIRouter
         from pc_builder import (
             MAX_BUDGET_USD,
             MIN_BUDGET_USD,
+            PCBuildResult,
             build_pc_for_budget,
             format_admin_build,
             format_customer_build,
+            format_no_price_build,
+            modify_existing_build,
         )
 
-        routed = routed_intent if routed_intent is not None else FreeAIRouter().route_local(text, self.usd_rate)
-        if getattr(routed, "intent", "") == "budget_build" and getattr(routed, "budget_usd", None) is not None:
+        sid = str(session_id) if session_id is not None else ""
+        prev_session = self.chat_sessions.get(sid) if sid else None
+        has_sess = prev_session is not None
+
+        routed = (
+            routed_intent
+            if routed_intent is not None
+            else FreeAIRouter().route_local(text, self.usd_rate, has_session=has_sess)
+        )
+        r_intent = getattr(routed, "intent", "other")
+        r_provider = getattr(routed, "provider_used", "local_nlu")
+
+        # 0A) "Narxsiz tashlab ber" (Requirement #10)
+        if r_intent == "no_price":
+            if isinstance(prev_session, PCBuildResult):
+                return {
+                    "should_reply": True,
+                    "is_no_price": True,
+                    "matches_count": len(prev_session.parts),
+                    "router_provider": r_provider,
+                    "reply": format_no_price_build(prev_session),
+                }
+            if isinstance(prev_session, list) and prev_session:
+                lines = ["📋 Oxirgi konfiguratsiya ro'yxati (narxsiz):\n"]
+                for idx, (qty, prod) in enumerate(prev_session, 1):
+                    q_pref = f"{qty}× " if qty > 1 else ""
+                    lines.append(f"{idx}. {q_pref}{strip_supplier_artifacts(prod.name)}")
+                return {
+                    "should_reply": True,
+                    "is_no_price": True,
+                    "matches_count": len(prev_session),
+                    "router_provider": r_provider,
+                    "reply": "\n".join(lines),
+                }
+            return {
+                "should_reply": True,
+                "is_no_price": True,
+                "matches_count": 0,
+                "router_provider": r_provider,
+                "reply": "Hozircha saqlangan oldingi konfiguratsiya yo'q. Avval budjet yoki qismlar ro'yxatini yozing (masalan: «800$ ga kompyuter hisoblab ber»).",
+            }
+
+        # 0B) Stateful follow-ups: adjust_budget / alternative / modify_part (Requirements #9, #11)
+        if isinstance(prev_session, PCBuildResult) and r_intent in ("adjust_budget", "alternative", "modify_part"):
+            new_build: Optional[PCBuildResult] = None
+            if r_intent == "adjust_budget":
+                delta = float(getattr(routed, "budget_delta_usd", 0.0) or 0.0)
+                new_budget = max(MIN_BUDGET_USD, min(MAX_BUDGET_USD, prev_session.budget_usd + delta))
+                new_build = build_pc_for_budget(
+                    self,
+                    budget_usd=new_budget,
+                    role=prev_session.role,
+                    with_monitor=prev_session.with_monitor,
+                    with_keyboard=prev_session.with_keyboard,
+                    with_mouse=prev_session.with_mouse,
+                    router_provider=r_provider,
+                )
+            elif r_intent == "alternative":
+                alt_dir = getattr(routed, "alternative_dir", "cheaper")
+                pref_p = getattr(routed, "prefer_platform", None)
+                if alt_dir == "cheaper":
+                    alt_budget = max(MIN_BUDGET_USD, round(prev_session.budget_usd * 0.85 / 50.0) * 50.0)
+                    new_build = build_pc_for_budget(
+                        self, budget_usd=alt_budget, role=prev_session.role,
+                        with_monitor=prev_session.with_monitor, with_keyboard=prev_session.with_keyboard,
+                        with_mouse=prev_session.with_mouse, prefer_platform=pref_p, router_provider=r_provider,
+                    )
+                elif alt_dir == "stronger":
+                    alt_budget = min(MAX_BUDGET_USD, round(prev_session.budget_usd * 1.20 / 50.0) * 50.0)
+                    new_build = build_pc_for_budget(
+                        self, budget_usd=alt_budget, role=prev_session.role,
+                        with_monitor=prev_session.with_monitor, with_keyboard=prev_session.with_keyboard,
+                        with_mouse=prev_session.with_mouse, prefer_platform=pref_p, router_provider=r_provider,
+                    )
+                else:
+                    # Switch Intel <-> AMD rival platform
+                    rival = pref_p or ("amd" if prev_session.chosen_vendor.lower() == "intel" else "intel")
+                    new_build = build_pc_for_budget(
+                        self, budget_usd=prev_session.budget_usd, role=prev_session.role,
+                        with_monitor=prev_session.with_monitor, with_keyboard=prev_session.with_keyboard,
+                        with_mouse=prev_session.with_mouse, prefer_platform=rival, router_provider=r_provider,
+                    )
+            elif r_intent == "modify_part":
+                new_build = modify_existing_build(
+                    self,
+                    prev=prev_session,
+                    modify_text=getattr(routed, "modify_text", text),
+                    with_monitor=bool(getattr(routed, "with_monitor", False)),
+                    with_keyboard=bool(getattr(routed, "with_keyboard", False)),
+                    with_mouse=bool(getattr(routed, "with_mouse", False)),
+                    explicit_no_monitor=bool(getattr(routed, "explicit_no_monitor", False)),
+                    explicit_no_peripherals=bool(getattr(routed, "explicit_no_peripherals", False)),
+                )
+
+            if new_build is not None:
+                if sid:
+                    self.chat_sessions[sid] = new_build
+                if record_profit:
+                    self.record_quote(
+                        sid, text, new_build.total_cost_usd, new_build.total_sell_usd,
+                        new_build.total_cost_uzs, new_build.total_sell_uzs, kind="followup_build",
+                    )
+                res_mod: Dict[str, object] = {
+                    "should_reply": True,
+                    "is_budget_build": True,
+                    "matches_count": len(new_build.parts),
+                    "role": new_build.role,
+                    "budget_usd": new_build.budget_usd,
+                    "total_sell_usd": new_build.total_sell_usd,
+                    "total_sell_uzs": new_build.total_sell_uzs,
+                    "compatible": new_build.compatible,
+                    "candidates_evaluated": new_build.candidates_evaluated,
+                    "chosen_vendor": new_build.chosen_vendor,
+                    "router_provider": new_build.router_provider,
+                    "reply": format_customer_build(new_build),
+                }
+                if include_admin:
+                    res_mod["admin_reply"] = format_admin_build(new_build)
+                return res_mod
+
+        # 0C) Fresh Autonomous Budget PC Builder ($500 - $5000)
+        if r_intent == "budget_build" and getattr(routed, "budget_usd", None) is not None:
             budget = float(routed.budget_usd)
             if budget < MIN_BUDGET_USD or budget > MAX_BUDGET_USD:
                 reply_oob = (
                     f"Assalomu alaykum! Avtomatik konfiguratsiya yig'ish hozircha "
                     f"${int(MIN_BUDGET_USD)} dan ${format_int(MAX_BUDGET_USD)} gacha bo'lgan budjetlar uchun ishlaydi.\n"
-                    f"Masalan: «900$ lik gaming kompyuter yig'ib ber» yoki «600$ ofis kompyuter monitor bilan» deb yozing."
+                    f"Masalan: «800$ ga kompyuter xisoplab ber» yoki «600$ ofis kompyuter monitor bilan» deb yozing."
                 )
                 return {
                     "should_reply": True,
                     "is_budget_build": True,
                     "matches_count": 0,
-                    "router_provider": getattr(routed, "provider_used", "local_nlu"),
+                    "router_provider": r_provider,
                     "reply": reply_oob,
                     "admin_reply": "" if not include_admin else f"🔐 ADMIN: Budjet chegaradan tashqarida (${budget:g})",
                 }
@@ -814,10 +1111,19 @@ class CatalogStore:
                 budget_usd=budget,
                 role=getattr(routed, "role", "universal"),
                 with_monitor=bool(getattr(routed, "with_monitor", False)),
-                with_peripherals=bool(getattr(routed, "with_peripherals", False)),
-                router_provider=getattr(routed, "provider_used", "local_nlu"),
+                with_keyboard=bool(getattr(routed, "with_keyboard", False)),
+                with_mouse=bool(getattr(routed, "with_mouse", False)),
+                prefer_platform=getattr(routed, "prefer_platform", None),
+                router_provider=r_provider,
             )
             if build is not None:
+                if sid:
+                    self.chat_sessions[sid] = build
+                if record_profit:
+                    self.record_quote(
+                        sid, text, build.total_cost_usd, build.total_sell_usd,
+                        build.total_cost_uzs, build.total_sell_uzs, kind="budget_build",
+                    )
                 res_obj: Dict[str, object] = {
                     "should_reply": True,
                     "is_budget_build": True,
@@ -827,6 +1133,10 @@ class CatalogStore:
                     "total_sell_usd": build.total_sell_usd,
                     "total_sell_uzs": build.total_sell_uzs,
                     "compatible": build.compatible,
+                    "candidates_evaluated": build.candidates_evaluated,
+                    "chosen_vendor": build.chosen_vendor,
+                    "intel_best": build.intel_best.__dict__ if build.intel_best else None,
+                    "amd_best": build.amd_best.__dict__ if build.amd_best else None,
                     "router_provider": build.router_provider,
                     "reply": format_customer_build(build),
                 }
@@ -837,7 +1147,13 @@ class CatalogStore:
         # 1) Multi-item / custom PC configuration quote request
         config_lines = split_config_lines(text)
         if 2 <= len(config_lines) <= 15:
-            config_res = self._try_handle_configuration(config_lines, include_admin=include_admin)
+            config_res = self._try_handle_configuration(
+                config_lines,
+                include_admin=include_admin,
+                session_id=sid,
+                record_profit=record_profit,
+                raw_query=text,
+            )
             if config_res is not None:
                 return config_res
 
@@ -858,22 +1174,31 @@ class CatalogStore:
         if not matches:
             return {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""}
 
-        reply = self._format_customer_reply(matches, qty=qty)
+        if record_profit and matches:
+            top = matches[0]
+            c_usd = round(top.price / self.usd_rate, 2) if top.currency == "UZS" else round(top.price, 2)
+            c_uzs = int(round(top.price)) if top.currency == "UZS" else int(round(top.price * self.usd_rate))
+            s_usd, s_uzs = self.compute_unit_prices(top.price, top.currency, product=top, category=cat_hint or "")
+            self.record_quote(sid, text, c_usd * qty, s_usd * qty, c_uzs * qty, s_uzs * qty, kind="single")
+
+        reply = self._format_customer_reply(matches, qty=qty, category=cat_hint or "")
         out: Dict[str, object] = {
             "should_reply": True,
             "matches_count": len(matches),
             "reply": reply,
         }
         if include_admin:
-            out["admin_reply"] = self._format_admin_items([(qty, m) for m in matches], title="Mahsulot qidiruvi")
+            out["admin_reply"] = self._format_admin_items([(qty, m) for m in matches], title="Mahsulot qidiruvi", category=cat_hint or "")
         return out
 
     def _try_handle_configuration(
         self,
         lines: List[str],
         include_admin: bool = False,
+        session_id: str = "",
+        record_profit: bool = False,
+        raw_query: str = "",
     ) -> Optional[Dict[str, object]]:
-        """Evaluate multi-line or '+'-separated PC configuration / multi-item list."""
         parsed_entries = []
         desktop_signals = 0
 
@@ -889,7 +1214,6 @@ class CatalogStore:
             if not tokens and cat_hint:
                 tokens = [cat_hint]
                 cleaned = cat_hint
-
             if not tokens:
                 continue
 
@@ -929,6 +1253,21 @@ class CatalogStore:
 
         if len(matched_rows) < 2:
             return None
+
+        if session_id:
+            self.chat_sessions[session_id] = [(q, p) for q, p, _ in matched_rows]
+
+        if record_profit:
+            c_usd_tot, s_usd_tot, c_uzs_tot, s_uzs_tot = 0.0, 0.0, 0, 0
+            for q, p, _ in matched_rows:
+                cu = round(p.price / self.usd_rate, 2) if p.currency == "UZS" else round(p.price, 2)
+                cz = int(round(p.price)) if p.currency == "UZS" else int(round(p.price * self.usd_rate))
+                su, sz = self.compute_unit_prices(p.price, p.currency, product=p)
+                c_usd_tot += cu * q
+                s_usd_tot += su * q
+                c_uzs_tot += cz * q
+                s_uzs_tot += sz * q
+            self.record_quote(session_id, raw_query, c_usd_tot, s_usd_tot, c_uzs_tot, s_uzs_tot, kind="custom_config")
 
         reply = self._format_config_reply(matched_rows, unmatched_labels)
         res: Dict[str, object] = {
@@ -977,14 +1316,12 @@ class CatalogStore:
         cleaned_query: str,
         is_desktop_build: bool,
     ) -> float:
-        """Apply domain-aware adjustments so PC component queries pick real components, not laptops/sleeves."""
         if not category_hint:
             return 1.0
 
         txt = p.search_text
         q_low = cleaned_query.lower()
 
-        # Component categories should NOT pick full laptops / AIO monoblocks / servers
         if category_hint in ("cpu", "mb", "ram", "ssd", "hdd", "gpu", "psu", "cooler", "case"):
             if SYSTEM_KEYWORDS_RE.search(txt) and not SYSTEM_KEYWORDS_RE.search(q_low):
                 return 0.35
@@ -994,12 +1331,10 @@ class CatalogStore:
                 return 1.15
             if "mb " in txt or "корпус" in txt or "кулер" in txt:
                 return 0.40
-
         elif category_hint == "mb":
             if re.search(r"(\bmb\b|motherboard|материн|плата)", txt):
                 return 1.15
             return 0.50
-
         elif category_hint == "ram":
             if "mb " in txt or "rtx" in txt or "gtx" in txt or "ssd" in txt:
                 return 0.35
@@ -1007,36 +1342,30 @@ class CatalogStore:
                 return 0.78
             if re.search(r"\bddr[345]\b", txt):
                 return 1.12
-
         elif category_hint == "ssd":
             if re.search(r"\b(ssd|nvme|m\.2)\b", txt):
                 return 1.12
             return 0.45
-
         elif category_hint == "gpu":
             if re.search(r"\b(rtx|gtx|radeon|geforce|gddr)\b", txt):
                 return 1.12
             return 0.45
-
         elif category_hint == "psu":
             if re.search(r"(блок\s+питан|power\s+supply|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro)", txt):
                 return 1.15
             if re.search(r"\b(ups|ибп|корпус)\b", txt):
                 return 0.40
-
         elif category_hint == "case":
             if ACCESSORY_CASE_RE.search(txt):
                 return 0.25
             if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh)", txt):
                 return 1.12
             return 0.45
-
         elif category_hint == "cooler":
             if "корпус" in txt and "кулер" in txt:
                 return 0.45
             if re.search(r"(кулер|cooler|aio\s+liquid|fan)", txt):
                 return 1.12
-
         elif category_hint == "monitor":
             if re.search(r"(монитор|monitor|display)", txt):
                 return 1.12
@@ -1086,8 +1415,7 @@ class CatalogStore:
             score *= 0.30
 
         adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)
-        score = min(1.0, score * adj)
-        return score
+        return min(1.0, score * adj)
 
     def _search(
         self,
@@ -1106,9 +1434,7 @@ class CatalogStore:
         ]
 
         scored: List[Tuple[float, int, float, Product]] = []
-        for p in self.all_products():
-            if p.price <= 0:
-                continue
+        for p in self.fresh_products():
             sc = self._score_product(
                 p,
                 tokens,
@@ -1120,14 +1446,14 @@ class CatalogStore:
             )
             if sc >= self.min_score:
                 prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
-                # Normalize price to USD for fair tie-breaking
                 norm_price = p.price / self.usd_rate if p.currency == "UZS" else p.price
                 scored.append((sc, prio, norm_price, p))
 
         if not scored:
             return []
 
-        scored.sort(key=lambda item: (-round(item[0] / 0.05), item[1], item[2]))
+        # Delcom (prio 1) prioritized; between non-Delcom suppliers, cheaper price wins!
+        scored.sort(key=lambda item: (-round(item[0] / 0.05), 0 if item[1] == 1 else 1, item[2]))
         top_score = scored[0][0]
         min_keep = top_score - 0.15 if top_score >= 0.85 else self.min_score
 
@@ -1145,18 +1471,78 @@ class CatalogStore:
                 break
         return unique
 
-    def compute_unit_prices(self, base_price: float, currency: str) -> Tuple[float, int]:
-        """Return exact customer-facing (final_usd, final_uzs) for one unit."""
-        mult = 1.0 + (self.markup_percent / 100.0)
+    def search_public(self, query: str, limit: int = 10) -> List[Dict[str, object]]:
+        """Unified customer-safe product search for Website, ChatGPT, and Telegram (zero cost/supplier leaks)."""
+        q = str(query or "").strip()
+        if not q or q.startswith("."):
+            return []
+        max_out = max(1, min(int(limit or 10), 25))
+        _, cat_hint, _, stripped = parse_component_line(q)
+        cleaned = self._extract_query(stripped)
+        tokens = [w for w in cleaned.split() if len(w) >= 2]
+        if not tokens:
+            return []
+        matches = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False, limit=max_out)
+        items: List[Dict[str, object]] = []
+        for p in matches:
+            sell_usd, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p, category=cat_hint or "")
+            items.append(
+                {
+                    "name": strip_supplier_artifacts(p.name),
+                    "price_usd": sell_usd,
+                    "price_uzs": sell_uzs,
+                    "price_formatted": self.format_money(sell_usd, sell_uzs, base_currency=p.currency),
+                    "available": True,
+                }
+            )
+        return items
+
+    def _resolve_margin(self, product: Optional[Product] = None, category: str = "") -> Tuple[str, float]:
+        """Resolve effective (mode, value): product-specific override -> category override -> global."""
+        if self.product_margins:
+            if product is not None:
+                for key, cfg in self.product_margins.items():
+                    norm_k = normalize_key(key)
+                    if norm_k and (norm_k in product.compact_text or key.lower() in product.search_text):
+                        return str(cfg.get("mode", "percent")), float(cfg.get("value", 0.0))
+            if category:
+                cat_cfg = self.product_margins.get(category.lower())
+                if cat_cfg:
+                    return str(cat_cfg.get("mode", "percent")), float(cat_cfg.get("value", 0.0))
+        if self.markup_mode == "fixed":
+            return "fixed", self.markup_fixed_usd
+        return "percent", self.markup_percent
+
+    def compute_unit_prices(
+        self,
+        base_price: float,
+        currency: str,
+        product: Optional[Product] = None,
+        category: str = "",
+    ) -> Tuple[float, int]:
+        """Return exact customer-facing (final_usd, final_uzs) supporting % and fixed $ markups + overrides."""
+        mode, val = self._resolve_margin(product=product, category=category)
         cur = currency.upper()
 
+        if mode == "fixed":
+            if cur == "UZS":
+                final_uzs = round_to_thousand(base_price + val * self.usd_rate)
+                approx_usd = float(math.ceil(round(final_uzs / self.usd_rate, 6)))
+                return approx_usd, final_uzs
+            raw_usd = round(base_price + val, 6)
+            final_usd = math.ceil(round(raw_usd * 2.0, 6)) / 2.0 if raw_usd < 20 else float(math.ceil(raw_usd))
+            final_uzs = round_to_thousand(final_usd * self.usd_rate)
+            return final_usd, final_uzs
+
+        # Percentage mode
+        mult = 1.0 + (val / 100.0)
         if cur == "UZS":
             final_uzs = round_to_thousand(base_price * mult)
-            approx_usd = float(math.ceil(final_uzs / self.usd_rate))
+            approx_usd = float(math.ceil(round(final_uzs / self.usd_rate, 6)))
             return approx_usd, final_uzs
 
-        raw_usd = base_price * mult
-        final_usd = math.ceil(raw_usd * 2.0) / 2.0 if raw_usd < 20 else float(math.ceil(raw_usd))
+        raw_usd = round(base_price * mult, 6)
+        final_usd = math.ceil(round(raw_usd * 2.0, 6)) / 2.0 if raw_usd < 20 else float(math.ceil(raw_usd))
         final_uzs = round_to_thousand(final_usd * self.usd_rate)
         return final_usd, final_uzs
 
@@ -1173,11 +1559,11 @@ class CatalogStore:
             return f"{uzs_label} (≈ {usd_label})"
         return f"{usd_label} (≈ {uzs_label})"
 
-    def format_final_price(self, base_price: float, currency: str) -> str:
-        final_usd, final_uzs = self.compute_unit_prices(base_price, currency)
+    def format_final_price(self, base_price: float, currency: str, product: Optional[Product] = None) -> str:
+        final_usd, final_uzs = self.compute_unit_prices(base_price, currency, product=product)
         return self.format_money(final_usd, final_uzs, base_currency=currency)
 
-    def _format_customer_reply(self, matches: List[Product], qty: int = 1) -> str:
+    def _format_customer_reply(self, matches: List[Product], qty: int = 1, category: str = "") -> str:
         lines: List[str] = []
         if len(matches) == 1:
             lines.append("Assalomu alaykum! Mana so'ralgan mahsulot narxi:\n")
@@ -1186,7 +1572,7 @@ class CatalogStore:
 
         for idx, item in enumerate(matches, 1):
             clean_title = strip_supplier_artifacts(item.name)
-            unit_usd, unit_uzs = self.compute_unit_prices(item.price, item.currency)
+            unit_usd, unit_uzs = self.compute_unit_prices(item.price, item.currency, product=item, category=category)
             price_str = self.format_money(unit_usd, unit_uzs, base_currency=item.currency)
             prefix = f"{idx}. " if len(matches) > 1 else "• "
             lines.append(f"{prefix}{clean_title}")
@@ -1211,7 +1597,7 @@ class CatalogStore:
 
         for idx, (qty, prod, _raw) in enumerate(matched_rows, 1):
             clean_title = strip_supplier_artifacts(prod.name)
-            unit_usd, unit_uzs = self.compute_unit_prices(prod.price, prod.currency)
+            unit_usd, unit_uzs = self.compute_unit_prices(prod.price, prod.currency, product=prod)
             line_usd = unit_usd * qty
             line_uzs = unit_uzs * qty
             total_usd += line_usd
@@ -1245,6 +1631,7 @@ class CatalogStore:
         rows: List[Tuple[int, Product]],
         title: str = "Admin hisoboti",
         sum_total: bool = False,
+        category: str = "",
     ) -> str:
         lines: List[str] = [f"🔐 ADMIN HISOBOTI — {title}\n"]
         tot_cost_usd = 0.0
@@ -1260,7 +1647,7 @@ class CatalogStore:
                 cost_usd = round(p.price, 2)
                 cost_uzs = int(round(p.price * self.usd_rate))
 
-            sell_usd, sell_uzs = self.compute_unit_prices(p.price, p.currency)
+            sell_usd, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p, category=category)
             c_usd_tot = round(cost_usd * qty, 2)
             c_uzs_tot = cost_uzs * qty
             s_usd_tot = round(sell_usd * qty, 2)
@@ -1278,7 +1665,7 @@ class CatalogStore:
             c_lbl = f"${format_int(c_usd_tot)}" if abs(c_usd_tot - round(c_usd_tot)) < 0.05 else f"${c_usd_tot:.1f}"
             s_lbl = f"${format_int(s_usd_tot)}" if abs(s_usd_tot - round(s_usd_tot)) < 0.05 else f"${s_usd_tot:.1f}"
             p_lbl = f"${format_int(pr_usd)}" if abs(pr_usd - round(pr_usd)) < 0.05 else f"${pr_usd:.1f}"
-            lines.append(f"{idx}. [{p.source} | Ostatka: {stock_str}] {qty_lbl}{p.name}")
+            lines.append(f"{idx}. [{p.source} | Ostatka: {stock_str} | Sana: {p.date or 'nomaʼlum'}] {qty_lbl}{p.name}")
             lines.append(
                 f"   Tannarx: {c_lbl} | Sotuv: {s_lbl} ({format_int(s_uzs_tot)} so'm) | Foyda: +{p_lbl} (+{format_int(pr_uzs)} so'm)"
             )
@@ -1292,5 +1679,157 @@ class CatalogStore:
             lines.append(f"💰 Jami sotuv:   ${format_int(tot_sell_usd)} ({format_int(tot_sell_uzs)} so'm)")
             lines.append(f"📈 Sof foyda:    +${format_int(tot_pr_usd)} (+{format_int(tot_pr_uzs)} so'm | {margin:.1f}%)")
 
+        warns = self.stale_warnings()
+        if warns:
+            lines.append("\n⚠️ Eskirgan baza: " + "; ".join(warns))
         return "\n".join(lines)
+
+
+def format_freshness_lines(cat_store: CatalogStore) -> str:
+    rep = cat_store.freshness_report()
+    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+    icons = {"FRESH": "🟢", "OK": "🟢", "WARN": "🟡", "STALE": "🔴", "EMPTY": "⚪"}
+    lines: List[str] = []
+    for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+        info = rep[key]
+        ico = icons.get(str(info["status"]), "⚪")
+        age_str = f", {info['age_days']} kun" if info["age_days"] is not None else ""
+        lines.append(f"   • {ico} {labels[key]}: {info['count']} ta ({info['latest_date']}{age_str})")
+    return "\n".join(lines)
+
+
+def format_profit_report(cat_store: CatalogStore, day_str: Optional[str] = None) -> str:
+    p = cat_store.get_profit_summary(day_str=day_str)
+    return (
+        f"📊 POTENSIAL FOYDA HISOBOTI ({p['date']})\n"
+        f"🧾 Hisoblangan takliflar: {p['quotes_count']} ta\n"
+        f"💰 Jami tannarx: ${format_int(p['cost_usd'])} ({format_int(p['cost_uzs'])} so'm)\n"
+        f"💵 Jami sotuv: ${format_int(p['sell_usd'])} ({format_int(p['sell_uzs'])} so'm)\n"
+        f"📈 Potensial sof foyda: ${format_int(p['profit_usd'])} ({format_int(p['profit_uzs'])} so'm)\n"
+        f"📐 O'rtacha ustama: {p['avg_margin_pct']}%"
+    )
+
+
+def apply_admin_setting_command(text: str, cat_store: CatalogStore) -> Optional[str]:
+    """
+    Execute synchronous Saved Messages admin commands (.rate, .margin, .profit, .ustama, .kurs, .valyuta, .fresh).
+    Must ONLY be invoked for verified owner messages in Saved Messages — never for incoming customer DMs!
+    """
+    raw = text.strip()
+    low = raw.lower()
+
+    if low in (".rate", ".kurs"):
+        return f"💵 Joriy dollar kursi: {format_int(cat_store.usd_rate)} so'm"
+    if low.startswith(".rate ") or low.startswith(".kurs "):
+        arg = raw.split(None, 1)[1].strip()
+        try:
+            val = float(arg.replace(" ", "").replace(",", ".").replace("so'm", "").replace("uzs", "").strip())
+            if 1000 <= val <= 100000:
+                cat_store.usd_rate = val
+                cat_store.save_state()
+                return f"✅ Yangi dollar kursi saqlandi: {format_int(val)} so'm"
+        except Exception:
+            pass
+        return "⚠️ Format: `.rate 12250` (yoki `.rate` — joriy kursni ko'rish)"
+
+    if low == ".margin":
+        return (
+            f"💰 Joriy ustama: {cat_store.margin_summary_str()}\n\n"
+            "Boshqarish buyruqlari:\n"
+            "• `.margin 10%` — umumiy foizli ustama\n"
+            "• `.margin 20$` — umumiy belgilangan ($)\n"
+            "• `.margin rtx 5060 35$` — aniq mahsulotga ustama\n"
+            "• `.margin gpu 8%` — kategoriya ustamasi (`cpu`, `gpu`, `ram`, `ssd`, `mb`, `monitor`)\n"
+            "• `.margin clear <nomi|all>` — alohida ustamani o'chirish"
+        )
+    if low.startswith(".margin "):
+        arg = raw[8:].strip()
+        arg_low = arg.lower()
+
+        if arg_low in ("clear all", "reset"):
+            cat_store.product_margins = {}
+            cat_store.save_state()
+            return f"✅ Barcha alohida mahsulot ustamalari tozalandi. Joriy umumiy ustama: {cat_store.margin_summary_str()}"
+
+        if arg_low.startswith("clear "):
+            key = arg[6:].strip().lower()
+            if key in cat_store.product_margins:
+                del cat_store.product_margins[key]
+                cat_store.save_state()
+                return f"✅ `{key}` uchun alohida ustama o'chirildi. Joriy: {cat_store.margin_summary_str()}"
+            return f"⚠️ `{key}` nomli alohida ustama topilmadi."
+
+        m_pct = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*%", arg)
+        if m_pct:
+            val = float(m_pct.group(1).replace(",", "."))
+            if 0 <= val <= 300:
+                cat_store.markup_mode = "percent"
+                cat_store.markup_percent = val
+                cat_store.save_state()
+                return f"✅ Umumiy foizli ustama saqlandi: {val:g}% (Joriy: {cat_store.margin_summary_str()})"
+
+        m_usd = re.fullmatch(r"(?:\$\s*(\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?)\s*\$)", arg)
+        if m_usd:
+            val = float((m_usd.group(1) or m_usd.group(2)).replace(",", "."))
+            if 0 <= val <= 5000:
+                cat_store.markup_mode = "fixed"
+                cat_store.markup_fixed_usd = val
+                cat_store.save_state()
+                return f"✅ Umumiy belgilangan ustama saqlandi: ${val:g} (Joriy: {cat_store.margin_summary_str()})"
+
+        m_ov = re.match(r"^(.+?)\s+(?:(\$\s*\d+(?:[.,]\d+)?)|(\d+(?:[.,]\d+)?\s*\$)|(\d+(?:[.,]\d+)?\s*%))$", arg)
+        if m_ov:
+            key = re.sub(r"\s+", " ", m_ov.group(1)).strip().lower()
+            if m_ov.group(4):
+                val = float(m_ov.group(4).replace("%", "").replace(",", ".").strip())
+                if 0 <= val <= 300 and key:
+                    cat_store.product_margins[key] = {"mode": "percent", "value": val}
+                    cat_store.save_state()
+                    return f"✅ `{key}` uchun alohida ustama saqlandi: {val:g}%\nJoriy: {cat_store.margin_summary_str()}"
+            else:
+                num_str = (m_ov.group(2) or m_ov.group(3) or "").replace("$", "").replace(",", ".").strip()
+                val = float(num_str)
+                if 0 <= val <= 5000 and key:
+                    cat_store.product_margins[key] = {"mode": "fixed", "value": val}
+                    cat_store.save_state()
+                    return f"✅ `{key}` uchun alohida ustama saqlandi: ${val:g}\nJoriy: {cat_store.margin_summary_str()}"
+
+        return "⚠️ Format: `.margin 10%`, `.margin 20$`, `.margin rtx 5060 35$`, `.margin gpu 8%`, `.margin clear all`"
+
+    if low.startswith(".ustama "):
+        try:
+            val = float(raw.split(None, 1)[1].replace("%", "").replace(",", "."))
+            if 0 <= val <= 300:
+                cat_store.markup_mode = "percent"
+                cat_store.markup_percent = val
+                cat_store.save_state()
+                return f"✅ Yangi foizli ustama saqlandi: {val:g}%"
+        except Exception:
+            pass
+        return "⚠️ Format: `.ustama 12` yoki `.margin 12%`"
+
+    if low in (".profit", ".profit today"):
+        return format_profit_report(cat_store)
+    if low.startswith(".profit "):
+        arg = raw.split(None, 1)[1].strip()
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", arg):
+            return format_profit_report(cat_store, day_str=arg)
+        return "⚠️ Format: `.profit today` yoki `.profit 2026-12-23`"
+
+    if low in (".fresh", ".freshness"):
+        warns = cat_store.stale_warnings()
+        w_txt = ("\n⚠️ Ogohlantirishlar:\n" + "\n".join(f"• {w}" for w in warns)) if warns else "\n✅ Barcha bazalar dolzarb."
+        return f"📅 BAZA YANGILIK HOLATI:\n{format_freshness_lines(cat_store)}{w_txt}"
+
+    if low.startswith(".valyuta "):
+        mode = raw.split(None, 1)[1].strip()
+        if mode.lower() in ("usd", "uzs", "ikkalasi"):
+            cat_store.currency_display = mode.capitalize() if mode.lower() == "ikkalasi" else mode.upper()
+            cat_store.save_state()
+            return f"✅ Valyuta ko'rsatish: {cat_store.currency_display}"
+        return "⚠️ Variantlar: `.valyuta usd`, `.valyuta uzs`, `.valyuta ikkalasi`"
+
+    return None
+
+
 
