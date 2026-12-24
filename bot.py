@@ -230,6 +230,12 @@ def check_api_auth(request: web.Request) -> bool:
     return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
 
 
+from miniapp_db import MiniAppStorage
+from miniapp_routes import MiniAppContext, register_miniapp_routes
+
+miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
+
+
 @web.middleware
 async def cors_middleware(request: web.Request, handler) -> web.StreamResponse:
     if request.method == "OPTIONS":
@@ -237,8 +243,8 @@ async def cors_middleware(request: web.Request, handler) -> web.StreamResponse:
     else:
         resp = await handler(request)
     resp.headers["Access-Control-Allow-Origin"] = "*"
-    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
-    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key, X-Telegram-Init-Data"
     return resp
 
 
@@ -319,7 +325,7 @@ def build_openapi_spec() -> Dict[str, object]:
     }
 
 
-def build_web_app(client: TelegramClient) -> web.Application:
+def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
@@ -567,10 +573,11 @@ def build_web_app(client: TelegramClient) -> web.Application:
     async def api_sync(request: web.Request) -> web.Response:
         if not check_api_auth(request):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if client is None:
+            return web.json_response({"ok": False, "error": "Telegram client unavailable"}, status=503)
         counts = await sync_all(client)
         return web.json_response({"ok": True, "counts": counts, "freshness": store.freshness_report()})
 
-    app.router.add_get("/", health)
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
     app.router.add_get("/api/v1/products", api_v1_products)
@@ -581,6 +588,15 @@ def build_web_app(client: TelegramClient) -> web.Application:
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
     app.router.add_post("/api/sync", api_sync)
+
+    miniapp_ctx = MiniAppContext(
+        store=store,
+        storage=miniapp_storage,
+        tg_client=client,
+        sync_callback=(lambda: sync_all(client)) if client is not None else None,
+        bot_api_key=BOT_API_KEY,
+    )
+    register_miniapp_routes(app, miniapp_ctx)
     return app
 
 
