@@ -1105,18 +1105,50 @@ def _peripherals_summary(with_monitor: bool, with_keyboard: bool, with_mouse: bo
     return " + ".join(inc) + " bilan" if inc else "Faqat sistemnik (monitorsiz)"
 
 
-def format_customer_build(build: PCBuildResult) -> str:
-    """Customer-facing reply: BOTH USD & UZS selling prices, compatibility check, ZERO supplier/cost/profit leaks."""
+def format_customer_build(
+    build: PCBuildResult,
+    currency_display: str = "UZS",
+    want_table: bool = False,
+) -> str:
+    """Customer-facing reply: UZS-only by default (or USD+UZS if currency_display='Ikkalasi'), compatibility check, ZERO supplier/cost/profit leaks."""
     role_title = ROLE_TITLES_UZ.get(build.role, ROLE_TITLES_UZ["universal"])
     periph_label = _peripherals_summary(build.with_monitor, build.with_keyboard, build.with_mouse)
+    mode = (currency_display or "UZS").lower()
+    uzs_only = mode == "uzs"
+
+    if want_table:
+        from exporters import format_uzs_table
+
+        rows = [
+            {
+                "slot": SLOT_LABELS_UZ.get(slot, slot.upper()),
+                "name": strip_supplier_artifacts(part.product.name),
+                "qty": qty,
+                "unit_uzs": part.sell_uzs,
+                "total_uzs": part.sell_uzs * qty,
+            }
+            for slot, part, qty in build.parts
+        ]
+        footer = (
+            f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}\n"
+            "✅ Barcha qismlar mavjud\n"
+            "📄 Excel yoki PDF yuklab olish uchun «excel» yoki «pdf» deb yozing."
+        )
+        return format_uzs_table(rows, title=f"{role_title} konfiguratsiya ({periph_label})", footer=footer)
 
     lines: List[str] = []
     if build.change_notes:
         lines.append(f"Assalomu alaykum! Konfiguratsiya yangilandi ({', '.join(build.change_notes)}):\n")
     else:
-        lines.append(
-            f"Assalomu alaykum! {_fmt_usd(build.budget_usd)} budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
-        )
+        if uzs_only:
+            budget_uzs = int(round((build.budget_usd * (build.total_sell_uzs / build.total_sell_usd)) / 10000.0) * 10000) if build.total_sell_usd > 0 else build.total_sell_uzs
+            lines.append(
+                f"Assalomu alaykum! {format_int(budget_uzs)} so'm budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
+            )
+        else:
+            lines.append(
+                f"Assalomu alaykum! {_fmt_usd(build.budget_usd)} budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
+            )
 
     for idx, (slot, part, qty) in enumerate(build.parts, 1):
         label = SLOT_LABELS_UZ.get(slot, slot.upper())
@@ -1124,14 +1156,24 @@ def format_customer_build(build: PCBuildResult) -> str:
         usd_s = _fmt_usd(part.sell_usd * qty)
         uzs_s = f"{format_int(part.sell_uzs * qty)} so'm"
         lines.append(f"{idx}. {label}: {clean_name}")
-        lines.append(f"   💰 {usd_s} ({uzs_s})")
+        if uzs_only:
+            lines.append(f"   💰 {uzs_s}")
+        elif mode == "usd":
+            lines.append(f"   💰 {usd_s}")
+        else:
+            lines.append(f"   💰 {usd_s} ({uzs_s})")
 
     lines.append("\n━━━━━━━━━━━━━━")
-    lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
+    if uzs_only:
+        lines.append(f"🧮 Jami: {format_int(build.total_sell_uzs)} so'm")
+    elif mode == "usd":
+        lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)}")
+    else:
+        lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
     lines.append(f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}")
     lines.append("✅ Barcha qismlar mavjud")
 
-    lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «kuchliroq variant» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+    lines.append("\n💡 Xohlasangiz «arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «jadval», «excel», «pdf» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
     return "\n".join(lines)
 
 

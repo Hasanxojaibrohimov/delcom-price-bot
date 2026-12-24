@@ -1,20 +1,20 @@
 """
-Delcom Price Agent — 24/7 Live Telegram Personal Auto-Reply Bot (Railway)
+AIDelcom V5 — Token Optimization & Smart Model Router (24/7 Railway Service)
 
-Uses existing Railway environment variables:
-  - TG_API_ID
-  - TG_API_HASH
-  - TG_SESSION (Telethon StringSession)
-  - MARKUP_PERCENT (default: 10)
-  - USD_RATE (default: 12900)
-  - CURRENCY_DISPLAY (default: Ikkalasi)
-  - BOT_API_KEY (optional, protects HTTP /api/* sync endpoints)
-  - PORT (default: 8080, for Railway health & FortPro daily sync webhook)
+Environment variables:
+  - TG_API_ID, TG_API_HASH, TG_SESSION (Telethon StringSession)
+  - MARKUP_PERCENT (default: 10), USD_RATE (default: 12250), CURRENCY_DISPLAY (default: UZS)
+  - BOT_API_KEY, PORT (default: 8080)
+  - Optional AI keys (never hardcoded): GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY
+  - Optional API Guard limits: USER_RATE_LIMIT_PER_MIN, USER_AI_LIMIT_PER_DAY,
+    DAILY_AI_COST_LIMIT_USD, MONTHLY_AI_COST_LIMIT_USD, DAILY_AI_TOKEN_LIMIT
+  - Optional R23 channel: R23_TG_CHANNEL
 
-Automatic live data sources:
-  1. @delcomuz Telegram channel (direct MTProto sync every hour)
-  2. @agecomputer Telegram channel (latest pinned Price of Age Computers.xlsx + recent posts)
-  3. FortPro Gmail CSVs (bundled latest CSVs + daily HTTP push / Saved Messages file drop)
+Live data sources (delta-synced with SHA-256 file hash & Telegram last_post_id cursor):
+  1. @delcomuz Telegram channel
+  2. @agecomputer Telegram channel (pinned Price of Age Computers.xlsx + incremental posts)
+  3. FortPro CSVs (disk / HTTP push / Saved Messages)
+  4. R23 Excel/CSV price lists (disk / HTTP push / Saved Messages / optional TG channel)
 """
 
 from __future__ import annotations
@@ -22,20 +22,22 @@ from __future__ import annotations
 import asyncio
 import base64
 import glob
+import io
 import logging
 import os
 import random
 import re
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
-from ai_router import FreeAIRouter
+from ai_router import SmartModelRouter
 from catalog import (
     CatalogStore,
     Product,
@@ -46,15 +48,19 @@ from catalog import (
     normalize_key,
     parse_age_xlsx,
     parse_fortpro_csv,
+    parse_r23_csv,
+    parse_r23_xlsx,
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
+from exporters import generate_excel_bytes, generate_pdf_bytes
 from pc_builder import (
     MAX_BUDGET_USD,
     MIN_BUDGET_USD,
     build_pc_for_budget,
     format_customer_build,
 )
+from smart_cache import APIGuard, sha256_bytes
 
 load_dotenv()
 
@@ -68,6 +74,7 @@ TG_API_ID = int(os.environ.get("TG_API_ID") or os.environ.get("TELEGRAM_API_ID")
 TG_API_HASH = (os.environ.get("TG_API_HASH") or os.environ.get("TELEGRAM_API_HASH") or "").strip()
 TG_SESSION = (os.environ.get("TG_SESSION") or "").strip()
 BOT_API_KEY = (os.environ.get("BOT_API_KEY") or "").strip()
+R23_TG_CHANNEL = (os.environ.get("R23_TG_CHANNEL") or "").strip().lstrip("@")
 PORT = int(os.environ.get("PORT", "8080"))
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
@@ -78,7 +85,8 @@ MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
-ai_router = FreeAIRouter()
+api_guard = APIGuard(store.cache_store)
+ai_router = SmartModelRouter(guard=api_guard)
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -89,37 +97,143 @@ def utc_now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def load_fortpro_from_disk() -> int:
+def _serialize_products(items: List[Product]) -> List[Dict[str, Any]]:
+    return [
+        {
+            "sku": p.sku,
+            "name": p.name,
+            "brand": p.brand,
+            "model": p.model,
+            "params": p.params,
+            "price": p.price,
+            "currency": p.currency,
+            "stock": p.stock,
+            "source": p.source,
+            "price_type": p.price_type,
+            "date": p.date,
+            "source_url": p.source_url,
+        }
+        for p in items
+    ]
+
+
+def _deserialize_products(rows: List[Dict[str, Any]]) -> List[Product]:
+    out: List[Product] = []
+    for r in rows or []:
+        try:
+            out.append(
+                Product(
+                    sku=str(r.get("sku", "")),
+                    name=str(r.get("name", "")),
+                    brand=str(r.get("brand", "")),
+                    model=str(r.get("model", "")),
+                    params=str(r.get("params", "")),
+                    price=float(r.get("price", 0)),
+                    currency=str(r.get("currency", "USD")),
+                    stock=str(r.get("stock", "Bor")),
+                    source=str(r.get("source", "")),
+                    price_type=str(r.get("price_type", "")),
+                    date=str(r.get("date", "")),
+                    source_url=str(r.get("source_url", "")),
+                )
+            )
+        except Exception:
+            continue
+    return out
+
+
+def load_fortpro_from_disk(force: bool = False) -> int:
     os.makedirs(DATA_DIR, exist_ok=True)
     csv_files = sorted(glob.glob(os.path.join(DATA_DIR, "fortpro_*.csv")))
-    items: List[Product] = []
-    seen = set()
+    if not csv_files:
+        return len(store.by_source.get("fortpro", []))
+
+    raw_blobs: List[bytes] = []
     for path in csv_files:
         try:
             with open(path, "rb") as f:
-                parsed = parse_fortpro_csv(f.read())
+                raw_blobs.append(f.read())
+        except Exception as exc:
+            logger.error("Failed reading FortPro CSV %s: %s", path, exc)
+
+    combined_hash = sha256_bytes(b"||".join(raw_blobs))
+    prev_state = store.cache_store.get_sync_state("fortpro")
+    if not force and prev_state.get("file_hash") == combined_hash and store.by_source.get("fortpro"):
+        logger.info("FortPro CSV unchanged (hash=%s), skipping re-parse", combined_hash[:10])
+        return len(store.by_source["fortpro"])
+
+    items: List[Product] = []
+    seen = set()
+    for blob in raw_blobs:
+        try:
+            for prod in parse_fortpro_csv(blob):
+                k = normalize_key(f"{prod.name}|{prod.currency}")
+                if k not in seen:
+                    seen.add(k)
+                    items.append(prod)
+        except Exception as exc:
+            logger.error("Failed parsing FortPro CSV: %s", exc)
+    delta = store.set_source_products("fortpro", items, utc_now_str(), file_hash=combined_hash)
+    logger.info("Loaded %d FortPro products (%s)", len(items), delta)
+    return len(items)
+
+
+def load_r23_from_disk(force: bool = False) -> int:
+    """Load R23 Excel (.xlsx) or CSV price lists from DATA_DIR with SHA-256 deduplication."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    files = sorted(
+        glob.glob(os.path.join(DATA_DIR, "r23*.xlsx")) + glob.glob(os.path.join(DATA_DIR, "r23*.csv"))
+    )
+    if not files:
+        return len(store.by_source.get("r23", []))
+
+    raw_blobs: List[tuple[str, bytes]] = []
+    for path in files:
+        try:
+            with open(path, "rb") as f:
+                raw_blobs.append((path, f.read()))
+        except Exception as exc:
+            logger.error("Failed reading R23 file %s: %s", path, exc)
+
+    combined_hash = sha256_bytes(b"||".join(b for _, b in raw_blobs))
+    prev_state = store.cache_store.get_sync_state("r23")
+    if not force and prev_state.get("file_hash") == combined_hash and store.by_source.get("r23"):
+        logger.info("R23 price list unchanged (hash=%s), skipping re-parse", combined_hash[:10])
+        return len(store.by_source["r23"])
+
+    items: List[Product] = []
+    seen = set()
+    for path, blob in raw_blobs:
+        try:
+            parsed = parse_r23_xlsx(blob) if path.lower().endswith(".xlsx") else parse_r23_csv(blob)
             for prod in parsed:
                 k = normalize_key(f"{prod.name}|{prod.currency}")
                 if k not in seen:
                     seen.add(k)
                     items.append(prod)
         except Exception as exc:
-            logger.error("Failed parsing FortPro CSV %s: %s", path, exc)
-    store.set_source_products("fortpro", items, utc_now_str())
-    logger.info("Loaded %d FortPro products from %d CSV file(s)", len(items), len(csv_files))
+            logger.error("Failed parsing R23 file %s: %s", path, exc)
+    delta = store.set_source_products("r23", items, utc_now_str(), file_hash=combined_hash)
+    logger.info("Loaded %d R23 products (%s)", len(items), delta)
     return len(items)
 
 
-def load_age_fallback_from_disk() -> int:
+def load_age_fallback_from_disk(force: bool = False) -> int:
     for fname in ("age_latest.xlsx", "age_fallback.xlsx"):
         path = os.path.join(DATA_DIR, fname)
         if os.path.exists(path):
             try:
                 with open(path, "rb") as f:
-                    items = parse_age_xlsx(f.read(), file_date=fname)
+                    raw = f.read()
+                fhash = sha256_bytes(raw)
+                prev_state = store.cache_store.get_sync_state("age_xlsx")
+                if not force and prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
+                    logger.info("Age Excel %s unchanged (hash=%s), skipping re-parse", fname, fhash[:10])
+                    return len(store.by_source["age_xlsx"])
+                items = parse_age_xlsx(raw, file_date=fname)
                 if items:
-                    store.set_source_products("age_xlsx", items, utc_now_str())
-                    logger.info("Loaded %d Age Computers products from %s", len(items), fname)
+                    delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
+                    logger.info("Loaded %d Age Computers products from %s (%s)", len(items), fname, delta)
                     return len(items)
             except Exception as exc:
                 logger.error("Failed parsing Age Excel %s: %s", path, exc)
@@ -133,10 +247,34 @@ async def sync_telegram_channel_posts(
     store_key: str,
     limit: int = 200,
 ) -> int:
-    items: List[Product] = []
-    seen = set()
+    """
+    Incremental Telegram channel sync:
+      - Saves last checked post ID in SQLite (sync_state.last_post_id).
+      - On subsequent syncs, fetches ONLY new posts with min_id=last_post_id instead of
+        re-scanning the full channel history every day.
+      - Zero AI calls; never re-analyzes images or unchanged posts.
+    """
+    prev_state = store.cache_store.get_sync_state(store_key)
+    last_post_id = int(prev_state.get("last_post_id") or 0)
+    cached_items = _deserialize_products(prev_state.get("last_items") or [])
+
+    # Restore cached items into memory on cold restart before incremental delta fetch
+    if cached_items and not store.by_source.get(store_key):
+        store.by_source[store_key] = cached_items
+
+    existing_by_key: Dict[str, Product] = {normalize_key(p.name): p for p in store.by_source.get(store_key, [])}
+    highest_id = last_post_id
+    new_posts_count = 0
+
     try:
-        async for msg in client.iter_messages(channel, limit=limit):
+        iter_kwargs: Dict[str, Any] = {"limit": limit}
+        if last_post_id > 0 and existing_by_key:
+            iter_kwargs["min_id"] = last_post_id
+
+        new_items: List[Product] = []
+        async for msg in client.iter_messages(channel, **iter_kwargs):
+            if msg.id and msg.id > highest_id:
+                highest_id = int(msg.id)
             text = (msg.message or "").strip()
             if not text:
                 continue
@@ -144,20 +282,47 @@ async def sync_telegram_channel_posts(
             prod = parse_telegram_price_post(text, msg.id, dt, source_name, channel)
             if not prod:
                 continue
-            k = normalize_key(prod.name)
-            if k in seen:
-                continue
-            seen.add(k)
-            items.append(prod)
-        store.set_source_products(store_key, items, utc_now_str())
-        logger.info("Synced %d priced products from @%s", len(items), channel)
+            new_items.append(prod)
+            new_posts_count += 1
+
+        if new_items or not existing_by_key:
+            merged: Dict[str, Product] = {}
+            # Newer posts take priority over older cached posts
+            for prod in new_items:
+                k = normalize_key(prod.name)
+                if k not in merged:
+                    merged[k] = prod
+            for k, old_p in existing_by_key.items():
+                if k not in merged:
+                    merged[k] = old_p
+            final_items = list(merged.values())[:500]
+            delta = store.set_source_products(
+                store_key,
+                final_items,
+                utc_now_str(),
+                last_post_id=highest_id,
+            )
+            store.cache_store.save_sync_state(
+                store_key,
+                last_post_id=highest_id,
+                last_items=_serialize_products(final_items),
+            )
+            logger.info(
+                "Incremental sync @%s: %d new priced posts (last_post_id=%d -> %d, total=%d, delta=%s)",
+                channel, new_posts_count, last_post_id, highest_id, len(final_items), delta,
+            )
+        else:
+            store.last_sync[store_key] = utc_now_str()
+            if highest_id > last_post_id:
+                store.cache_store.save_sync_state(store_key, last_post_id=highest_id)
+            logger.info("Incremental sync @%s: 0 new priced posts (cursor=%d)", channel, highest_id)
     except Exception as exc:
         logger.error("Failed syncing @%s: %s", channel, exc)
-    return len(items)
+    return len(store.by_source.get(store_key, []))
 
 
 async def sync_age_pinned_excel(client: TelegramClient) -> int:
-    """Download the latest pinned or recent .xlsx price list directly from @agecomputer."""
+    """Download the latest pinned or recent .xlsx price list from @agecomputer with SHA-256 deduplication."""
     try:
         from telethon.tl.types import InputMessagePinned
 
@@ -176,17 +341,32 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
                     break
 
         if candidate is not None:
+            prev_state = store.cache_store.get_sync_state("age_xlsx")
+            if int(prev_state.get("last_post_id") or 0) == int(candidate.id) and store.by_source.get("age_xlsx"):
+                logger.info("Pinned Age Excel msg_id=%s unchanged, skipping download", candidate.id)
+                store.last_sync["age_xlsx"] = utc_now_str()
+                return len(store.by_source["age_xlsx"])
+
             logger.info("Downloading latest Age Excel from @agecomputer: %s", candidate.file.name)
             raw_bytes = await candidate.download_media(bytes)
             if raw_bytes:
+                fhash = sha256_bytes(raw_bytes)
+                if prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
+                    logger.info("Age Excel SHA-256 unchanged (%s), skipping re-parse", fhash[:10])
+                    store.cache_store.save_sync_state("age_xlsx", last_post_id=int(candidate.id))
+                    store.last_sync["age_xlsx"] = utc_now_str()
+                    return len(store.by_source["age_xlsx"])
+
                 os.makedirs(DATA_DIR, exist_ok=True)
                 with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
                     f.write(raw_bytes)
                 dt = candidate.date.strftime("%Y-%m-%d") if candidate.date else ""
                 items = parse_age_xlsx(raw_bytes, file_date=dt)
                 if items:
-                    store.set_source_products("age_xlsx", items, utc_now_str())
-                    logger.info("Synced %d Age Computers products from @agecomputer Excel (%s)", len(items), dt)
+                    delta = store.set_source_products(
+                        "age_xlsx", items, utc_now_str(), file_hash=fhash, last_post_id=int(candidate.id)
+                    )
+                    logger.info("Synced %d Age Computers products (%s, delta=%s)", len(items), dt, delta)
                     return len(items)
     except Exception as exc:
         logger.error("Failed downloading pinned Excel from @agecomputer: %s", exc)
@@ -198,11 +378,14 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
+    load_r23_from_disk()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
     await sync_telegram_channel_posts(client, "agecomputer", "Age Computers", "age_tg", limit=150)
+    if R23_TG_CHANNEL:
+        await sync_telegram_channel_posts(client, R23_TG_CHANNEL, "R23", "r23", limit=150)
     c = store.counts()
-    logger.info("Full sync complete: %s", c)
+    logger.info("Full incremental sync complete: %s", c)
     return c
 
 
@@ -213,6 +396,192 @@ async def periodic_sync_loop(client: TelegramClient) -> None:
             await sync_all(client)
         except Exception as exc:
             logger.error("Periodic sync error: %s", exc)
+
+
+async def process_smart_query(
+    text: str,
+    *,
+    session_id: Optional[str] = None,
+    user_id: str = "",
+    include_admin: bool = False,
+    record_profit: bool = False,
+    target_store: Optional[CatalogStore] = None,
+    target_router: Optional[SmartModelRouter] = None,
+    target_guard: Optional[APIGuard] = None,
+) -> Dict[str, Any]:
+    """
+    Unified V5 Hybrid Query Pipeline:
+      1. Per-user rate limit check (APIGuard)
+      2. Request coalescing (merges duplicate concurrent identical queries)
+      3. Smart Query Cache + Level 0 local NLU / RapidFuzz / Rules (0 tokens!)
+      4. Escalate to Level 1 ONLY on complex/mixed-language/unresolved queries (with top 5-10 candidates)
+      5. Escalate to Level 2 ONLY on tenders / non-standard configs / low-confidence analogs (with top 5-10 candidates)
+      6. Graceful fallback to Level 0 local search when API limits/budgets are exhausted.
+    """
+    st = target_store or store
+    rt = target_router or ai_router
+    gd = target_guard or api_guard
+    uid = str(user_id or session_id or "anon")
+
+    ok_rate, rate_reason = gd.check_user_rate_limit(uid)
+    if not ok_rate:
+        return {
+            "should_reply": True,
+            "reason": rate_reason,
+            "matches_count": 0,
+            "router_level": 0,
+            "router_provider": "api_guard",
+            "reply": "⏳ Juda ko'p so'rov yuborildi. Iltimos, 1 daqiqadan so'ng qayta urinib ko'ring.",
+        }
+
+    sid = str(session_id or "")
+    has_sess = st.has_session(sid)
+    coalesce_key = f"{uid if has_sess else 'pub'}|{int(include_admin)}|{st.currency_display}|{text.strip().lower()}"
+
+    async def _execute() -> Dict[str, Any]:
+        # Step 0: Check Smart Query Cache BEFORE any AI escalation (never call AI twice for same query!)
+        if not has_sess and not record_profit and st.cache_store is not None:
+            scope = "admin" if include_admin else "customer"
+            ckey = st.cache_store.make_query_key(text, scope=scope, currency=st.currency_display)
+            cached = st.cache_store.get_query_cache(ckey)
+            if cached is not None:
+                t_c = time.perf_counter()
+                out_c = dict(cached)
+                out_c["router_level"] = 0
+                out_c["router_provider"] = "smart_cache"
+                out_c["router_model"] = "local_cache"
+                out_c["cache_hit"] = True
+                out_c["input_tokens"] = 0
+                out_c["output_tokens"] = 0
+                out_c["cost_usd"] = 0.0
+                out_c["latency_ms"] = round((time.perf_counter() - t_c) * 1000.0, 2)
+                st.cache_store.record_telemetry(
+                    user_id=uid,
+                    query_type=str(out_c.get("query_type") or "price_search"),
+                    level=0,
+                    provider="smart_cache",
+                    model="local_cache",
+                    cache_hit=True,
+                    input_tokens=0,
+                    output_tokens=0,
+                    cost_usd=0.0,
+                    latency_ms=out_c["latency_ms"],
+                )
+                return out_c
+
+        # Step 1: Try Level 0 local routing first (<1ms, 0 tokens)
+        local_routed = rt.route_local(text, st.usd_rate, has_session=has_sess)
+
+        # Step 2: Technical analog special flow (rule-based + cache first; Level 2 ONLY if low confidence!)
+        if local_routed.intent == "analog":
+            analog_info = st.find_technical_analogs(local_routed.analog_target or text, limit=5)
+            if analog_info.get("needs_ai") and rt.has_ai_provider() and analog_info.get("candidates"):
+                ai_sel = await rt.select_analog_with_level2(
+                    local_routed.analog_target or text,
+                    analog_info["candidates"][:10],
+                    user_id=uid,
+                )
+                if ai_sel is not None:
+                    ai_sel.analog_target = local_routed.analog_target or text
+                    return st.handle_query(
+                        text,
+                        include_admin=include_admin,
+                        routed_intent=ai_sel,
+                        session_id=sid or None,
+                        record_profit=record_profit,
+                        user_id=uid,
+                    )
+            return st.handle_query(
+                text,
+                include_admin=include_admin,
+                routed_intent=local_routed,
+                session_id=sid or None,
+                record_profit=record_profit,
+                user_id=uid,
+            )
+
+        # Step 3: Tender / non-standard complex config -> Level 2 with top 5-10 pre-filtered candidates
+        if local_routed.intent == "tender" and rt.has_ai_provider():
+            cands = [{k: v for k, v in c.items() if k != "_product"} for c in st.prefilter_candidates(text, limit=8)]
+            routed_l2 = await rt.route_async(
+                text, st.usd_rate, has_session=has_sess, user_id=uid, candidates=cands, force_ai_level=2
+            )
+            return st.handle_query(
+                text,
+                include_admin=include_admin,
+                routed_intent=routed_l2,
+                session_id=sid or None,
+                record_profit=record_profit,
+                user_id=uid,
+            )
+
+        # Step 4: Execute Level 0 directly (covers 80-90%+ of all queries with 0 tokens!)
+        res = st.handle_query(
+            text,
+            include_admin=include_admin,
+            routed_intent=local_routed,
+            session_id=sid or None,
+            record_profit=record_profit,
+            user_id=uid,
+        )
+
+        # Step 5: Escalate to Level 1 ONLY if Level 0 could not match and query looks like complex typo/mixed prose
+        if (
+            not res.get("should_reply")
+            and res.get("reason") in ("no_match", "not_hardware_query")
+            and rt.has_ai_provider()
+            and rt.classify_complexity(text, local_routed, local_matched=False) >= 1
+        ):
+            cands = [{k: v for k, v in c.items() if k != "_product"} for c in st.prefilter_candidates(text, limit=8)]
+            routed_l1 = await rt.route_async(
+                text, st.usd_rate, has_session=has_sess, user_id=uid, candidates=cands, force_ai_level=1
+            )
+            if routed_l1.level > 0 and (routed_l1.intent != "other" or routed_l1.extracted_items):
+                return st.handle_query(
+                    text,
+                    include_admin=include_admin,
+                    routed_intent=routed_l1,
+                    session_id=sid or None,
+                    record_profit=record_profit,
+                    use_cache=False,
+                    user_id=uid,
+                )
+
+        return res
+
+    result, was_coalesced = await gd.coalesce(coalesce_key, _execute)
+    if was_coalesced and isinstance(result, dict):
+        result = dict(result)
+        result["coalesced"] = True
+    return result
+
+
+def format_v5_stats_report() -> str:
+    """Format compact Telegram admin report for .stats / .tokens command."""
+    rep = store.cache_store.get_monitoring_report(
+        daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
+        monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
+    )
+    lines = [
+        f"📊 AIDELCOM V5 — TOKEN & ROUTER MONITORING ({rep['date']})\n",
+        f"📨 Kunlik so'rovlar: {rep['daily_requests']} ta",
+        f"⚡ AI'siz bajarilgan (Level 0 + Cache): {rep['non_ai_requests']} ta ({rep['non_ai_pct']}%)",
+        f"🧠 AI chaqiruvlar: {rep['ai_calls']} ta (L1: {rep['level1_calls']} | L2: {rep['level2_calls']})",
+        f"🔤 Token sarfi: {format_int(rep['input_tokens'])} in / {format_int(rep['output_tokens'])} out (jami: {format_int(rep['total_tokens'])})",
+        f"♻️ Tejalgan tokenlar: {format_int(rep['saved_tokens'])} ({rep['token_savings_pct']}% tejash)",
+        f"💵 Kunlik xarajat: ${rep['daily_cost_usd']:.4f} / ${rep['daily_cost_limit_usd']:.2f}",
+        f"📆 Oylik xarajat: ${rep['monthly_cost_usd']:.4f} / ${rep['monthly_cost_limit_usd']:.2f}",
+        f"💾 Cache samaradorligi: {rep['cache_hit_rate_pct']}% ({rep['cache_hits']} hit / {rep['cache_misses']} miss)",
+        f"⏱ O'rtacha javob tezligi: {rep['avg_latency_ms']:.1f} ms (L0: {rep['level0_avg_latency_ms']:.1f} ms)",
+    ]
+    if rep["cost_by_model"]:
+        lines.append("\n🤖 Modellar bo'yicha:")
+        for m in rep["cost_by_model"][:6]:
+            lines.append(
+                f"   • {m['model']} (L{m['level']}): {m['calls']} ta | "
+                f"{format_int(m['input_tokens'] + m['output_tokens'])} tok | ${m['cost_usd']:.4f}"
+            )
+    return "\n".join(lines)
 
 
 PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
@@ -329,11 +698,15 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
+        mon = store.cache_store.get_monitoring_report(
+            daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
+            monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
+        )
         return web.json_response(
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "2.0.0",
+                "version": "5.0.0",
                 "telegram_connected": tg_connected,
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
@@ -348,6 +721,18 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "freshness": store.freshness_report(),
                 "profit_today": store.get_profit_summary(),
                 "last_sync": store.last_sync,
+                "v5_monitoring": {
+                    "daily_requests": mon["daily_requests"],
+                    "non_ai_pct": mon["non_ai_pct"],
+                    "ai_calls": mon["ai_calls"],
+                    "saved_tokens": mon["saved_tokens"],
+                    "token_savings_pct": mon["token_savings_pct"],
+                    "cache_hit_rate_pct": mon["cache_hit_rate_pct"],
+                    "avg_latency_ms": mon["avg_latency_ms"],
+                    "daily_cost_usd": mon["daily_cost_usd"],
+                    "monthly_cost_usd": mon["monthly_cost_usd"],
+                },
+                "api_guard": api_guard.status_summary(),
             }
         )
 
@@ -355,18 +740,36 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         return web.json_response(build_openapi_spec())
 
     async def api_v1_products(request: web.Request) -> web.Response:
+        t0 = time.perf_counter()
         q = (request.query.get("q") or "").strip()
         try:
             limit = int(request.query.get("limit") or "5")
         except ValueError:
             limit = 5
         items = store.search_public(q, limit=limit)
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if q:
+            store.cache_store.record_telemetry(
+                user_id=request.remote or "web",
+                query_type="price_search",
+                level=0,
+                provider="local_nlu",
+                model="local_nlu",
+                cache_hit=False,
+                input_tokens=0,
+                output_tokens=0,
+                latency_ms=lat_ms,
+                status="ok" if items else "no_match",
+            )
         return web.json_response(
             {
                 "ok": True,
                 "query": q,
                 "count": len(items),
+                "currency": store.currency_display,
                 "usd_rate": store.usd_rate,
+                "router_level": 0,
+                "latency_ms": lat_ms,
                 "items": items,
             }
         )
@@ -375,6 +778,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         body = await request.json()
         text = str(body.get("text", "")).strip()
         sid = str(body.get("session_id") or "").strip()
+        uid = str(body.get("user_id") or sid or request.remote or "web")
         record_profit = bool(body.get("record_profit", True))
 
         # Strict customer security: never allow dot-commands on public endpoint
@@ -383,13 +787,11 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 {"ok": True, "should_reply": False, "reason": "admin_command_blocked", "matches_count": 0, "reply": ""}
             )
 
-        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
-        # Always include_admin=False on public unified API v1!
-        res = store.handle_query(
+        res = await process_smart_query(
             text,
-            include_admin=False,
-            routed_intent=routed,
             session_id=sid or None,
+            user_id=uid,
+            include_admin=False,
             record_profit=record_profit,
         )
         safe_keys = (
@@ -400,6 +802,10 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "is_budget_build",
             "is_config",
             "is_no_price",
+            "is_compare",
+            "is_analog",
+            "is_export",
+            "export_format",
             "role",
             "budget_usd",
             "total_sell_usd",
@@ -407,14 +813,93 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "compatible",
             "candidates_evaluated",
             "chosen_vendor",
+            "router_level",
             "router_provider",
+            "router_model",
+            "cache_hit",
+            "latency_ms",
+            "input_tokens",
+            "output_tokens",
         )
         safe_payload = {k: res[k] for k in safe_keys if k in res}
         if sid:
             safe_payload["session_id"] = sid
         return web.json_response({"ok": True, **safe_payload})
 
+    async def api_v1_analog(request: web.Request) -> web.Response:
+        q = (request.query.get("q") or "").strip()
+        if not q or q.startswith("."):
+            return web.json_response({"ok": False, "error": "Missing query ?q="}, status=400)
+        uid = str(request.remote or "web")
+        res = await process_smart_query(f"{q} analog", user_id=uid, include_admin=False, record_profit=False)
+        return web.json_response(
+            {
+                "ok": True,
+                "query": q,
+                "should_reply": res.get("should_reply", False),
+                "analogs": res.get("analogs", []),
+                "reply": res.get("reply", ""),
+                "router_level": res.get("router_level", 0),
+                "router_provider": res.get("router_provider", "local_rules"),
+                "cache_hit": res.get("cache_hit", False),
+                "latency_ms": res.get("latency_ms", 0.0),
+            }
+        )
+
+    async def api_v1_export_excel(request: web.Request) -> web.StreamResponse:
+        t0 = time.perf_counter()
+        body = await request.json()
+        sid = str(body.get("session_id") or "").strip()
+        title = str(body.get("title") or "AIDelcom — Tijorat taklifi (so'mda)")
+        rows = body.get("items") if isinstance(body.get("items"), list) else store.get_session_export_rows(sid)
+        if not rows:
+            return web.json_response({"ok": False, "error": "Eksport uchun mahsulotlar topilmadi"}, status=400)
+        xlsx = generate_excel_bytes(rows, title=title)
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        store.cache_store.record_telemetry(
+            user_id=sid or request.remote or "web",
+            query_type="table_export",
+            level=0,
+            provider="local_python",
+            model="local_nlu",
+            latency_ms=lat_ms,
+        )
+        return web.Response(
+            body=xlsx,
+            headers={
+                "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "Content-Disposition": 'attachment; filename="aidelcom_taklif.xlsx"',
+            },
+        )
+
+    async def api_v1_export_pdf(request: web.Request) -> web.StreamResponse:
+        t0 = time.perf_counter()
+        body = await request.json()
+        sid = str(body.get("session_id") or "").strip()
+        title = str(body.get("title") or "AIDelcom — Tijorat taklifi (so'mda)")
+        rows = body.get("items") if isinstance(body.get("items"), list) else store.get_session_export_rows(sid)
+        if not rows:
+            return web.json_response({"ok": False, "error": "Eksport uchun mahsulotlar topilmadi"}, status=400)
+        pdf = generate_pdf_bytes(rows, title=title)
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        store.cache_store.record_telemetry(
+            user_id=sid or request.remote or "web",
+            query_type="table_export",
+            level=0,
+            provider="local_python",
+            model="local_nlu",
+            latency_ms=lat_ms,
+        )
+        return web.Response(
+            body=pdf,
+            headers={
+                "Content-Type": "application/pdf",
+                "Content-Disposition": 'attachment; filename="aidelcom_taklif.pdf"',
+            },
+        )
+
     async def api_v1_build(request: web.Request) -> web.Response:
+        t0 = time.perf_counter()
         body = await request.json()
         try:
             budget = float(body.get("budget_usd", 0))
@@ -432,6 +917,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         with_monitor = bool(body.get("with_monitor", False))
         with_keyboard = bool(body.get("with_keyboard", False))
         with_mouse = bool(body.get("with_mouse", False))
+        want_table = bool(body.get("table", False))
         prefer_platform = body.get("prefer_platform")
         if prefer_platform not in ("intel", "amd"):
             prefer_platform = None
@@ -446,7 +932,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             with_keyboard=with_keyboard,
             with_mouse=with_mouse,
             prefer_platform=prefer_platform,
-            router_provider="api_v1",
+            router_provider="api_v1_local",
         )
         if build is None:
             return web.json_response({"ok": False, "error": "No compatible build found in current catalog"}, status=404)
@@ -463,6 +949,16 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 build.total_sell_uzs,
                 kind="api_build",
             )
+
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        store.cache_store.record_telemetry(
+            user_id=sid or request.remote or "web",
+            query_type="budget_build",
+            level=0,
+            provider="local_nlu",
+            model="local_nlu",
+            latency_ms=lat_ms,
+        )
 
         public_parts = [
             {
@@ -488,8 +984,10 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "chosen_vendor": build.chosen_vendor,
                 "total_sell_usd": build.total_sell_usd,
                 "total_sell_uzs": build.total_sell_uzs,
+                "router_level": 0,
+                "latency_ms": lat_ms,
                 "parts": public_parts,
-                "reply": format_customer_build(build),
+                "reply": format_customer_build(build, currency_display=store.currency_display, want_table=want_table),
                 "session_id": sid or None,
             }
         )
@@ -502,12 +1000,11 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         include_admin = bool(body.get("admin", False))
         sid = str(body.get("session_id") or "").strip() or None
         record_profit = bool(body.get("record_profit", False))
-        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
-        res = store.handle_query(
+        res = await process_smart_query(
             text,
-            include_admin=include_admin,
-            routed_intent=routed,
             session_id=sid,
+            user_id=sid or "admin_api",
+            include_admin=include_admin,
             record_profit=record_profit,
         )
         return web.json_response({"ok": True, **res})
@@ -517,6 +1014,17 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         day_str = (request.query.get("date") or "").strip() or None
         return web.json_response({"ok": True, **store.get_profit_summary(day_str=day_str)})
+
+    async def api_monitoring(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        day_str = (request.query.get("date") or "").strip() or None
+        mon = store.cache_store.get_monitoring_report(
+            day_uz=day_str,
+            daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
+            monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
+        )
+        return web.json_response({"ok": True, "monitoring": mon, "api_guard": api_guard.status_summary()})
 
     async def api_settings(request: web.Request) -> web.Response:
         if not check_api_auth(request):
@@ -568,7 +1076,30 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             with open(os.path.join(DATA_DIR, f"fortpro_{idx}.csv"), "wb") as f:
                 f.write(raw)
         count = load_fortpro_from_disk()
-        return web.json_response({"ok": True, "fortpro_count": count, "counts": store.counts()})
+        return web.json_response(
+            {"ok": True, "fortpro_count": count, "delta": store.last_sync_delta.get("fortpro"), "counts": store.counts()}
+        )
+
+    async def api_upload_r23(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        body = await request.json()
+        files = body.get("files") or []
+        if not files:
+            return web.json_response({"ok": False, "error": "No files provided"}, status=400)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        for old in glob.glob(os.path.join(DATA_DIR, "r23_*")):
+            os.remove(old)
+        for idx, item in enumerate(files, 1):
+            fname = str(item.get("filename") or f"r23_{idx}.xlsx").lower()
+            ext = ".csv" if fname.endswith(".csv") else ".xlsx"
+            raw = base64.b64decode(item["content_b64"])
+            with open(os.path.join(DATA_DIR, f"r23_{idx}{ext}"), "wb") as f:
+                f.write(raw)
+        count = load_r23_from_disk()
+        return web.json_response(
+            {"ok": True, "r23_count": count, "delta": store.last_sync_delta.get("r23"), "counts": store.counts()}
+        )
 
     async def api_sync(request: web.Request) -> web.Response:
         if not check_api_auth(request):
@@ -576,17 +1107,24 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         if client is None:
             return web.json_response({"ok": False, "error": "Telegram client unavailable"}, status=503)
         counts = await sync_all(client)
-        return web.json_response({"ok": True, "counts": counts, "freshness": store.freshness_report()})
+        return web.json_response(
+            {"ok": True, "counts": counts, "delta": store.last_sync_delta, "freshness": store.freshness_report()}
+        )
 
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
     app.router.add_get("/api/v1/products", api_v1_products)
     app.router.add_post("/api/v1/quote", api_v1_quote)
+    app.router.add_get("/api/v1/analog", api_v1_analog)
+    app.router.add_post("/api/v1/export/excel", api_v1_export_excel)
+    app.router.add_post("/api/v1/export/pdf", api_v1_export_pdf)
     app.router.add_post("/api/v1/build", api_v1_build)
+    app.router.add_get("/api/v1/monitoring", api_monitoring)
     app.router.add_post("/api/search", api_search)
     app.router.add_get("/api/profit", api_profit)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
+    app.router.add_post("/api/r23", api_upload_r23)
     app.router.add_post("/api/sync", api_sync)
 
     miniapp_ctx = MiniAppContext(
@@ -595,6 +1133,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         tg_client=client,
         sync_callback=(lambda: sync_all(client)) if client is not None else None,
         bot_api_key=BOT_API_KEY,
+        api_guard=api_guard,
     )
     register_miniapp_routes(app, miniapp_ctx)
     return app
@@ -610,8 +1149,9 @@ async def main() -> None:
     if not TG_API_ID or not TG_API_HASH or not TG_SESSION:
         raise SystemExit("ERROR: TG_API_ID, TG_API_HASH, and TG_SESSION must be set.")
 
-    # Pre-load local baseline data immediately
+    # Pre-load local baseline data immediately (with SHA-256 deduplication)
     load_fortpro_from_disk()
+    load_r23_from_disk()
     load_age_fallback_from_disk()
 
     logger.info("Connecting to Telegram via StringSession...")
@@ -625,7 +1165,7 @@ async def main() -> None:
     tg_user_name = f"{me.first_name or ''} {me.last_name or ''}".strip()
     logger.info("Telegram authorized successfully! User ID=%s", me.id)
 
-    # Start HTTP health & FortPro sync server
+    # Start HTTP health & V5 API server
     web_app = build_web_app(client)
     runner = web.AppRunner(web_app)
     await runner.setup()
@@ -633,11 +1173,27 @@ async def main() -> None:
     await site.start()
     logger.info("HTTP server listening on port %d", PORT)
 
-    # Initial live sync from @delcomuz & @agecomputer
+    # Initial incremental sync from @delcomuz, @agecomputer, FortPro & R23
     await sync_all(client)
 
-    # Start background hourly sync
+    # Start background hourly incremental sync
     sync_task = asyncio.create_task(periodic_sync_loop(client))
+
+    async def _send_export_if_requested(chat_target: Any, res: Dict[str, Any]) -> bool:
+        if not res.get("is_export") or not res.get("export_rows"):
+            return False
+        fmt = str(res.get("export_format") or "excel")
+        rows = list(res["export_rows"])
+        if fmt == "pdf":
+            raw_doc = generate_pdf_bytes(rows, title="AIDelcom — Tijorat taklifi (so'mda)")
+            fname = "aidelcom_taklif.pdf"
+        else:
+            raw_doc = generate_excel_bytes(rows, title="AIDelcom — Tijorat taklifi (so'mda)")
+            fname = "aidelcom_taklif.xlsx"
+        bio = io.BytesIO(raw_doc)
+        bio.name = fname
+        await client.send_file(chat_target, bio, caption=str(res.get("reply") or "📄 Tayyor fayl"))
+        return True
 
     # --- Saved Messages Admin Commands & Manual Takeover Tracker ---
     @client.on(events.NewMessage(outgoing=True))
@@ -645,10 +1201,29 @@ async def main() -> None:
         if not event.is_private:
             return
 
-        # Saved Messages admin controls + direct CSV/XLSX upload
+        # Saved Messages admin controls + direct CSV/XLSX upload (FortPro, Age, R23 with SHA-256 hash dedup)
         if event.chat_id == me.id:
             if event.document and event.file and event.file.name:
                 fname = event.file.name.lower()
+                if "r23" in fname and (fname.endswith(".xlsx") or fname.endswith(".csv")):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        fhash = sha256_bytes(raw)
+                        prev = store.cache_store.get_sync_state("r23")
+                        if prev.get("file_hash") == fhash and store.by_source.get("r23"):
+                            await event.reply(f"ℹ️ R23 fayl avval yuklangan (hash={fhash[:10]}). Qayta ishlash o'tkazib yuborildi.")
+                            return
+                        os.makedirs(DATA_DIR, exist_ok=True)
+                        ext = ".csv" if fname.endswith(".csv") else ".xlsx"
+                        with open(os.path.join(DATA_DIR, f"r23_latest{ext}"), "wb") as f:
+                            f.write(raw)
+                        items = parse_r23_csv(raw) if ext == ".csv" else parse_r23_xlsx(raw)
+                        delta = store.set_source_products("r23", items, utc_now_str(), file_hash=fhash)
+                        await event.reply(
+                            f"✅ R23 fayl yuklandi! Jami: {len(items)} ta "
+                            f"(+{delta['added']} yangi, ~{delta['updated']} o'zgargan, ={delta['unchanged']} o'zgarishsiz)"
+                        )
+                    return
                 if fname.endswith(".csv"):
                     raw = await event.download_media(bytes)
                     if raw:
@@ -658,17 +1233,29 @@ async def main() -> None:
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
                             f.write(raw)
                         total_fp = load_fortpro_from_disk()
-                        await event.reply(f"✅ FortPro fayl yuklandi! Jami FortPro mahsulotlar: {total_fp}")
+                        d = store.last_sync_delta.get("fortpro") or {}
+                        await event.reply(
+                            f"✅ FortPro fayl yuklandi! Jami: {total_fp} ta "
+                            f"(+{d.get('added', 0)} yangi, ~{d.get('updated', 0)} o'zgargan)"
+                        )
                     return
                 if fname.endswith(".xlsx"):
                     raw = await event.download_media(bytes)
                     if raw:
+                        fhash = sha256_bytes(raw)
+                        prev = store.cache_store.get_sync_state("age_xlsx")
+                        if prev.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
+                            await event.reply(f"ℹ️ Age Excel avval yuklangan (hash={fhash[:10]}). Qayta ishlash o'tkazib yuborildi.")
+                            return
                         os.makedirs(DATA_DIR, exist_ok=True)
                         with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
                             f.write(raw)
                         items = parse_age_xlsx(raw, file_date=datetime.now().strftime("%Y-%m-%d"))
-                        store.set_source_products("age_xlsx", items, utc_now_str())
-                        await event.reply(f"✅ Age Excel yuklandi! Jami: {len(items)} ta mahsulot.")
+                        delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
+                        await event.reply(
+                            f"✅ Age Excel yuklandi! Jami: {len(items)} ta "
+                            f"(+{delta['added']} yangi, ~{delta['updated']} o'zgargan, ={delta['unchanged']} o'zgarishsiz)"
+                        )
                     return
 
             text = (event.raw_text or "").strip()
@@ -696,20 +1283,32 @@ async def main() -> None:
                 store.save_state()
                 await event.reply("⏸️ Admin foyda/tannarx hisobotlari O'CHIRILDI.")
                 return
+            if low in (".stats", ".tokens", ".monitor"):
+                await event.reply(format_v5_stats_report())
+                return
             if low == ".ai":
                 provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
+                g = api_guard.status_summary()
                 await event.reply(
-                    f"🧠 Bepul AI Router holati (pullik API yo'q):\n{provs}\n\n"
-                    "Istalgan bepul kalit (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY) Railway'ga qo'shilsa avtomatik ulanadi."
+                    f"🧠 AIDelcom V5 — Smart Model Router holati:\n{provs}\n\n"
+                    f"🛡️ API Guard limitlari:\n"
+                    f"  • Kunlik xarajat limiti: ${g['daily_cost_used_usd']:.4f} / ${g['daily_cost_limit_usd']:.2f}\n"
+                    f"  • Oylik xarajat limiti: ${g['monthly_cost_used_usd']:.4f} / ${g['monthly_cost_limit_usd']:.2f}\n"
+                    f"  • Foydalanuvchi limiti: {g['user_rpm_limit']}/daq | AI: {g['user_daily_ai_limit']}/kun\n"
+                    f"  • Limit tugaganda lokal Level 0 qidiruv uzluksiz ishlaydi."
                 )
                 return
             if low == ".bot status":
                 c = store.counts()
                 prof = store.get_profit_summary()
+                mon = store.cache_store.get_monitoring_report(
+                    daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
+                    monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
+                )
                 await event.reply(
-                    f"🤖 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
+                    f"🤖 AIDelcom V5 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
                     f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
-                    f"🧠 AI Router: {', '.join(ai_router.active_providers())}\n"
+                    f"🧠 Router: {mon['non_ai_pct']}% AI'siz | Cache: {mon['cache_hit_rate_pct']}% | Tejash: {mon['token_savings_pct']}%\n"
                     f"📊 Jami baza: {c['total']} ta mahsulot\n"
                     f"{format_freshness_lines(store)}\n"
                     f"💰 Ustama: {store.margin_summary_str()}\n"
@@ -719,7 +1318,7 @@ async def main() -> None:
                 )
                 return
             if low == ".sync":
-                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro)...")
+                await event.reply("🔄 Bazalar inkremental yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
                 c = await sync_all(client)
                 await event.reply(
                     f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
@@ -734,12 +1333,16 @@ async def main() -> None:
                 return
 
             owner_sid = str(me.id)
+            if low in (".excel", ".pdf"):
+                res = await process_smart_query(low[1:], session_id=owner_sid, user_id=owner_sid, include_admin=True)
+                if not await _send_export_if_requested(me.id, res):
+                    await event.reply(str(res.get("reply") or "⚠️ Eksport uchun avval konfiguratsiya hisoblang."))
+                return
             if low.startswith(".build ") or low.startswith(".build\n"):
                 q = text[6:].strip()
                 if not re.search(r"(kompyuter|sborka|yig|hisobla|xisopla|pc|пк|комп)", q, re.I):
                     q = f"{q} kompyuter yig'ib ber"
-                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}")
                     if res.get("admin_reply"):
@@ -749,8 +1352,7 @@ async def main() -> None:
                 return
             if low.startswith(".admin ") or low.startswith(".admin\n"):
                 q = text[6:].strip()
-                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
                 if res.get("admin_reply"):
                     await event.reply(str(res["admin_reply"]))
                 else:
@@ -758,10 +1360,12 @@ async def main() -> None:
                 return
             if low.startswith(".test ") or low.startswith(".test\n"):
                 q = text[5:].strip()
-                routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
+                if res.get("is_export"):
+                    await _send_export_if_requested(me.id, res)
+                    return
                 if res["should_reply"] and res["reply"]:
-                    await event.reply(f"🧪 Mijozga ketadigan javob:\n\n{res['reply']}")
+                    await event.reply(f"🧪 Mijozga ketadigan javob (L{res.get('router_level', 0)} | {res.get('latency_ms', 0)}ms):\n\n{res['reply']}")
                     if res.get("admin_reply"):
                         await client.send_message(me.id, str(res["admin_reply"]))
                 else:
@@ -807,22 +1411,24 @@ async def main() -> None:
             return
 
         sid = str(chat_id)
-        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
-        res = store.handle_query(
+        res = await process_smart_query(
             text,
-            include_admin=store.admin_notify_enabled,
-            routed_intent=routed,
             session_id=sid,
+            user_id=sid,
+            include_admin=store.admin_notify_enabled,
             record_profit=True,
         )
         logger.info(
-            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s router=%s",
+            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s L%s provider=%s cache=%s %.1fms",
             chat_id,
             len(text),
             res["should_reply"],
             res.get("reason", "matched"),
             res["matches_count"],
+            res.get("router_level", 0),
             res.get("router_provider", "local_nlu"),
+            res.get("cache_hit", False),
+            float(res.get("latency_ms", 0.0) or 0.0),
         )
         if not res["should_reply"] or not res["reply"]:
             return
@@ -831,8 +1437,12 @@ async def main() -> None:
             await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
 
         last_bot_reply[chat_id] = time.time()
-        # Customer receives ONLY the customer-safe selling price reply!
-        await event.reply(str(res["reply"]))
+        # Zero-AI Excel/PDF document delivery if customer asked for excel/pdf
+        if res.get("is_export") and res.get("export_rows"):
+            await _send_export_if_requested(chat_id, res)
+        else:
+            # Customer receives ONLY the customer-safe selling price reply!
+            await event.reply(str(res["reply"]))
         logger.info("Auto-replied to chat %s (%d matches)", chat_id, res["matches_count"])
 
         # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages
@@ -844,7 +1454,7 @@ async def main() -> None:
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
-    logger.info("Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
+    logger.info("AIDelcom V5 Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
     try:
         await client.run_until_disconnected()
     finally:

@@ -44,12 +44,14 @@ class MiniAppContext:
         tg_client: Any = None,
         sync_callback: Optional[Callable[[], Awaitable[Dict[str, int]]]] = None,
         bot_api_key: str = "",
+        api_guard: Any = None,
     ) -> None:
         self.store = store
         self.storage = storage
         self.tg_client = tg_client
         self.sync_callback = sync_callback
         self.bot_api_key = bot_api_key
+        self.api_guard = api_guard
         self._mutation_ver = 0
         self._cache_key: Optional[tuple] = None
         self._cached_public_items: List[Dict[str, Any]] = []
@@ -694,6 +696,28 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
         ctx.bump_version()
         return web.json_response({"ok": True, "counts": counts, "last_sync": ctx.store.last_sync})
 
+    async def api_admin_monitoring(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        day_str = (request.query.get("date") or "").strip() or None
+        daily_lim = float(ctx.api_guard.daily_cost_limit_usd) if ctx.api_guard is not None else 1.0
+        monthly_lim = float(ctx.api_guard.monthly_cost_limit_usd) if ctx.api_guard is not None else 15.0
+        mon = ctx.store.cache_store.get_monitoring_report(
+            day_uz=day_str,
+            daily_cost_limit_usd=daily_lim,
+            monthly_cost_limit_usd=monthly_lim,
+        )
+        guard_info = ctx.api_guard.status_summary() if ctx.api_guard is not None else {}
+        return web.json_response(
+            {
+                "ok": True,
+                "monitoring": mon,
+                "api_guard": guard_info,
+                "counts": ctx.store.counts(),
+                "freshness": ctx.store.freshness_report(),
+            }
+        )
+
     app.router.add_get("/api/miniapp/bootstrap", api_bootstrap)
     app.router.add_get("/api/miniapp/products", api_products)
     app.router.add_get("/api/miniapp/products/{id}", api_product_detail)
@@ -704,6 +728,7 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     app.router.add_get("/api/admin/auth-status", api_admin_auth_status)
     app.router.add_post("/api/admin/login", api_admin_login)
     app.router.add_get("/api/admin/overview", api_admin_overview)
+    app.router.add_get("/api/admin/monitoring", api_admin_monitoring)
     app.router.add_get("/api/admin/orders", api_admin_orders)
     app.router.add_patch("/api/admin/orders/{id}", api_admin_update_order)
     app.router.add_delete("/api/admin/orders/{id}", api_admin_delete_order)

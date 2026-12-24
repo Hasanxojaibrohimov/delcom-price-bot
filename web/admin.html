@@ -44,6 +44,10 @@
           <span>🛍</span>
           <span id="navProducts">Mahsulotlar</span>
         </button>
+        <button class="sb-item" data-tab="monitoring" type="button">
+          <span>📊</span>
+          <span id="navMonitoring">AI & Token Monitoring</span>
+        </button>
         <button class="sb-item" data-tab="settings" type="button">
           <span>⚙️</span>
           <span id="navSettings">Sozlamalar</span>
@@ -107,6 +111,7 @@
             <option value="delcom">Delcom</option>
             <option value="age computers">Age Computers</option>
             <option value="fortpro">FortPro</option>
+            <option value="r23">R23</option>
             <option value="custom">Custom</option>
           </select>
           <select id="prodStockFilter" class="select">
@@ -136,6 +141,42 @@
             </table>
           </div>
           <div id="prodPagination" class="pagination"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2.5: AI & TOKEN MONITORING (V5) -->
+      <section id="tab-monitoring" class="panel">
+        <div class="panel-head">
+          <h1 id="monitoringHeading">AIDelcom V5 — AI & Token Monitoring</h1>
+          <button id="refreshMonitoringBtn" class="btn-outline" type="button">↻ Yangilash</button>
+        </div>
+
+        <div id="monitoringKpiTop" class="kpi-grid four"></div>
+        <div id="monitoringKpiBottom" class="kpi-grid five"></div>
+
+        <div class="settings-grid" style="margin-bottom:16px">
+          <div class="card">
+            <h3 id="monModelsTitle">🤖 Har bir model bo‘yicha xarajat va tokenlar</h3>
+            <div class="table-wrap">
+              <table class="data-table" style="min-width:420px">
+                <thead>
+                  <tr>
+                    <th>Model / Level</th>
+                    <th>Chaqiruv</th>
+                    <th>Input / Output</th>
+                    <th>Xarajat ($)</th>
+                    <th>Tezlik</th>
+                  </tr>
+                </thead>
+                <tbody id="monModelsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 id="monSyncGuardTitle">🛡️ Smart Cache, API Guard & Delta Sync</h3>
+            <div id="monCacheGuardInfo" style="display:flex;flex-direction:column;gap:8px;font-size:13.5px"></div>
+          </div>
         </div>
       </section>
 
@@ -307,6 +348,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/admin.js?v=1"></script>
+  <script src="/static/admin.js?v=2"></script>
 </body>
 </html>
