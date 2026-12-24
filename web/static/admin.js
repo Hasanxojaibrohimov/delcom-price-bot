@@ -524,6 +524,36 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById("refreshOrdersBtn").addEventListener("click", loadOrders);
   document.getElementById("addProductBtn").addEventListener("click", openNewProductModal);
+  const uploadR23Btn = document.getElementById("uploadR23Btn");
+  const r23Input = document.getElementById("r23FileInput");
+  if (uploadR23Btn && r23Input) {
+    uploadR23Btn.addEventListener("click", () => r23Input.click());
+    r23Input.addEventListener("change", async () => {
+      const file = r23Input.files && r23Input.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      uploadR23Btn.disabled = true;
+      try {
+        const headers = {};
+        if (st.pin) headers["X-Admin-Pin"] = st.pin;
+        const res = await fetch("/api/admin/upload-r23", { method: "POST", headers, body: fd }).then((r) => r.json());
+        if (res.ok) {
+          const d = res.diff || {};
+          toast(`R23 yangilandi ✅ (+${d.added || 0} / ~${d.updated || 0} / jami ${res.r23_count || 0})`);
+          loadOverview();
+          loadProducts();
+        } else {
+          toast(res.error || "R23 XLS xatosi");
+        }
+      } catch (err) {
+        toast("Yuklashda xato");
+      } finally {
+        uploadR23Btn.disabled = false;
+        r23Input.value = "";
+      }
+    });
+  }
   document.getElementById("prodForm").addEventListener("submit", saveProductForm);
   document.getElementById("settingsForm").addEventListener("submit", saveSettings);
 

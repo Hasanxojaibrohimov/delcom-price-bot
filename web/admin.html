@@ -94,7 +94,11 @@
       <section id="tab-products" class="panel">
         <div class="panel-head">
           <h1 id="productsHeading">Mahsulotlar</h1>
-          <button id="addProductBtn" class="btn-primary" type="button">+ Yangi mahsulot</button>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="r23FileInput" type="file" accept=".xls,.xlsx" class="hidden" />
+            <button id="uploadR23Btn" class="btn-outline" type="button">📥 R23 (.xls) yuklash</button>
+            <button id="addProductBtn" class="btn-primary" type="button">+ Yangi mahsulot</button>
+          </div>
         </div>
 
         <div id="productsKpi" class="kpi-grid five"></div>
@@ -107,6 +111,7 @@
             <option value="delcom">Delcom</option>
             <option value="age computers">Age Computers</option>
             <option value="fortpro">FortPro</option>
+            <option value="r23">R23</option>
             <option value="custom">Custom</option>
           </select>
           <select id="prodStockFilter" class="select">
@@ -307,6 +312,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/admin.js?v=1"></script>
+  <script src="/static/admin.js?v=2"></script>
 </body>
 </html>

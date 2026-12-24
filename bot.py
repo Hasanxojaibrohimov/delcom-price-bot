@@ -32,6 +32,7 @@ from typing import Dict, List, Optional
 
 from aiohttp import web
 from dotenv import load_dotenv
+import json
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
@@ -40,12 +41,14 @@ from catalog import (
     CatalogStore,
     Product,
     apply_admin_setting_command,
+    diff_source_products,
     format_freshness_lines,
     format_int,
     format_profit_report,
     normalize_key,
     parse_age_xlsx,
     parse_fortpro_csv,
+    parse_r23_xls_with_report,
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
@@ -71,6 +74,8 @@ BOT_API_KEY = (os.environ.get("BOT_API_KEY") or "").strip()
 PORT = int(os.environ.get("PORT", "8080"))
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
+BUNDLED_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bundled_data")
+R23_XLS_URL = (os.environ.get("R23_XLS_URL") or "").strip()
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
 OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
 CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
@@ -83,6 +88,7 @@ last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
 tg_user_name = ""
+active_miniapp_ctx = None
 
 
 def utc_now_str() -> str:
@@ -124,6 +130,117 @@ def load_age_fallback_from_disk() -> int:
             except Exception as exc:
                 logger.error("Failed parsing Age Excel %s: %s", path, exc)
     return 0
+
+
+def ingest_r23_bytes(raw_bytes: bytes, filename: str = "r23_latest.xls", persist: bool = True) -> Dict[str, object]:
+    """
+    Parse an R23 .xls price list, compute diff against current R23 inventory,
+    persist to DATA_DIR for restarts, and hot-reload CatalogStore + Mini App cache.
+    """
+    prev_items = list(store.by_source.get("r23", []))
+    items, report = parse_r23_xls_with_report(raw_bytes, filename=filename)
+    diff = diff_source_products(prev_items, items)
+
+    if items:
+        if persist:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            with open(os.path.join(DATA_DIR, "r23_latest.xls"), "wb") as f:
+                f.write(raw_bytes)
+            with open(os.path.join(DATA_DIR, "r23_meta.json"), "w", encoding="utf-8") as mf:
+                json.dump(
+                    {
+                        "filename": filename,
+                        "detected_date": report.get("detected_date", ""),
+                        "updated_at": utc_now_str(),
+                    },
+                    mf,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+        store.set_source_products("r23", items, utc_now_str())
+        store.r23_last_report = {**report, "diff": diff}
+        if active_miniapp_ctx is not None:
+            active_miniapp_ctx.bump_version()
+        logger.info(
+            "Loaded %d R23 products from %s (added=%d, updated=%d, removed=%d, skipped_no_price=%d)",
+            len(items),
+            filename,
+            diff["added"],
+            diff["updated"],
+            diff["removed"],
+            report.get("skipped_no_price", 0),
+        )
+    else:
+        logger.warning("R23 import produced 0 valid products from %s: %s", filename, report.get("errors"))
+
+    return {
+        "ok": bool(items),
+        "r23_count": len(items),
+        "report": report,
+        "diff": diff,
+        "counts": store.counts(),
+    }
+
+
+def load_r23_from_disk() -> int:
+    """Load latest R23 .xls from DATA_DIR (or seed from bundled_data on first boot)."""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    target_path = os.path.join(DATA_DIR, "r23_latest.xls")
+    meta_path = os.path.join(DATA_DIR, "r23_meta.json")
+    chosen_path = ""
+    chosen_filename = ""
+
+    # Check if a newer .xls was dropped directly into DATA_DIR
+    xls_candidates = sorted(
+        glob.glob(os.path.join(DATA_DIR, "*.xls")),
+        key=lambda p: os.path.getmtime(p),
+        reverse=True,
+    )
+    if xls_candidates:
+        chosen_path = xls_candidates[0]
+        chosen_filename = os.path.basename(chosen_path)
+        if os.path.abspath(chosen_path) == os.path.abspath(target_path) and os.path.exists(meta_path):
+            try:
+                with open(meta_path, "r", encoding="utf-8") as mf:
+                    meta = json.load(mf)
+                if meta.get("filename"):
+                    chosen_filename = str(meta["filename"])
+            except Exception:
+                pass
+    else:
+        # Seed baseline R23 file from bundled_data on fresh deployment volume
+        bundled_xls = sorted(glob.glob(os.path.join(BUNDLED_DATA_DIR, "r23_*.xls")))
+        if bundled_xls:
+            chosen_path = bundled_xls[-1]
+            chosen_filename = os.path.basename(chosen_path)
+            try:
+                with open(chosen_path, "rb") as src, open(target_path, "wb") as dst:
+                    dst.write(src.read())
+                with open(meta_path, "w", encoding="utf-8") as mf:
+                    json.dump(
+                        {
+                            "filename": chosen_filename,
+                            "updated_at": utc_now_str(),
+                        },
+                        mf,
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                chosen_path = target_path
+            except Exception as exc:
+                logger.warning("Could not copy bundled R23 XLS to DATA_DIR: %s", exc)
+
+    if not chosen_path or not os.path.exists(chosen_path):
+        return 0
+
+    try:
+        with open(chosen_path, "rb") as f:
+            raw = f.read()
+        res = ingest_r23_bytes(raw, filename=chosen_filename, persist=False)
+        return int(res.get("r23_count", 0))
+    except Exception as exc:
+        logger.error("Failed loading R23 XLS %s: %s", chosen_path, exc)
+        return 0
 
 
 async def sync_telegram_channel_posts(
@@ -196,8 +313,28 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
     return len(store.by_source.get("age_xlsx", []))
 
 
+async def sync_r23_remote() -> int:
+    """Optionally download latest R23 .xls if R23_XLS_URL is configured; always reload disk R23."""
+    if R23_XLS_URL:
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.get(R23_XLS_URL, timeout=aiohttp.ClientTimeout(total=25)) as resp:
+                    if resp.status == 200:
+                        raw = await resp.read()
+                        if raw:
+                            fn = os.path.basename(R23_XLS_URL.split("?")[0]) or "r23_remote.xls"
+                            res = ingest_r23_bytes(raw, filename=fn, persist=True)
+                            if res.get("ok"):
+                                return int(res.get("r23_count", 0))
+        except Exception as exc:
+            logger.warning("Failed remote R23 sync from R23_XLS_URL: %s", exc)
+    return load_r23_from_disk()
+
+
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
+    await sync_r23_remote()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
     await sync_telegram_channel_posts(client, "agecomputer", "Age Computers", "age_tg", limit=150)
@@ -326,6 +463,7 @@ def build_openapi_spec() -> Dict[str, object]:
 
 
 def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
+    global active_miniapp_ctx
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
@@ -333,7 +471,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "2.0.0",
+                "version": "2.1.0",
                 "telegram_connected": tg_connected,
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
@@ -346,6 +484,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "ai_router_providers": ai_router.active_providers(),
                 "counts": store.counts(),
                 "freshness": store.freshness_report(),
+                "r23_report": store.r23_last_report,
                 "profit_today": store.get_profit_summary(),
                 "last_sync": store.last_sync,
             }
@@ -489,7 +628,11 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "total_sell_usd": build.total_sell_usd,
                 "total_sell_uzs": build.total_sell_uzs,
                 "parts": public_parts,
-                "reply": format_customer_build(build),
+                "reply": format_customer_build(
+                    build,
+                    currency_display=store.currency_display,
+                    usd_rate=store.usd_rate,
+                ),
                 "session_id": sid or None,
             }
         )
@@ -568,7 +711,58 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             with open(os.path.join(DATA_DIR, f"fortpro_{idx}.csv"), "wb") as f:
                 f.write(raw)
         count = load_fortpro_from_disk()
+        if active_miniapp_ctx is not None:
+            active_miniapp_ctx.bump_version()
         return web.json_response({"ok": True, "fortpro_count": count, "counts": store.counts()})
+
+    async def api_upload_r23(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        raw = b""
+        filename = "r23_latest.xls"
+        ctype = (request.content_type or "").lower()
+        if "multipart/" in ctype:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "file" or part.filename:
+                    filename = part.filename or filename
+                    raw = await part.read(decode=False)
+                    break
+        else:
+            body = await request.json()
+            filename = str(body.get("filename") or filename)
+            b64 = str(body.get("content_b64") or "")
+            if b64:
+                raw = base64.b64decode(b64)
+        if not raw:
+            return web.json_response({"ok": False, "error": "No R23 XLS file provided"}, status=400)
+        res = ingest_r23_bytes(raw, filename=filename, persist=True)
+        return web.json_response(res)
+
+    async def api_compare(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        q = (request.query.get("q") or "").strip()
+        only_dup = request.query.get("duplicates_only") in ("1", "true", "yes")
+        only_in_stock = request.query.get("in_stock", "1") not in ("0", "false", "no")
+        try:
+            limit = max(1, min(int(request.query.get("limit") or "25"), 100))
+        except ValueError:
+            limit = 25
+        groups = store.compare_suppliers(query=q, only_in_stock=only_in_stock, only_duplicates=only_dup, limit=limit)
+        cheapest = store.find_cheapest_available(q) if q else None
+        return web.json_response(
+            {
+                "ok": True,
+                "query": q,
+                "count": len(groups),
+                "cheapest_available": cheapest,
+                "comparisons": groups,
+            }
+        )
 
     async def api_sync(request: web.Request) -> web.Response:
         if not check_api_auth(request):
@@ -587,6 +781,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app.router.add_get("/api/profit", api_profit)
     app.router.add_post("/api/settings", api_settings)
     app.router.add_post("/api/fortpro", api_upload_fortpro)
+    app.router.add_post("/api/r23", api_upload_r23)
+    app.router.add_get("/api/compare", api_compare)
     app.router.add_post("/api/sync", api_sync)
 
     miniapp_ctx = MiniAppContext(
@@ -595,7 +791,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         tg_client=client,
         sync_callback=(lambda: sync_all(client)) if client is not None else None,
         bot_api_key=BOT_API_KEY,
+        r23_upload_callback=ingest_r23_bytes,
     )
+    active_miniapp_ctx = miniapp_ctx
     register_miniapp_routes(app, miniapp_ctx)
     return app
 
@@ -613,6 +811,7 @@ async def main() -> None:
     # Pre-load local baseline data immediately
     load_fortpro_from_disk()
     load_age_fallback_from_disk()
+    load_r23_from_disk()
 
     logger.info("Connecting to Telegram via StringSession...")
     client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
@@ -633,7 +832,7 @@ async def main() -> None:
     await site.start()
     logger.info("HTTP server listening on port %d", PORT)
 
-    # Initial live sync from @delcomuz & @agecomputer
+    # Initial live sync from @delcomuz, @agecomputer, FortPro & R23
     await sync_all(client)
 
     # Start background hourly sync
@@ -645,7 +844,7 @@ async def main() -> None:
         if not event.is_private:
             return
 
-        # Saved Messages admin controls + direct CSV/XLSX upload
+        # Saved Messages admin controls + direct CSV/XLSX/XLS upload
         if event.chat_id == me.id:
             if event.document and event.file and event.file.name:
                 fname = event.file.name.lower()
@@ -658,6 +857,8 @@ async def main() -> None:
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
                             f.write(raw)
                         total_fp = load_fortpro_from_disk()
+                        if active_miniapp_ctx is not None:
+                            active_miniapp_ctx.bump_version()
                         await event.reply(f"✅ FortPro fayl yuklandi! Jami FortPro mahsulotlar: {total_fp}")
                     return
                 if fname.endswith(".xlsx"):
@@ -668,7 +869,30 @@ async def main() -> None:
                             f.write(raw)
                         items = parse_age_xlsx(raw, file_date=datetime.now().strftime("%Y-%m-%d"))
                         store.set_source_products("age_xlsx", items, utc_now_str())
+                        if active_miniapp_ctx is not None:
+                            active_miniapp_ctx.bump_version()
                         await event.reply(f"✅ Age Excel yuklandi! Jami: {len(items)} ta mahsulot.")
+                    return
+                if fname.endswith(".xls"):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        res = ingest_r23_bytes(raw, filename=event.file.name, persist=True)
+                        rep = res["report"]
+                        diff = res["diff"]
+                        c = res["counts"]
+                        if res["ok"]:
+                            await event.reply(
+                                f"✅ R23 prays-list avtomatik yangilandi ({event.file.name})!\n"
+                                f"📅 Sana: {rep['detected_date']}\n"
+                                f"➕ Qo'shildi: {diff['added']} ta | 🔄 Yangilandi: {diff['updated']} ta | ➖ O'chirildi: {diff['removed']} ta\n"
+                                f"📦 Jami R23: {rep['loaded_count']} ta (Mavjud: {rep['in_stock_count']} ta)\n"
+                                f"⚠️ Narxsiz o'tkazib yuborildi: {rep['skipped_no_price']} ta\n"
+                                f"📊 Umumiy baza: {c['total']} ta mahsulot"
+                            )
+                        else:
+                            errs = rep.get("errors") or []
+                            err_msg = errs[0].get("reason", "Noma'lum xato") if errs else "Fayldan mahsulot topilmadi"
+                            await event.reply(f"❌ R23 XLS faylini o'qishda xato: {err_msg}")
                     return
 
             text = (event.raw_text or "").strip()
@@ -719,7 +943,7 @@ async def main() -> None:
                 )
                 return
             if low == ".sync":
-                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro)...")
+                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
                 c = await sync_all(client)
                 await event.reply(
                     f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"

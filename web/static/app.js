@@ -566,7 +566,7 @@ function renderBuilder() {
     <div class="hb-left">
       <div class="hb-slot">#${idx} · ${esc(catLabel(s))}</div>
       <div class="hb-name">${prod ? esc(prod.name) : esc(t().notSelected)}</div>
-      <div class="hb-price">${prod ? `${fmtUzs(prod.price_uzs)} · ${fmtUsd(prod.price_usd)}` : "—"}</div>
+      <div class="hb-price">${prod ? fmtUzs(prod.price_uzs) : "—"}</div>
     </div>
     <div class="hb-actions">
       <button class="hb-btn primary" type="button" onclick="openSlotModal('${s}')">${prod ? t().change : t().choose}</button>
@@ -579,16 +579,15 @@ function renderBuilder() {
   // Optional 5 peripheral rows
   document.getElementById("periphSlotsList").innerHTML = PERIPH_SLOTS.map((slot) => renderSlotRow(slot, null)).join("");
 
-  // Totals & installment
+  // Totals & installment (UZS-only for customers)
   const chosen = Object.values(state.build).filter(Boolean);
   const totalUzs = chosen.reduce((a, p) => a + (p.price_uzs || 0), 0);
-  const totalUsd = chosen.reduce((a, p) => a + (p.price_usd || 0), 0);
   const months = Number(state.settings.installment_months || 12);
   const instMarkup = 1 + Number(state.settings.installment_markup_pct || 24) / 100;
   const perMonth = Math.round((totalUzs * instMarkup) / months / 1000) * 1000;
 
   document.getElementById("buildTotalUzs").textContent = fmtUzs(totalUzs);
-  document.getElementById("buildTotalSub").textContent = `${fmtUsd(totalUsd)} · ${chosen.length} ${state.lang === "ru" ? "компл." : "ta qism"}`;
+  document.getElementById("buildTotalSub").textContent = `${chosen.length} ${state.lang === "ru" ? "компл." : "ta qism"}`;
   document.getElementById("installmentVal").textContent = `${fmtNum(perMonth)} ${t().perMonth}`;
 
   renderCompatAndFps();
@@ -729,7 +728,6 @@ function renderSlotOptions() {
         </div>
         <div>
           <div class="slot-opt-price" style="${!it.in_stock ? "text-decoration:line-through;color:#9CA3AF" : ""}">${fmtUzs(it.price_uzs)}</div>
-          <div class="slot-opt-sub">${fmtUsd(it.price_usd)}</div>
         </div>
       </div>`;
   }).join("");
@@ -801,7 +799,6 @@ function renderProductCard(p) {
         <div>
           ${p.old_price_uzs ? `<div class="prod-old">${fmtUzs(p.old_price_uzs)}</div>` : ""}
           <div class="prod-price">${fmtUzs(p.price_uzs)}</div>
-          <div class="prod-usd">${fmtUsd(p.price_usd)}</div>
         </div>
         <button class="add-mini-btn ${inCart ? "in-cart" : ""}" type="button" ${!p.in_stock ? "disabled" : ""}
           onclick="event.stopPropagation(); quickAddCart('${p.id}')" aria-label="Add to cart">
@@ -888,7 +885,6 @@ window.openProductModal = async function (id) {
     <div style="margin-bottom:14px">
       ${prod.old_price_uzs ? `<div class="prod-old">${fmtUzs(prod.old_price_uzs)}</div>` : ""}
       <div class="summary-price">${fmtUzs(prod.price_uzs)}</div>
-      <div class="summary-sub">${fmtUsd(prod.price_usd)}</div>
     </div>
     ${specRows ? `<div class="card-subhead">${t().specsTitle}</div><table class="spec-table">${specRows}</table>` : ""}
     ${prod.description ? `<div class="card-subhead">${t().descTitle}</div><p style="margin:0 0 16px;color:var(--text-muted)">${esc(prod.description)}</p>` : ""}
@@ -966,9 +962,8 @@ function renderCart() {
   `).join("");
 
   const totalUzs = state.cart.reduce((a, c) => a + c.price_uzs * c.qty, 0);
-  const totalUsd = state.cart.reduce((a, c) => a + c.price_usd * c.qty, 0);
   document.getElementById("cartTotalUzs").textContent = fmtUzs(totalUzs);
-  document.getElementById("cartTotalUsd").textContent = fmtUsd(totalUsd);
+  document.getElementById("cartTotalUsd").textContent = "";
 }
 
 window.changeQty = function (idx, delta) {
