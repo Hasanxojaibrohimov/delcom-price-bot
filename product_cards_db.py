@@ -1,0 +1,775 @@
+"""
+AIDelcom V5 — Persistent Product Cards Database, Deduplication & Telegram File ID Cache.
+
+Stores all unique canonical products across Delcom, Age Computers, FortPro, and R23
+in a persistent SQLite database (WAL mode) under DATA_DIR (/app/data on Railway).
+
+Guarantees:
+  - Identical products across multiple suppliers share ONE verified card.
+  - Price & stock updates NEVER regenerate existing cards.
+  - Telegram file_id (Bot API & Telethon media cache) persists across restarts.
+  - Image SHA-256 hash detects duplicates across distinct models and raises admin warnings.
+  - Tracks zero-token searches, response latency, cache hits, and storage/traffic savings.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from catalog import CatalogStore, Product, SUPPLIER_PRIORITY
+from specs_extractor import build_product_signature
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+class ProductCardsDB:
+    def __init__(self, db_path: str, cards_dir: str) -> None:
+        self.db_path = db_path
+        self.cards_dir = cards_dir
+        os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
+        os.makedirs(cards_dir, exist_ok=True)
+        self._init_schema()
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS product_cards (
+                    product_id TEXT PRIMARY KEY,
+                    canonical_key TEXT UNIQUE NOT NULL,
+                    brand TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    display_name TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'other',
+                    category_label TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT '',
+                    model_tokens_json TEXT NOT NULL DEFAULT '[]',
+                    specs_json TEXT NOT NULL DEFAULT '[]',
+                    full_specs_json TEXT NOT NULL DEFAULT '[]',
+                    original_image_url TEXT NOT NULL DEFAULT '',
+                    image_source TEXT NOT NULL DEFAULT 'none',
+                    tg_source_channel TEXT NOT NULL DEFAULT '',
+                    tg_source_msg_id INTEGER DEFAULT NULL,
+                    image_sha256 TEXT NOT NULL DEFAULT '',
+                    card_path TEXT NOT NULL DEFAULT '',
+                    card_sha256 TEXT NOT NULL DEFAULT '',
+                    card_size_bytes INTEGER NOT NULL DEFAULT 0,
+                    telegram_file_id TEXT NOT NULL DEFAULT '',
+                    telethon_file_id TEXT NOT NULL DEFAULT '',
+                    telethon_cache_peer TEXT NOT NULL DEFAULT '',
+                    telethon_cache_msg_id INTEGER DEFAULT NULL,
+                    price_uzs INTEGER NOT NULL DEFAULT 0,
+                    price_usd REAL NOT NULL DEFAULT 0,
+                    stock_status TEXT NOT NULL DEFAULT 'Mavjud',
+                    stock_qty TEXT NOT NULL DEFAULT '',
+                    in_stock INTEGER NOT NULL DEFAULT 1,
+                    supplier TEXT NOT NULL DEFAULT '',
+                    suppliers_json TEXT NOT NULL DEFAULT '[]',
+                    image_verified TEXT NOT NULL DEFAULT 'pending',
+                    verification_score REAL NOT NULL DEFAULT 0.0,
+                    verification_notes TEXT NOT NULL DEFAULT '',
+                    mismatch_warning TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_cards_verified ON product_cards(image_verified);
+                CREATE INDEX IF NOT EXISTS idx_cards_sha ON product_cards(image_sha256);
+                CREATE INDEX IF NOT EXISTS idx_cards_category ON product_cards(category);
+                CREATE INDEX IF NOT EXISTS idx_cards_brand ON product_cards(brand);
+
+                CREATE TABLE IF NOT EXISTS v5_metrics (
+                    metric_key TEXT PRIMARY KEY,
+                    metric_val REAL NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS search_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    product_id TEXT NOT NULL DEFAULT '',
+                    tokens_used INTEGER NOT NULL DEFAULT 0,
+                    latency_ms REAL NOT NULL DEFAULT 0,
+                    file_id_hit INTEGER NOT NULL DEFAULT 0,
+                    bytes_saved INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS tg_channel_photos (
+                    channel TEXT NOT NULL,
+                    msg_id INTEGER NOT NULL,
+                    caption TEXT NOT NULL DEFAULT '',
+                    image_url TEXT NOT NULL DEFAULT '',
+                    brand TEXT NOT NULL DEFAULT '',
+                    model_tokens_json TEXT NOT NULL DEFAULT '[]',
+                    color TEXT NOT NULL DEFAULT '',
+                    post_date TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (channel, msg_id)
+                );
+                """
+            )
+            # Ensure base counters exist
+            for k in (
+                "zero_token_queries",
+                "ai_token_queries",
+                "ai_tokens_total",
+                "file_id_cache_hits",
+                "file_id_uploads",
+                "bytes_saved_total",
+                "latency_ms_sum",
+                "latency_count",
+            ):
+                conn.execute(
+                    "INSERT OR IGNORE INTO v5_metrics(metric_key, metric_val) VALUES (?, 0)",
+                    (k,),
+                )
+
+    # ------------------------------------------------------------------
+    # Sync from CatalogStore (Delcom, Age Computers, FortPro, R23)
+    # ------------------------------------------------------------------
+    def sync_from_catalog(self, store: CatalogStore) -> Dict[str, int]:
+        """
+        Incrementally synchronize all unique canonical products from CatalogStore:
+          - New canonical products are inserted with image_verified='pending'.
+          - Existing products get ONLY live price_uzs, price_usd, stock_status,
+            suppliers_json, updated_at updated — existing cards & file_ids stay untouched!
+          - Identical products across Delcom / Age / FortPro / R23 merge into ONE card.
+        """
+        now = _utc_now()
+        grouped: Dict[str, Dict[str, Any]] = {}
+
+        for p in store.all_products():
+            if p.price <= 0:
+                continue
+            sig = build_product_signature(p.name, params=p.params, brand_hint=p.brand)
+            sell_usd, sell_uzs = store.compute_unit_prices(p.price, p.currency, product=p)
+            prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
+            in_stock = str(p.stock or "").strip().lower() not in ("0", "yo'q", "yoq", "нет", "out")
+            stock_qty = str(p.stock or "").strip()
+            stock_status = self._format_stock_status(stock_qty, in_stock)
+
+            existing = grouped.get(sig.canonical_key)
+            if existing is None:
+                grouped[sig.canonical_key] = {
+                    "sig": sig,
+                    "prio": prio,
+                    "price_uzs": sell_uzs,
+                    "price_usd": sell_usd,
+                    "stock_status": stock_status,
+                    "stock_qty": stock_qty,
+                    "in_stock": in_stock,
+                    "supplier": p.source,
+                    "suppliers": [p.source],
+                    "best_norm_usd": sell_usd,
+                }
+            else:
+                if p.source not in existing["suppliers"]:
+                    existing["suppliers"].append(p.source)
+                # Prefer in-stock; Delcom priority 1 wins; otherwise lowest price
+                better = False
+                if in_stock and not existing["in_stock"]:
+                    better = True
+                elif in_stock == existing["in_stock"]:
+                    if prio == 1 and existing["prio"] != 1:
+                        better = True
+                    elif (prio == 1) == (existing["prio"] == 1) and sell_usd < existing["best_norm_usd"]:
+                        better = True
+                if better:
+                    existing["prio"] = prio
+                    existing["price_uzs"] = sell_uzs
+                    existing["price_usd"] = sell_usd
+                    existing["stock_status"] = stock_status
+                    existing["stock_qty"] = stock_qty
+                    existing["in_stock"] = in_stock
+                    existing["supplier"] = p.source
+                    existing["best_norm_usd"] = sell_usd
+                    # Keep richer display name / specs if available
+                    if len(sig.short_specs) > len(existing["sig"].short_specs):
+                        existing["sig"] = sig
+
+        new_count = 0
+        updated_count = 0
+        with self._conn() as conn:
+            existing_keys = {
+                row["canonical_key"]: row["product_id"]
+                for row in conn.execute("SELECT canonical_key, product_id FROM product_cards").fetchall()
+            }
+            for ckey, entry in grouped.items():
+                sig = entry["sig"]
+                suppliers_json = json.dumps(entry["suppliers"], ensure_ascii=False)
+                if ckey not in existing_keys:
+                    conn.execute(
+                        """
+                        INSERT INTO product_cards (
+                            product_id, canonical_key, brand, model, display_name,
+                            category, category_label, color, model_tokens_json,
+                            specs_json, full_specs_json,
+                            price_uzs, price_usd, stock_status, stock_qty, in_stock,
+                            supplier, suppliers_json, image_verified, updated_at, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                        """,
+                        (
+                            sig.canonical_id,
+                            ckey,
+                            sig.brand,
+                            sig.model,
+                            sig.display_name,
+                            sig.category,
+                            sig.category_label,
+                            sig.color,
+                            json.dumps(sig.model_tokens, ensure_ascii=False),
+                            json.dumps(sig.short_specs, ensure_ascii=False),
+                            json.dumps(sig.full_specs, ensure_ascii=False),
+                            int(entry["price_uzs"]),
+                            float(entry["price_usd"]),
+                            entry["stock_status"],
+                            entry["stock_qty"],
+                            1 if entry["in_stock"] else 0,
+                            entry["supplier"],
+                            suppliers_json,
+                            now,
+                            now,
+                        ),
+                    )
+                    new_count += 1
+                else:
+                    # Update ONLY dynamic pricing/stock/suppliers — NEVER overwrite verified card or file_id!
+                    conn.execute(
+                        """
+                        UPDATE product_cards SET
+                            price_uzs = ?,
+                            price_usd = ?,
+                            stock_status = ?,
+                            stock_qty = ?,
+                            in_stock = ?,
+                            supplier = ?,
+                            suppliers_json = ?,
+                            updated_at = ?
+                        WHERE canonical_key = ?
+                        """,
+                        (
+                            int(entry["price_uzs"]),
+                            float(entry["price_usd"]),
+                            entry["stock_status"],
+                            entry["stock_qty"],
+                            1 if entry["in_stock"] else 0,
+                            entry["supplier"],
+                            suppliers_json,
+                            now,
+                            ckey,
+                        ),
+                    )
+                    updated_count += 1
+
+        return {"unique_total": len(grouped), "new_queued": new_count, "updated": updated_count}
+
+    @staticmethod
+    def _format_stock_status(stock_qty: str, in_stock: bool) -> str:
+        if not in_stock:
+            return "Hozirda mavjud emas"
+        if stock_qty.isdigit():
+            n = int(stock_qty)
+            if n <= 3:
+                return f"Mavjud (kam qoldi: {n} dona)"
+            return "Mavjud (tasdiqlangan)"
+        return "Mavjud (tasdiqlangan)"
+
+    # ------------------------------------------------------------------
+    # Telegram Channel Photo Index (Priority #1: @delcomuz & @agecomputer)
+    # ------------------------------------------------------------------
+    def upsert_channel_photo(
+        self,
+        channel: str,
+        msg_id: int,
+        caption: str,
+        image_url: str,
+        brand: str,
+        model_tokens: List[str],
+        color: str,
+        post_date: str = "",
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO tg_channel_photos
+                    (channel, msg_id, caption, image_url, brand, model_tokens_json, color, post_date)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel, msg_id) DO UPDATE SET
+                    caption=excluded.caption,
+                    image_url=CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE tg_channel_photos.image_url END,
+                    brand=excluded.brand,
+                    model_tokens_json=excluded.model_tokens_json,
+                    color=excluded.color,
+                    post_date=excluded.post_date
+                """,
+                (
+                    channel.lstrip("@").lower(),
+                    int(msg_id),
+                    caption,
+                    image_url,
+                    brand,
+                    json.dumps(model_tokens, ensure_ascii=False),
+                    color,
+                    post_date,
+                ),
+            )
+
+    def get_channel_photos(self, channel: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            if channel:
+                rows = conn.execute(
+                    "SELECT * FROM tg_channel_photos WHERE channel=? ORDER BY msg_id DESC",
+                    (channel.lstrip("@").lower(),),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM tg_channel_photos ORDER BY CASE WHEN channel='delcomuz' THEN 0 ELSE 1 END, msg_id DESC"
+                ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["model_tokens"] = json.loads(d.pop("model_tokens_json", "[]"))
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------------
+    # Card & Verification Updates + Duplicate Image Hash Check
+    # ------------------------------------------------------------------
+    def save_verified_card(
+        self,
+        product_id: str,
+        original_image_url: str,
+        image_source: str,
+        image_sha256: str,
+        card_path: str,
+        card_sha256: str,
+        card_size_bytes: int,
+        verification_score: float,
+        verification_notes: str = "",
+        verified_state: str = "verified",
+        tg_source_channel: str = "",
+        tg_source_msg_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """
+        Persist generated card metadata. Automatically:
+          1. Detects if image_sha256 is already used by ANOTHER distinct product_id -> logs mismatch_warning.
+          2. Invalidates cached Telegram file_ids ONLY when card_sha256 actually changed.
+        """
+        now = _utc_now()
+        warning = ""
+        with self._conn() as conn:
+            cur_row = conn.execute(
+                "SELECT card_sha256, telegram_file_id, telethon_file_id, telethon_cache_peer, telethon_cache_msg_id "
+                "FROM product_cards WHERE product_id=?",
+                (product_id,),
+            ).fetchone()
+            if not cur_row:
+                return {"ok": False, "error": "product_not_found"}
+
+            # Duplicate hash detection across DIFFERENT canonical products
+            if image_sha256 and verified_state != "admin_approved":
+                dup = conn.execute(
+                    "SELECT product_id, display_name FROM product_cards "
+                    "WHERE image_sha256=? AND product_id!=? AND image_verified IN ('verified','admin_approved') LIMIT 1",
+                    (image_sha256, product_id),
+                ).fetchone()
+                if dup:
+                    warning = f"Takroriy rasm hash aniqlandi (boshqa model: {dup['display_name'][:60]})"
+
+            card_changed = cur_row["card_sha256"] != card_sha256
+            tg_bot_fid = "" if card_changed else cur_row["telegram_file_id"]
+            tg_ut_fid = "" if card_changed else cur_row["telethon_file_id"]
+            tg_ut_peer = "" if card_changed else cur_row["telethon_cache_peer"]
+            tg_ut_mid = None if card_changed else cur_row["telethon_cache_msg_id"]
+
+            conn.execute(
+                """
+                UPDATE product_cards SET
+                    original_image_url = ?,
+                    image_source = ?,
+                    tg_source_channel = ?,
+                    tg_source_msg_id = ?,
+                    image_sha256 = ?,
+                    card_path = ?,
+                    card_sha256 = ?,
+                    card_size_bytes = ?,
+                    telegram_file_id = ?,
+                    telethon_file_id = ?,
+                    telethon_cache_peer = ?,
+                    telethon_cache_msg_id = ?,
+                    image_verified = ?,
+                    verification_score = ?,
+                    verification_notes = ?,
+                    mismatch_warning = ?,
+                    updated_at = ?
+                WHERE product_id = ?
+                """,
+                (
+                    original_image_url,
+                    image_source,
+                    tg_source_channel,
+                    tg_source_msg_id,
+                    image_sha256,
+                    card_path,
+                    card_sha256,
+                    int(card_size_bytes),
+                    tg_bot_fid,
+                    tg_ut_fid,
+                    tg_ut_peer,
+                    tg_ut_mid,
+                    verified_state,
+                    float(verification_score),
+                    verification_notes,
+                    warning,
+                    now,
+                    product_id,
+                ),
+            )
+        return {"ok": True, "card_changed": card_changed, "warning": warning}
+
+    def mark_missing_image(self, product_id: str, reason: str = "no_verified_image") -> None:
+        now = _utc_now()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE product_cards SET
+                    image_verified = 'missing',
+                    verification_score = 0.0,
+                    verification_notes = ?,
+                    updated_at = ?
+                WHERE product_id = ? AND image_verified NOT IN ('verified', 'admin_approved')
+                """,
+                (reason[:240], now, product_id),
+            )
+
+    def flag_wrong_image(self, product_id: str, reason: str = "Admin tomonidan noto'g'ri rasm deb belgilandi") -> bool:
+        """Immediately revoke a wrong image and revert the product to safe text-only mode."""
+        now = _utc_now()
+        with self._conn() as conn:
+            row = conn.execute("SELECT card_path FROM product_cards WHERE product_id=?", (product_id,)).fetchone()
+            if not row:
+                return False
+            cpath = row["card_path"]
+            if cpath and os.path.exists(cpath):
+                try:
+                    os.remove(cpath)
+                except OSError:
+                    pass
+            conn.execute(
+                """
+                UPDATE product_cards SET
+                    image_verified = 'flagged_mismatch',
+                    mismatch_warning = ?,
+                    card_path = '',
+                    card_sha256 = '',
+                    card_size_bytes = 0,
+                    telegram_file_id = '',
+                    telethon_file_id = '',
+                    telethon_cache_peer = '',
+                    telethon_cache_msg_id = NULL,
+                    updated_at = ?
+                WHERE product_id = ?
+                """,
+                (reason[:240], now, product_id),
+            )
+            return True
+
+    # ------------------------------------------------------------------
+    # Telegram File ID Cache (Bot API + Telethon)
+    # ------------------------------------------------------------------
+    def save_bot_file_id(self, product_id: str, file_id: str) -> None:
+        if not file_id:
+            return
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE product_cards SET telegram_file_id=?, updated_at=? WHERE product_id=?",
+                (file_id, _utc_now(), product_id),
+            )
+            conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='file_id_uploads'")
+
+    def save_telethon_cache(self, product_id: str, packed_file_id: str, peer: str, msg_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                UPDATE product_cards SET
+                    telethon_file_id = ?,
+                    telethon_cache_peer = ?,
+                    telethon_cache_msg_id = ?,
+                    updated_at = ?
+                WHERE product_id = ?
+                """,
+                (packed_file_id or "", str(peer), int(msg_id), _utc_now(), product_id),
+            )
+            conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='file_id_uploads'")
+
+    def record_file_id_hit(self, bytes_saved: int = 75000) -> None:
+        with self._conn() as conn:
+            conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='file_id_cache_hits'")
+            conn.execute(
+                "UPDATE v5_metrics SET metric_val = metric_val + ? WHERE metric_key='bytes_saved_total'",
+                (int(bytes_saved),),
+            )
+
+    def record_search_event(
+        self,
+        query: str,
+        mode: str,
+        product_id: str = "",
+        tokens_used: int = 0,
+        latency_ms: float = 0.0,
+        file_id_hit: bool = False,
+        bytes_saved: int = 0,
+    ) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO search_events (ts, query, mode, product_id, tokens_used, latency_ms, file_id_hit, bytes_saved)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    _utc_now(),
+                    query[:160],
+                    mode,
+                    product_id,
+                    int(tokens_used),
+                    round(float(latency_ms), 2),
+                    1 if file_id_hit else 0,
+                    int(bytes_saved),
+                ),
+            )
+            if tokens_used == 0:
+                conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='zero_token_queries'")
+            else:
+                conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='ai_token_queries'")
+                conn.execute(
+                    "UPDATE v5_metrics SET metric_val = metric_val + ? WHERE metric_key='ai_tokens_total'",
+                    (int(tokens_used),),
+                )
+            conn.execute(
+                "UPDATE v5_metrics SET metric_val = metric_val + ? WHERE metric_key='latency_ms_sum'",
+                (float(latency_ms),),
+            )
+            conn.execute("UPDATE v5_metrics SET metric_val = metric_val + 1 WHERE metric_key='latency_count'")
+
+    # ------------------------------------------------------------------
+    # Queries & Lookups
+    # ------------------------------------------------------------------
+    def _row_to_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+        d = dict(row)
+        d["model_tokens"] = json.loads(d.pop("model_tokens_json", "[]"))
+        d["specs"] = json.loads(d.pop("specs_json", "[]"))
+        d["full_specs"] = json.loads(d.pop("full_specs_json", "[]"))
+        d["suppliers"] = json.loads(d.pop("suppliers_json", "[]"))
+        d["in_stock"] = bool(d.get("in_stock", 1))
+        has_file = bool(d.get("card_path")) and os.path.exists(d["card_path"])
+        d["has_card_file"] = has_file
+        d["is_ready_verified"] = (
+            d.get("image_verified") in ("verified", "admin_approved")
+            and has_file
+            and not d.get("mismatch_warning")
+        )
+        return d
+
+    def get_by_id(self, product_id: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM product_cards WHERE product_id=?", (product_id,)).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def get_by_canonical_key(self, canonical_key: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM product_cards WHERE canonical_key=?", (canonical_key,)).fetchone()
+        return self._row_to_dict(row) if row else None
+
+    def get_for_product(self, prod: Product) -> Optional[Dict[str, Any]]:
+        sig = build_product_signature(prod.name, params=prod.params, brand_hint=prod.brand)
+        return self.get_by_canonical_key(sig.canonical_key)
+
+    def list_all_for_search(self) -> List[Dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM product_cards ORDER BY in_stock DESC, price_uzs ASC").fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def list_pending(self, limit: int = 50, include_missing: bool = False) -> List[Dict[str, Any]]:
+        states = ("pending", "missing") if include_missing else ("pending",)
+        placeholders = ",".join("?" for _ in states)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM product_cards
+                WHERE image_verified IN ({placeholders})
+                ORDER BY
+                    CASE WHEN supplier='Delcom' THEN 0 WHEN category IN ('router','gpu','cpu','mb','monitor','ram','ssd','laptop') THEN 1 ELSE 2 END,
+                    in_stock DESC,
+                    price_uzs DESC
+                LIMIT ?
+                """,
+                (*states, int(limit)),
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    def list_admin_cards(
+        self,
+        q: str = "",
+        status: str = "all",
+        category: str = "all",
+        page: int = 1,
+        limit: int = 36,
+    ) -> Dict[str, Any]:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if status == "verified":
+            clauses.append("image_verified IN ('verified', 'admin_approved') AND mismatch_warning = ''")
+        elif status == "missing":
+            clauses.append("image_verified IN ('missing', 'pending')")
+        elif status == "warning":
+            clauses.append("(mismatch_warning != '' OR image_verified = 'flagged_mismatch')")
+        elif status == "cached":
+            clauses.append("(telegram_file_id != '' OR telethon_file_id != '')")
+
+        if category and category != "all":
+            clauses.append("category = ?")
+            params.append(category)
+
+        if q.strip():
+            like = f"%{q.strip().lower()}%"
+            clauses.append("(LOWER(display_name) LIKE ? OR LOWER(brand) LIKE ? OR LOWER(model) LIKE ? OR LOWER(product_id) LIKE ?)")
+            params.extend([like, like, like, like])
+
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        offset = (max(1, page) - 1) * limit
+        with self._conn() as conn:
+            total = int(conn.execute(f"SELECT COUNT(*) AS c FROM product_cards {where}", params).fetchone()["c"])
+            rows = conn.execute(
+                f"""
+                SELECT * FROM product_cards {where}
+                ORDER BY
+                    CASE WHEN mismatch_warning != '' THEN 0
+                         WHEN image_verified IN ('verified','admin_approved') THEN 1
+                         ELSE 2 END,
+                    in_stock DESC,
+                    updated_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (*params, limit, offset),
+            ).fetchall()
+
+        pages = max(1, (total + limit - 1) // limit)
+        return {
+            "total": total,
+            "page": page,
+            "pages": pages,
+            "items": [self._row_to_dict(r) for r in rows],
+        }
+
+    def get_analogs(self, product_id: str, limit: int = 5) -> List[Dict[str, Any]]:
+        base = self.get_by_id(product_id)
+        if not base:
+            return []
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM product_cards
+                WHERE product_id != ? AND category = ? AND in_stock = 1 AND price_uzs > 0
+                ORDER BY ABS(price_uzs - ?) ASC
+                LIMIT ?
+                """,
+                (product_id, base["category"], int(base["price_uzs"]), int(limit)),
+            ).fetchall()
+        return [self._row_to_dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Admin Dashboard Telemetry (Requirement 11)
+    # ------------------------------------------------------------------
+    def get_stats(self) -> Dict[str, Any]:
+        with self._conn() as conn:
+            agg = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total_unique,
+                    SUM(CASE WHEN card_path != '' AND card_size_bytes > 0 THEN 1 ELSE 0 END) AS ready_cards,
+                    SUM(CASE WHEN image_verified IN ('verified','admin_approved') AND mismatch_warning = '' AND card_path != '' THEN 1 ELSE 0 END) AS verified_real,
+                    SUM(CASE WHEN image_verified IN ('missing','pending') OR card_path = '' THEN 1 ELSE 0 END) AS missing_images,
+                    SUM(CASE WHEN mismatch_warning != '' OR image_verified = 'flagged_mismatch' THEN 1 ELSE 0 END) AS mismatch_warnings,
+                    SUM(CASE WHEN telegram_file_id != '' OR telethon_file_id != '' THEN 1 ELSE 0 END) AS telegram_file_id_cached,
+                    COALESCE(SUM(card_size_bytes), 0) AS cards_bytes_db
+                FROM product_cards
+                """
+            ).fetchone()
+            metrics = {
+                r["metric_key"]: float(r["metric_val"])
+                for r in conn.execute("SELECT metric_key, metric_val FROM v5_metrics").fetchall()
+            }
+            recent_events = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT ts, query, mode, product_id, tokens_used, latency_ms, file_id_hit "
+                    "FROM search_events ORDER BY id DESC LIMIT 15"
+                ).fetchall()
+            ]
+            channel_photos_cnt = int(conn.execute("SELECT COUNT(*) AS c FROM tg_channel_photos").fetchone()["c"])
+
+        # Measure real disk usage of cards_dir + db file
+        disk_cards_bytes = 0
+        cards_on_disk = 0
+        if os.path.isdir(self.cards_dir):
+            for fname in os.listdir(self.cards_dir):
+                fpath = os.path.join(self.cards_dir, fname)
+                if os.path.isfile(fpath):
+                    cards_on_disk += 1
+                    try:
+                        disk_cards_bytes += os.path.getsize(fpath)
+                    except OSError:
+                        pass
+        db_size_bytes = os.path.getsize(self.db_path) if os.path.exists(self.db_path) else 0
+
+        # Process RSS memory in MB (Linux /proc/self/status)
+        rss_mb = 0.0
+        try:
+            with open("/proc/self/status", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        rss_mb = round(int(line.split()[1]) / 1024.0, 1)
+                        break
+        except Exception:
+            pass
+
+        lat_cnt = max(0, int(metrics.get("latency_count", 0)))
+        avg_lat_ms = round(metrics.get("latency_ms_sum", 0.0) / lat_cnt, 2) if lat_cnt > 0 else 0.0
+        zt_q = int(metrics.get("zero_token_queries", 0))
+        ai_q = int(metrics.get("ai_token_queries", 0))
+
+        return {
+            "total_unique_products": int(agg["total_unique"] or 0),
+            "ready_cards": int(agg["ready_cards"] or 0),
+            "verified_real_images": int(agg["verified_real"] or 0),
+            "missing_images": int(agg["missing_images"] or 0),
+            "mismatch_warnings": int(agg["mismatch_warnings"] or 0),
+            "telegram_file_id_cached": int(agg["telegram_file_id_cached"] or 0),
+            "file_id_cache_hits": int(metrics.get("file_id_cache_hits", 0)),
+            "file_id_uploads": int(metrics.get("file_id_uploads", 0)),
+            "zero_token_queries": zt_q,
+            "ai_token_queries": ai_q,
+            "ai_tokens_total": int(metrics.get("ai_tokens_total", 0)),
+            "zero_token_ratio_pct": round(100.0 * zt_q / max(1, zt_q + ai_q), 1) if (zt_q + ai_q) > 0 else 100.0,
+            "avg_response_ms": avg_lat_ms,
+            "cards_on_disk": cards_on_disk,
+            "cards_disk_mb": round(disk_cards_bytes / (1024 * 1024), 2),
+            "db_size_mb": round(db_size_bytes / (1024 * 1024), 2),
+            "traffic_saved_mb": round(metrics.get("bytes_saved_total", 0.0) / (1024 * 1024), 2),
+            "server_rss_mb": rss_mb,
+            "channel_photos_indexed": channel_photos_cnt,
+            "recent_events": recent_events,
+        }
