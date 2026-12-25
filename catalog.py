@@ -590,9 +590,65 @@ def parse_telegram_price_post(
     )
 
 
+def extract_iso_date(text: str) -> str:
+    """Extract a valid YYYY-MM-DD date from text/filename (supports YYYY-MM-DD and DD.MM.YYYY)."""
+    s = str(text or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"((?:19|20)\d{2})[-./](\d{1,2})[-./](\d{1,2})", s)
+    if m:
+        try:
+            dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            if 2020 <= dt.year <= 2035:
+                return dt.strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    m2 = re.search(r"(\d{1,2})[-./](\d{1,2})[-./]((?:19|20)\d{2})", s)
+    if m2:
+        try:
+            dt = datetime(int(m2.group(3)), int(m2.group(2)), int(m2.group(1)))
+            if 2020 <= dt.year <= 2035:
+                return dt.strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return ""
+
+
+def extract_xlsx_date(xlsx_bytes: bytes, fallback_date: str = "") -> str:
+    """Detect real YYYY-MM-DD date from explicit fallback, XLSX docProps/core.xml, or ZIP entry timestamps."""
+    iso = extract_iso_date(fallback_date)
+    if iso:
+        return iso
+    try:
+        with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as z:
+            if "docProps/core.xml" in z.namelist():
+                core_xml = z.read("docProps/core.xml").decode("utf-8", errors="ignore")
+                for tag in ("modified", "created"):
+                    m_tag = re.search(rf"<[^:>]*:?{tag}[^>]*>([^<]+)</", core_xml, re.I)
+                    if m_tag:
+                        dt_found = extract_iso_date(m_tag.group(1))
+                        if dt_found:
+                            return dt_found
+            # Fallback to newest valid zip member timestamp (ignore default 1980 DOS epoch)
+            valid_dates: List[str] = []
+            for info in z.infolist():
+                yr, mo, dy = info.date_time[:3]
+                if 2020 <= yr <= 2035:
+                    try:
+                        valid_dates.append(datetime(yr, mo, dy).strftime("%Y-%m-%d"))
+                    except ValueError:
+                        pass
+            if valid_dates:
+                return max(valid_dates)
+    except Exception:
+        pass
+    return ""
+
+
 def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
     products: List[Product] = []
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    resolved_date = extract_xlsx_date(xlsx_bytes, fallback_date=file_date)
 
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as z:
         strings: List[str] = []
@@ -646,7 +702,17 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
             return out
 
         if "Export" in sheet_targets:
-            for r in read_rows(sheet_targets["Export"]):
+            export_rows = read_rows(sheet_targets["Export"])
+            if not resolved_date:
+                for hdr in export_rows[:6]:
+                    for v in hdr.values():
+                        dt_cell = extract_iso_date(v)
+                        if dt_cell:
+                            resolved_date = dt_cell
+                            break
+                    if resolved_date:
+                        break
+            for r in export_rows:
                 name = sanitize_title(r.get("A", ""))
                 model = str(r.get("B", "")).strip()
                 price = parse_number(r.get("C", ""))
@@ -664,7 +730,7 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
                         stock="Bor",
                         source="Age Computers",
                         price_type="Opt",
-                        date=file_date,
+                        date=resolved_date,
                         source_url="Price of Age Computers.xlsx",
                     )
                 )
@@ -692,7 +758,7 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
                         stock="Bor",
                         source="Age Computers",
                         price_type="Opt",
-                        date=file_date,
+                        date=resolved_date,
                         source_url="Price of Age Computers.xlsx",
                     )
                 )

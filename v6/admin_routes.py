@@ -28,12 +28,13 @@ from __future__ import annotations
 
 import base64
 import os
+import time
 from datetime import datetime
 from typing import Any, Callable, Optional
 
 from aiohttp import web
 
-from catalog import parse_age_xlsx, parse_fortpro_csv
+from catalog import extract_iso_date, extract_xlsx_date, parse_age_xlsx, parse_fortpro_csv
 from miniapp_routes import MiniAppContext
 from v6.engine import AIDelcomV6Engine
 
@@ -44,7 +45,11 @@ def register_v6_routes(
     miniapp_ctx: MiniAppContext,
     is_tg_connected: Callable[[], bool],
     publish_channel_cb: Optional[Any] = None,
+    build_info_cb: Optional[Callable[[], dict]] = None,
+    telegram_selftest_cb: Optional[Any] = None,
 ) -> None:
+    _last_selftest_ts = {"ts": 0.0}
+
     def _auth(req: web.Request) -> bool:
         return miniapp_ctx.check_admin_auth(req)
 
@@ -53,6 +58,8 @@ def register_v6_routes(
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         data = v6.get_dashboard_overview(tg_connected=is_tg_connected())
+        if build_info_cb is not None:
+            data["build_info"] = build_info_cb()
         return web.json_response({"ok": True, **data})
 
     # 2. Smart Price Monitor & Suppliers
@@ -96,12 +103,13 @@ def register_v6_routes(
             dup = v6.price_monitor.is_duplicate_file("Age Computers", raw)
             if dup:
                 return web.json_response({"ok": True, "duplicate": True, "supplier": "Age Computers", "previous_upload": dup})
-            items = parse_age_xlsx(raw, file_date=today)
+            age_dt = extract_iso_date(filename) or extract_xlsx_date(raw) or today
+            items = parse_age_xlsx(raw, file_date=age_dt)
             v6.store.set_source_products("age_xlsx", items, today)
             mon = v6.price_monitor.ingest_supplier_snapshot("Age Computers", items, filename=filename, raw_bytes=raw)
             restock = v6.demand.check_restock_matches()
             miniapp_ctx.bump_version()
-            return web.json_response({"ok": True, "parsed_count": len(items), "monitor": mon, "restock_matches": restock})
+            return web.json_response({"ok": True, "parsed_count": len(items), "detected_date": age_dt, "monitor": mon, "restock_matches": restock})
 
         # Generic Delcom / custom Excel/CSV via universal parser
         from v6.price_monitor import parse_r23_price_file
@@ -442,26 +450,59 @@ def register_v6_routes(
         lim = int(req.query.get("limit") or 100)
         return web.json_response({"ok": True, "logs": v6.healing.get_logs(level=lvl, limit=lim)})
 
+    async def api_telegram_selftest(req: web.Request) -> web.Response:
+        if not _auth(req):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        if telegram_selftest_cb is None:
+            return web.json_response({"ok": False, "error": "Telegram selftest callback ulanmagan"}, status=503)
+        try:
+            body = await req.json() if req.can_read_body else {}
+        except Exception:
+            body = {}
+        send_tg = bool((body or {}).get("send_telegram", True))
+        if send_tg:
+            now = time.time()
+            if now - _last_selftest_ts["ts"] < 30.0:
+                return web.json_response(
+                    {"ok": False, "error": "Tez-tez so'rov yuborildi (30 soniya kuting)"},
+                    status=429,
+                )
+            _last_selftest_ts["ts"] = now
+        res = await telegram_selftest_cb(send_telegram=send_tg)
+        return web.json_response(res)
+
     # 9. Public V1 Smart Document & Smart Voice endpoints
     async def api_v1_document(req: web.Request) -> web.Response:
-        body = await req.json()
-        fname = str(body.get("filename") or "request.txt").strip()
-        b64 = str(body.get("content_b64") or "").strip()
-        sid = str(body.get("session_id") or "").strip()
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
+        fname = str((body or {}).get("filename") or "request.txt").strip()
+        b64 = str((body or {}).get("content_b64") or "").strip()
+        sid = str((body or {}).get("session_id") or "").strip()
         if not b64:
             return web.json_response({"ok": False, "error": "content_b64 bo'sh"}, status=400)
-        raw = base64.b64decode(b64)
+        try:
+            raw = base64.b64decode(b64)
+        except Exception:
+            return web.json_response({"ok": False, "error": "Base64 noto'g'ri"}, status=400)
         res = v6.process_document_bytes(fname, raw, session_id=sid)
         return web.json_response(res, status=200 if res.get("ok") else 400)
 
     async def api_v1_voice(req: web.Request) -> web.Response:
-        body = await req.json()
-        fname = str(body.get("filename") or "voice.ogg").strip()
-        b64 = str(body.get("content_b64") or "").strip()
-        sid = str(body.get("session_id") or "").strip()
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
+        fname = str((body or {}).get("filename") or "voice.ogg").strip()
+        b64 = str((body or {}).get("content_b64") or "").strip()
+        sid = str((body or {}).get("session_id") or "").strip()
         if not b64:
             return web.json_response({"ok": False, "error": "content_b64 bo'sh"}, status=400)
-        raw = base64.b64decode(b64)
+        try:
+            raw = base64.b64decode(b64)
+        except Exception:
+            return web.json_response({"ok": False, "error": "Base64 noto'g'ri"}, status=400)
         tr = await v6.voice.transcribe_bytes(raw, filename=fname)
         if not tr.get("ok"):
             return web.json_response(tr, status=200)
@@ -506,5 +547,6 @@ def register_v6_routes(
     app.router.add_post("/api/v6/admin/system/backups", api_backups)
     app.router.add_post("/api/v6/admin/system/rollback", api_rollback)
     app.router.add_get("/api/v6/admin/system/logs", api_logs)
+    app.router.add_post("/api/v6/admin/system/telegram-selftest", api_telegram_selftest)
     app.router.add_post("/api/v1/document", api_v1_document)
     app.router.add_post("/api/v1/voice", api_v1_voice)

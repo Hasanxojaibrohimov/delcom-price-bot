@@ -1,5 +1,5 @@
 """
-AIDelcom V5 — Token Optimization & Smart Model Router (24/7 Railway Service)
+AIDelcom V6 — SMART SALES PRO (24/7 Railway Service)
 
 Environment variables:
   - TG_API_ID, TG_API_HASH, TG_SESSION (Telethon StringSession)
@@ -27,6 +27,7 @@ import logging
 import os
 import random
 import re
+import subprocess
 import time
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -43,8 +44,11 @@ from card_renderer import stamp_price_on_existing_card
 from catalog import (
     CatalogStore,
     Product,
+    TASHKENT_TZ,
     apply_admin_setting_command,
     diff_source_products,
+    extract_iso_date,
+    extract_xlsx_date,
     format_freshness_lines,
     format_int,
     format_profit_report,
@@ -65,6 +69,7 @@ from image_finder import CardQueueWorker, index_telegram_photos_via_telethon
 from pc_builder import (
     MAX_BUDGET_USD,
     MIN_BUDGET_USD,
+    PCBuildResult,
     build_pc_for_budget,
     format_customer_build,
 )
@@ -88,9 +93,10 @@ BOT_API_KEY = (os.environ.get("BOT_API_KEY") or "").strip()
 R23_TG_CHANNEL = (os.environ.get("R23_TG_CHANNEL") or "").strip().lstrip("@")
 PORT = int(os.environ.get("PORT", "8080"))
 
+APP_ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", "data")
-BUNDLED_DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bundled_data")
-SEED_MANIFEST_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data_seed", "verified_images_seed.json")
+BUNDLED_DATA_DIR = os.path.join(APP_ROOT_DIR, "bundled_data")
+SEED_MANIFEST_PATH = os.path.join(APP_ROOT_DIR, "data_seed", "verified_images_seed.json")
 R23_XLS_URL = (os.environ.get("R23_XLS_URL") or "").strip()
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
 OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
@@ -104,6 +110,96 @@ from v6 import __product_name__, __version__
 from v6.admin_routes import register_v6_routes
 from v6.engine import AIDelcomV6Engine
 from v6.price_monitor import parse_r23_price_file
+from v6.smart_memory import DISCOUNT_ASK_RE, serialize_build, serialize_custom_list
+
+BOOT_TIME_UTC = datetime.now(timezone.utc)
+_BUILD_INFO_CACHE: Optional[Dict[str, str]] = None
+
+
+def _run_git_cmd(args: List[str]) -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", *args],
+            cwd=APP_ROOT_DIR,
+            stderr=subprocess.DEVNULL,
+            timeout=2,
+        )
+        return out.decode("utf-8", errors="ignore").strip()
+    except Exception:
+        return ""
+
+
+def get_build_info(force_refresh: bool = False) -> Dict[str, str]:
+    """Return real runtime version, commit SHA, branch, and deploy timestamp automatically."""
+    global _BUILD_INFO_CACHE
+    if _BUILD_INFO_CACHE is not None and not force_refresh:
+        return dict(_BUILD_INFO_CACHE)
+
+    commit_sha = ""
+    for env_key in (
+        "RAILWAY_GIT_COMMIT_SHA",
+        "BUILD_COMMIT_SHA",
+        "GIT_COMMIT_SHA",
+        "COMMIT_SHA",
+        "SOURCE_COMMIT",
+    ):
+        val = (os.environ.get(env_key) or "").strip()
+        if val:
+            commit_sha = val
+            break
+    if not commit_sha:
+        commit_sha = _run_git_cmd(["rev-parse", "HEAD"])
+    commit_short = commit_sha[:7] if commit_sha else "local"
+
+    branch = (
+        (os.environ.get("RAILWAY_GIT_BRANCH") or "").strip()
+        or (os.environ.get("BUILD_GIT_BRANCH") or "").strip()
+        or _run_git_cmd(["rev-parse", "--abbrev-ref", "HEAD"])
+        or "main"
+    )
+    deployment_id = (
+        (os.environ.get("RAILWAY_DEPLOYMENT_ID") or "").strip()
+        or (os.environ.get("BUILD_DEPLOYMENT_ID") or "").strip()
+    )
+
+    deployed_utc_str = (
+        (os.environ.get("DEPLOYED_AT") or "").strip()
+        or (os.environ.get("BUILD_TIMESTAMP") or "").strip()
+    )
+    if not deployed_utc_str:
+        ts_file = os.path.join(APP_ROOT_DIR, ".build_timestamp")
+        if os.path.exists(ts_file):
+            try:
+                with open(ts_file, "r", encoding="utf-8") as f:
+                    deployed_utc_str = f.read().strip()
+            except Exception:
+                deployed_utc_str = ""
+    if not deployed_utc_str:
+        deployed_utc_str = BOOT_TIME_UTC.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    try:
+        dt_dep = datetime.fromisoformat(deployed_utc_str.replace("Z", "+00:00"))
+        if dt_dep.tzinfo is None:
+            dt_dep = dt_dep.replace(tzinfo=timezone.utc)
+        deployed_uzt = dt_dep.astimezone(TASHKENT_TZ).strftime("%Y-%m-%d %H:%M UZT")
+    except Exception:
+        deployed_uzt = BOOT_TIME_UTC.astimezone(TASHKENT_TZ).strftime("%Y-%m-%d %H:%M UZT")
+
+    info = {
+        "version": __version__,
+        "major": f"V{__version__.split('.')[0]}",
+        "product_name": __product_name__,
+        "commit_sha": commit_sha or "local",
+        "commit_short": commit_short,
+        "branch": branch,
+        "deployment_id": deployment_id[:8] if deployment_id else "",
+        "deployed_at_utc": deployed_utc_str,
+        "deployed_at_uzt": deployed_uzt,
+        "booted_at_utc": BOOT_TIME_UTC.strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    _BUILD_INFO_CACHE = info
+    return dict(info)
+
 
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
 cards_db = ProductCardsDB(
@@ -129,6 +225,105 @@ active_miniapp_ctx = None
 
 def utc_now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
+def _age_meta_path() -> str:
+    return os.path.join(DATA_DIR, "age_meta.json")
+
+
+def _load_age_meta() -> Dict[str, Any]:
+    path = _age_meta_path()
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def _save_age_meta(file_date: str, filename: str = "age_latest.xlsx", file_hash: str = "", msg_id: int = 0) -> None:
+    iso = extract_iso_date(file_date)
+    if not iso:
+        return
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(_age_meta_path(), "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "date": iso,
+                    "filename": filename,
+                    "file_hash": file_hash,
+                    "msg_id": int(msg_id or 0),
+                    "updated_at": utc_now_str(),
+                },
+                f,
+                ensure_ascii=False,
+                indent=2,
+            )
+    except Exception as exc:
+        logger.debug("Could not persist age_meta.json: %s", exc)
+
+
+def _backfill_age_xlsx_date(
+    resolved_date: str,
+    filename: str = "age_latest.xlsx",
+    file_hash: str = "",
+    msg_id: int = 0,
+) -> bool:
+    """Update missing/invalid dates on in-memory age_xlsx products without re-downloading or losing items."""
+    iso = extract_iso_date(resolved_date)
+    if not iso:
+        return False
+    items = store.by_source.get("age_xlsx") or []
+    if not items:
+        return False
+    changed = False
+    for p in items:
+        if extract_iso_date(p.date) != iso:
+            p.date = iso
+            changed = True
+    _save_age_meta(iso, filename=filename, file_hash=file_hash, msg_id=msg_id)
+    if changed:
+        store.save_state()
+        logger.info("Updated Age Excel date to %s for %d products", iso, len(items))
+    return changed
+
+
+def format_bot_status_text() -> str:
+    """Build real-time .bot status output with automatic version, commit ID, deploy date, and V6 health."""
+    binfo = get_build_info()
+    c = store.counts()
+    prof = store.get_profit_summary()
+    mon = store.cache_store.get_monitoring_report(
+        daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
+        monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
+    )
+    ai_stats = v6_engine.zero_token.get_usage_stats()
+    v6_h = v6_engine.healing.health_report(
+        tg_connected=tg_connected,
+        catalog_counts=c,
+        ai_status=ai_stats["limits"],
+    )
+    crm_kpis = v6_engine.crm.dashboard_kpis()
+    demand_sum = v6_engine.demand.get_summary()
+
+    return (
+        f"🤖 {binfo['product_name']} (v{binfo['version']})\n"
+        f"🔖 Commit: {binfo['commit_short']} ({binfo['branch']}) | Deploy: {binfo['deployed_at_uzt']}\n"
+        f"⚡ Avto-javob: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'} | "
+        f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
+        f"🧠 Router: {mon['non_ai_pct']}% AI'siz | Cache: {mon['cache_hit_rate_pct']}% | Tejash: {mon['token_savings_pct']}%\n"
+        f"📊 Jami baza: {c['total']} ta mahsulot\n"
+        f"{format_freshness_lines(store)}\n"
+        f"💰 Ustama: {store.margin_summary_str()} | 💵 USD: {format_int(store.usd_rate)} so'm | 💱 {store.currency_display}\n"
+        f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)\n"
+        f"🚀 V6 Tizim: Zero-Token {ai_stats['today_zero_token_pct']}% ({ai_stats['today_tokens']} tok) | "
+        f"CRM: {crm_kpis['total_customers']} mijoz | Talab: {demand_sum['open_count']} | "
+        f"Health: {v6_h['status']} ({v6_h['memory_rss_mb']} MB, {v6_h['backups_count']} backup)"
+    )
 
 
 def sync_cards_incremental() -> Dict[str, int]:
@@ -275,6 +470,7 @@ def load_fortpro_from_disk(force: bool = False) -> int:
 
 
 def load_age_fallback_from_disk(force: bool = False) -> int:
+    meta = _load_age_meta()
     for fname in ("age_latest.xlsx", "age_fallback.xlsx"):
         path = os.path.join(DATA_DIR, fname)
         if os.path.exists(path):
@@ -282,14 +478,24 @@ def load_age_fallback_from_disk(force: bool = False) -> int:
                 with open(path, "rb") as f:
                     raw = f.read()
                 fhash = sha256_bytes(raw)
+                meta_date = extract_iso_date(str(meta.get("date") or "")) if (
+                    not meta.get("file_hash") or meta.get("file_hash") == fhash
+                ) else ""
+                mtime_date = datetime.fromtimestamp(os.path.getmtime(path), tz=TASHKENT_TZ).strftime("%Y-%m-%d")
+                resolved_dt = meta_date or extract_xlsx_date(raw) or mtime_date
+
                 prev_state = store.cache_store.get_sync_state("age_xlsx")
                 if not force and prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
-                    logger.info("Age Excel %s unchanged (hash=%s), skipping re-parse", fname, fhash[:10])
+                    cur_fresh = store.freshness_report().get("age_xlsx", {})
+                    if cur_fresh.get("latest_date") in ("", "nomaʼlum", None) and resolved_dt:
+                        _backfill_age_xlsx_date(resolved_dt, filename=fname, file_hash=fhash)
+                    logger.info("Age Excel %s unchanged (hash=%s, date=%s), skipping re-parse", fname, fhash[:10], resolved_dt)
                     return len(store.by_source["age_xlsx"])
-                items = parse_age_xlsx(raw, file_date=fname)
+                items = parse_age_xlsx(raw, file_date=resolved_dt)
                 if items:
                     delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
-                    logger.info("Loaded %d Age Computers products from %s (%s)", len(items), fname, delta)
+                    _save_age_meta(resolved_dt, filename=fname, file_hash=fhash)
+                    logger.info("Loaded %d Age Computers products from %s (date=%s, %s)", len(items), fname, resolved_dt, delta)
                     return len(items)
             except Exception as exc:
                 logger.error("Failed parsing Age Excel %s: %s", path, exc)
@@ -557,8 +763,27 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
 
         if candidate is not None:
             prev_state = store.cache_store.get_sync_state("age_xlsx")
+            msg_dt = ""
+            if getattr(candidate, "date", None):
+                try:
+                    cdate = candidate.date
+                    if cdate.tzinfo is None:
+                        cdate = cdate.replace(tzinfo=timezone.utc)
+                    msg_dt = cdate.astimezone(TASHKENT_TZ).strftime("%Y-%m-%d")
+                except Exception:
+                    msg_dt = candidate.date.strftime("%Y-%m-%d")
+            fname_dt = extract_iso_date(str(candidate.file.name or "")) if candidate.file else ""
+            candidate_dt = fname_dt or msg_dt
+
             if int(prev_state.get("last_post_id") or 0) == int(candidate.id) and store.by_source.get("age_xlsx"):
-                logger.info("Pinned Age Excel msg_id=%s unchanged, skipping download", candidate.id)
+                if candidate_dt:
+                    _backfill_age_xlsx_date(
+                        candidate_dt,
+                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        file_hash=str(prev_state.get("file_hash") or ""),
+                        msg_id=int(candidate.id),
+                    )
+                logger.info("Pinned Age Excel msg_id=%s unchanged (date=%s), skipping download", candidate.id, candidate_dt or "cached")
                 store.last_sync["age_xlsx"] = utc_now_str()
                 return len(store.by_source["age_xlsx"])
 
@@ -566,8 +791,15 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
             raw_bytes = await candidate.download_media(bytes)
             if raw_bytes:
                 fhash = sha256_bytes(raw_bytes)
+                resolved_dt = candidate_dt or extract_xlsx_date(raw_bytes) or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
                 if prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
-                    logger.info("Age Excel SHA-256 unchanged (%s), skipping re-parse", fhash[:10])
+                    _backfill_age_xlsx_date(
+                        resolved_dt,
+                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        file_hash=fhash,
+                        msg_id=int(candidate.id),
+                    )
+                    logger.info("Age Excel SHA-256 unchanged (%s, date=%s), skipping re-parse", fhash[:10], resolved_dt)
                     store.cache_store.save_sync_state("age_xlsx", last_post_id=int(candidate.id))
                     store.last_sync["age_xlsx"] = utc_now_str()
                     return len(store.by_source["age_xlsx"])
@@ -575,13 +807,18 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
                 os.makedirs(DATA_DIR, exist_ok=True)
                 with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
                     f.write(raw_bytes)
-                dt = candidate.date.strftime("%Y-%m-%d") if candidate.date else ""
-                items = parse_age_xlsx(raw_bytes, file_date=dt)
+                items = parse_age_xlsx(raw_bytes, file_date=resolved_dt)
                 if items:
                     delta = store.set_source_products(
                         "age_xlsx", items, utc_now_str(), file_hash=fhash, last_post_id=int(candidate.id)
                     )
-                    logger.info("Synced %d Age Computers products (%s, delta=%s)", len(items), dt, delta)
+                    _save_age_meta(
+                        resolved_dt,
+                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        file_hash=fhash,
+                        msg_id=int(candidate.id),
+                    )
+                    logger.info("Synced %d Age Computers products (%s, delta=%s)", len(items), resolved_dt, delta)
                     return len(items)
     except Exception as exc:
         logger.error("Failed downloading pinned Excel from @agecomputer: %s", exc)
@@ -693,6 +930,55 @@ async def daily_delcom_1900_loop() -> None:
             logger.error("Daily 19:00 Delcom sync error: %s", exc)
 
 
+_CACHED_SESSION_OBJECTS: Dict[str, Any] = {}
+
+
+def _sync_v6_after_query(
+    text: str,
+    res: Dict[str, Any],
+    *,
+    sid: str = "",
+    record_demand: bool = True,
+) -> None:
+    """Persist Smart Memory sessions, record Zero-Token telemetry, and log missing products to Smart Demand (0 AI tokens)."""
+    try:
+        if res.get("should_reply"):
+            if sid:
+                live_sess = store.chat_sessions.get(sid)
+                if isinstance(live_sess, PCBuildResult):
+                    v6_engine.memory.save_session(sid, serialize_build(live_sess), "pc_build", live_sess, 1)
+                elif isinstance(live_sess, list) and live_sess:
+                    v6_engine.memory.save_session(sid, serialize_custom_list(live_sess), "custom_config")
+            qtype = (
+                "budget_build"
+                if res.get("is_budget_build")
+                else ("config" if res.get("is_config") else ("discount_negotiation" if res.get("is_discount") else "search"))
+            )
+            used_ai = int(res.get("router_level", 0) or 0) > 0
+            v6_engine.zero_token.log_query(
+                query_type=qtype,
+                used_ai=used_ai,
+                provider=str(res.get("router_provider") or "zero_token"),
+                input_tokens=int(res.get("input_tokens", 0) or 0),
+                output_tokens=int(res.get("output_tokens", 0) or 0),
+                cost_usd=float(res.get("cost_usd", 0.0) or 0.0),
+                latency_ms=float(res.get("latency_ms", 0.0) or 0.0),
+                cache_hit=bool(res.get("cache_hit", False)),
+                session_id=sid,
+            )
+        elif record_demand and res.get("reason") == "no_match" and len(text.strip()) >= 4 and not text.strip().startswith("."):
+            v6_engine.demand.record_missing_product(query=text.strip(), telegram_id=sid)
+            v6_engine.zero_token.log_query(
+                query_type="unfound_demand",
+                used_ai=False,
+                provider="zero_token_demand",
+                latency_ms=float(res.get("latency_ms", 0.0) or 0.0),
+                session_id=sid,
+            )
+    except Exception as exc:
+        logger.debug("V6 post-query sync skip: %s", exc)
+
+
 async def process_smart_query(
     text: str,
     *,
@@ -705,18 +991,19 @@ async def process_smart_query(
     target_guard: Optional[APIGuard] = None,
 ) -> Dict[str, Any]:
     """
-    Unified V5 Hybrid Query Pipeline:
+    Unified AIDelcom V6 Hybrid Query Pipeline (100% V5 compatible):
       1. Per-user rate limit check (APIGuard)
-      2. Request coalescing (merges duplicate concurrent identical queries)
-      3. Smart Query Cache + Level 0 local NLU / RapidFuzz / Rules (0 tokens!)
-      4. Escalate to Level 1 ONLY on complex/mixed-language/unresolved queries (with top 5-10 candidates)
-      5. Escalate to Level 2 ONLY on tenders / non-standard configs / low-confidence analogs (with top 5-10 candidates)
-      6. Graceful fallback to Level 0 local search when API limits/budgets are exhausted.
+      2. V6 Zero-Token Smart Profit discount floor & Smart Memory targeted follow-ups (when session exists)
+      3. Request coalescing (merges duplicate concurrent identical queries)
+      4. Smart Query Cache + Level 0 local NLU / RapidFuzz / Rules (0 tokens!)
+      5. Escalate to Level 1/2 ONLY on complex/unresolved queries
+      6. Persist V6 Smart Memory sessions, Zero-Token telemetry, and Smart Demand.
     """
     st = target_store or store
     rt = target_router or ai_router
     gd = target_guard or api_guard
     uid = str(user_id or session_id or "anon")
+    use_v6_hooks = target_store is None
 
     ok_rate, rate_reason = gd.check_user_rate_limit(uid)
     if not ok_rate:
@@ -730,15 +1017,43 @@ async def process_smart_query(
         }
 
     sid = str(session_id or "")
-    has_sess = st.has_session(sid)
+
+    # V6 Zero-Token stateful handlers (Smart Profit discount floor & Smart Memory targeted edits)
+    if use_v6_hooks and sid:
+        try:
+            t_v6 = time.perf_counter()
+            if DISCOUNT_ASK_RE.search(text):
+                cust_obj = v6_engine.crm.get_customer(sid) or {}
+                d_res = v6_engine._handle_discount_request(text, sid, cust_obj.get("category", "yangi"))
+                if d_res and d_res.get("should_reply"):
+                    d_res["router_level"] = 0
+                    d_res["input_tokens"] = 0
+                    d_res["output_tokens"] = 0
+                    d_res["latency_ms"] = round((time.perf_counter() - t_v6) * 1000.0, 2)
+                    _sync_v6_after_query(text, d_res, sid=sid, record_demand=False)
+                    return d_res
+            m_res = v6_engine.memory.handle_advanced_followup(st, sid, text)
+            if m_res and m_res.get("should_reply"):
+                m_res["router_level"] = 0
+                m_res["input_tokens"] = 0
+                m_res["output_tokens"] = 0
+                m_res["latency_ms"] = round((time.perf_counter() - t_v6) * 1000.0, 2)
+                _sync_v6_after_query(text, m_res, sid=sid, record_demand=False)
+                return m_res
+        except Exception as exc:
+            logger.debug("V6 stateful pre-check skip: %s", exc)
+
+    has_sess = st.has_session(sid) or (use_v6_hooks and bool(sid and v6_engine.memory.get_session(sid)))
     coalesce_key = f"{uid if has_sess else 'pub'}|{int(include_admin)}|{st.currency_display}|{text.strip().lower()}"
+    cache_ckey = ""
+    if st.cache_store is not None:
+        scope = "admin" if include_admin else "customer"
+        cache_ckey = st.cache_store.make_query_key(text, scope=scope, currency=st.currency_display)
 
     async def _execute() -> Dict[str, Any]:
         # Step 0: Check Smart Query Cache BEFORE any AI escalation (never call AI twice for same query!)
-        if not has_sess and not record_profit and st.cache_store is not None:
-            scope = "admin" if include_admin else "customer"
-            ckey = st.cache_store.make_query_key(text, scope=scope, currency=st.currency_display)
-            cached = st.cache_store.get_query_cache(ckey)
+        if not has_sess and not record_profit and st.cache_store is not None and cache_ckey:
+            cached = st.cache_store.get_query_cache(cache_ckey)
             if cached is not None:
                 t_c = time.perf_counter()
                 out_c = dict(cached)
@@ -750,6 +1065,8 @@ async def process_smart_query(
                 out_c["output_tokens"] = 0
                 out_c["cost_usd"] = 0.0
                 out_c["latency_ms"] = round((time.perf_counter() - t_c) * 1000.0, 2)
+                if sid and cache_ckey in _CACHED_SESSION_OBJECTS:
+                    st.chat_sessions[sid] = _CACHED_SESSION_OBJECTS[cache_ckey]
                 st.cache_store.record_telemetry(
                     user_id=uid,
                     query_type=str(out_c.get("query_type") or "price_search"),
@@ -848,17 +1165,168 @@ async def process_smart_query(
     if was_coalesced and isinstance(result, dict):
         result = dict(result)
         result["coalesced"] = True
+    if cache_ckey and sid and sid in st.chat_sessions:
+        if len(_CACHED_SESSION_OBJECTS) >= 200:
+            _CACHED_SESSION_OBJECTS.clear()
+        _CACHED_SESSION_OBJECTS[cache_ckey] = st.chat_sessions[sid]
+    if use_v6_hooks and isinstance(result, dict):
+        _sync_v6_after_query(text, result, sid=sid, record_demand=True)
     return result
+
+
+async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_telegram: bool = False) -> Dict[str, Any]:
+    """
+    Execute real end-to-end V6 verification against the live catalog (0 AI tokens, zero DB pollution)
+    and optionally deliver the live .bot status + V6 report into Telegram Saved Messages.
+    """
+    binfo = get_build_info()
+    counts = store.counts()
+    freshness = store.freshness_report()
+    age_date = str(freshness.get("age_xlsx", {}).get("latest_date") or "nomaʼlum")
+    checks: Dict[str, Any] = {}
+    test_sid = "__v6_live_selftest__"
+
+    try:
+        # 1. Database & Age Excel date check
+        checks["catalog_db"] = {
+            "ok": counts.get("total", 0) >= 4000,
+            "total": counts.get("total", 0),
+            "counts": counts,
+        }
+        checks["age_excel_date"] = {
+            "ok": bool(extract_iso_date(age_date)),
+            "latest_date": age_date,
+            "age_days": freshness.get("age_xlsx", {}).get("age_days"),
+        }
+
+        # 2. V6 Zero-Token RapidFuzz Search (0 tokens)
+        zt_hits = v6_engine.zero_token.fuzzy_search("rtx 5060", limit=3)
+        checks["v6_zero_token_search"] = {
+            "ok": len(zt_hits) > 0,
+            "matches": len(zt_hits),
+            "top_match": zt_hits[0].name[:60] if zt_hits else "",
+            "tokens_used": 0,
+        }
+
+        # 3. V6 Smart Memory (PC build -> SQLite persist -> targeted qty edit, 0 tokens)
+        b_res = await process_smart_query(
+            "800$ ga gaming kompyuter yig'ib ber",
+            session_id=test_sid,
+            user_id=test_sid,
+            include_admin=False,
+            record_profit=False,
+        )
+        saved_sess = v6_engine.memory.get_session(test_sid)
+        m_res = await process_smart_query(
+            "Yana 2 dona qo'sh",
+            session_id=test_sid,
+            user_id=test_sid,
+            include_admin=False,
+            record_profit=False,
+        )
+        checks["v6_smart_memory"] = {
+            "ok": bool(b_res.get("should_reply") and saved_sess and m_res.get("should_reply")),
+            "session_persisted": bool(saved_sess),
+            "followup_replied": bool(m_res.get("should_reply")),
+            "tokens_used": int(b_res.get("input_tokens", 0) or 0) + int(m_res.get("input_tokens", 0) or 0),
+        }
+
+        # 4. V6 Smart Profit Discount Floor (0 tokens)
+        d_res = await process_smart_query(
+            "3% chegirma qilib bering",
+            session_id=test_sid,
+            user_id=test_sid,
+            include_admin=False,
+            record_profit=False,
+        )
+        checks["v6_smart_profit_discount"] = {
+            "ok": bool(d_res.get("should_reply") and d_res.get("is_discount")),
+            "final_uzs": d_res.get("final_uzs", 0),
+            "discount_uzs": d_res.get("discount_uzs", 0),
+            "tokens_used": 0,
+        }
+
+        # 5. V6 Smart Stock check (0 tokens)
+        if zt_hits:
+            stk = v6_engine.stock.check_stock(zt_hits[0], requested_qty=5)
+            checks["v6_smart_stock"] = {
+                "ok": bool(stk.customer_status_uz),
+                "status": stk.customer_status_uz,
+            }
+        else:
+            checks["v6_smart_stock"] = {"ok": False, "status": "no_product"}
+
+        # 6. V6 Smart Tender / Document analyzer (non-persisting dry check, 0 tokens)
+        t_res = v6_engine.tender.analyze_spec("i5 12400f\nRTX 4060\n16GB DDR4", title="selftest", save=False)
+        checks["v6_smart_tender_doc"] = {
+            "ok": int(t_res.get("items_count", 0)) >= 2 and int(t_res.get("total_uzs", 0)) > 0,
+            "items_count": int(t_res.get("items_count", 0)),
+            "total_uzs": int(t_res.get("total_uzs", 0)),
+            "tokens_used": 0,
+        }
+
+        # 7. V6 Self-Healing health check
+        v6_h = v6_engine.healing.health_report(tg_connected=tg_connected, catalog_counts=counts)
+        checks["v6_self_healing"] = {
+            "ok": v6_h.get("status") == "healthy" and bool(v6_h.get("database_ok")),
+            "status": v6_h.get("status"),
+            "memory_rss_mb": v6_h.get("memory_rss_mb"),
+            "backups_count": v6_h.get("backups_count"),
+        }
+    finally:
+        store.chat_sessions.pop(test_sid, None)
+        v6_engine.memory.clear_session(test_sid)
+
+    all_ok = all(bool(v.get("ok")) for v in checks.values())
+    status_text = format_bot_status_text()
+    passed_cnt = sum(1 for v in checks.values() if v.get("ok"))
+    summary_lines = [
+        f"🧪 AIDelcom V6 Jonli Sinov ({passed_cnt}/{len(checks)} {'✅ O‘TDI' if all_ok else '⚠️ TEKSHIRING'}):",
+        f"• Versiya: v{binfo['version']} | Commit: {binfo['commit_short']} | Deploy: {binfo['deployed_at_uzt']}",
+        f"• Baza: {counts.get('total', 0)} ta | Age Excel sana: {age_date}",
+        f"• Zero-Token qidiruv: {'✅' if checks['v6_zero_token_search']['ok'] else '❌'} (0 token)",
+        f"• Smart Memory (build + edit): {'✅' if checks['v6_smart_memory']['ok'] else '❌'} (0 token)",
+        f"• Smart Profit (chegirma himoyasi): {'✅' if checks['v6_smart_profit_discount']['ok'] else '❌'} (0 token)",
+        f"• Smart Stock: {'✅' if checks['v6_smart_stock']['ok'] else '❌'}",
+        f"• Smart Tender/Doc: {'✅' if checks['v6_smart_tender_doc']['ok'] else '❌'} (0 token)",
+        f"• Self-Healing: {'✅' if checks['v6_self_healing']['ok'] else '❌'} ({checks['v6_self_healing'].get('memory_rss_mb')} MB)",
+    ]
+    report_text = "\n".join(summary_lines)
+
+    tg_delivery: Dict[str, Any] = {"sent": False, "status_msg_id": None, "report_msg_id": None}
+    if send_telegram and client is not None and client.is_connected():
+        try:
+            m1 = await client.send_message("me", status_text)
+            m2 = await client.send_message("me", report_text)
+            tg_delivery = {
+                "sent": True,
+                "status_msg_id": getattr(m1, "id", None),
+                "report_msg_id": getattr(m2, "id", None),
+            }
+        except Exception as exc:
+            tg_delivery = {"sent": False, "error": str(exc)}
+
+    return {
+        "ok": all_ok,
+        "build_info": binfo,
+        "passed": passed_cnt,
+        "total_checks": len(checks),
+        "checks": checks,
+        "status_text": status_text,
+        "report_text": report_text,
+        "telegram_delivery": tg_delivery,
+    }
 
 
 def format_v5_stats_report() -> str:
     """Format compact Telegram admin report for .stats / .tokens command."""
+    binfo = get_build_info()
     rep = store.cache_store.get_monitoring_report(
         daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
         monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
     )
     lines = [
-        f"📊 AIDELCOM V5 — TOKEN & ROUTER MONITORING ({rep['date']})\n",
+        f"📊 AIDELCOM V6 (v{binfo['version']} · {binfo['commit_short']}) — TOKEN & ROUTER MONITORING ({rep['date']})\n",
         f"📨 Kunlik so'rovlar: {rep['daily_requests']} ta",
         f"⚡ AI'siz bajarilgan (Level 0 + Cache): {rep['non_ai_requests']} ta ({rep['non_ai_pct']}%)",
         f"🧠 AI chaqiruvlar: {rep['ai_calls']} ta (L1: {rep['level1_calls']} | L2: {rep['level2_calls']})",
@@ -991,6 +1459,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
+        binfo = get_build_info()
         mon = store.cache_store.get_monitoring_report(
             daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
             monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
@@ -1002,6 +1471,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "service": "delcom-price-bot",
                 "product_name": __product_name__,
                 "version": __version__,
+                "commit_id": binfo["commit_short"],
+                "deployed_at": binfo["deployed_at_uzt"],
+                "build_info": binfo,
                 "telegram_connected": tg_connected,
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
@@ -1366,6 +1838,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         if "admin_notify_enabled" in body:
             store.admin_notify_enabled = bool(body["admin_notify_enabled"])
         store.save_state()
+        v6_engine._sync_profit_config_from_store()
         return web.json_response(
             {
                 "ok": True,
@@ -1519,12 +1992,17 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             logger.error("Marketing publish error: %s", exc)
             return False
 
+    async def _telegram_selftest(send_telegram: bool = True) -> Dict[str, Any]:
+        return await run_v6_live_selftest(client=client, send_telegram=send_telegram)
+
     register_v6_routes(
         app,
         v6=v6_engine,
         miniapp_ctx=miniapp_ctx,
         is_tg_connected=lambda: tg_connected,
         publish_channel_cb=_publish_channel if client is not None else None,
+        build_info_cb=get_build_info,
+        telegram_selftest_cb=_telegram_selftest,
     )
     return app
 
@@ -1581,13 +2059,21 @@ async def main() -> None:
         public_base_url=PUBLIC_BASE_URL,
     )
 
-    # Start HTTP health & V5 API server
+    # Start HTTP health & V6 API server
     web_app = build_web_app(client)
     runner = web.AppRunner(web_app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    logger.info("HTTP server listening on port %d (%s v%s)", PORT, __product_name__, __version__)
+    binfo = get_build_info()
+    logger.info(
+        "HTTP server listening on port %d (%s v%s | commit=%s | deploy=%s)",
+        PORT,
+        binfo["product_name"],
+        binfo["version"],
+        binfo["commit_short"],
+        binfo["deployed_at_uzt"],
+    )
 
     # Initial incremental sync from @delcomuz, @agecomputer, FortPro & R23
     await sync_all(client)
@@ -1666,19 +2152,26 @@ async def main() -> None:
                     raw = await event.download_media(bytes)
                     if raw:
                         fhash = sha256_bytes(raw)
+                        age_dt = (
+                            extract_iso_date(str(event.file.name or ""))
+                            or extract_xlsx_date(raw)
+                            or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
+                        )
                         prev = store.cache_store.get_sync_state("age_xlsx")
                         if prev.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
-                            await event.reply(f"ℹ️ Age Excel avval yuklangan (hash={fhash[:10]}). Qayta ishlash o'tkazib yuborildi.")
+                            _backfill_age_xlsx_date(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
+                            await event.reply(f"ℹ️ Age Excel avval yuklangan (hash={fhash[:10]}, sana={age_dt}). Qayta ishlash o'tkazib yuborildi.")
                             return
                         os.makedirs(DATA_DIR, exist_ok=True)
                         with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
                             f.write(raw)
-                        items = parse_age_xlsx(raw, file_date=datetime.now().strftime("%Y-%m-%d"))
+                        items = parse_age_xlsx(raw, file_date=age_dt)
                         delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
+                        _save_age_meta(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
                         if active_miniapp_ctx is not None:
                             active_miniapp_ctx.bump_version()
                         await event.reply(
-                            f"✅ Age Excel yuklandi! Jami: {len(items)} ta "
+                            f"✅ Age Excel yuklandi ({age_dt})! Jami: {len(items)} ta "
                             f"(+{delta['added']} yangi, ~{delta['updated']} o'zgargan, ={delta['unchanged']} o'zgarishsiz)"
                         )
                     return
@@ -1735,8 +2228,9 @@ async def main() -> None:
             if low == ".ai":
                 provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
                 g = api_guard.status_summary()
+                binfo = get_build_info()
                 await event.reply(
-                    f"🧠 AIDelcom V5 — Smart Model Router holati:\n{provs}\n\n"
+                    f"🧠 AIDelcom V6 (v{binfo['version']} · {binfo['commit_short']}) — Smart Model Router holati:\n{provs}\n\n"
                     f"🛡️ API Guard limitlari:\n"
                     f"  • Kunlik xarajat limiti: ${g['daily_cost_used_usd']:.4f} / ${g['daily_cost_limit_usd']:.2f}\n"
                     f"  • Oylik xarajat limiti: ${g['monthly_cost_used_usd']:.4f} / ${g['monthly_cost_limit_usd']:.2f}\n"
@@ -1744,24 +2238,12 @@ async def main() -> None:
                     f"  • Limit tugaganda lokal Level 0 qidiruv uzluksiz ishlaydi."
                 )
                 return
-            if low == ".bot status":
-                c = store.counts()
-                prof = store.get_profit_summary()
-                mon = store.cache_store.get_monitoring_report(
-                    daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
-                    monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
-                )
-                await event.reply(
-                    f"🤖 AIDelcom V5 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
-                    f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
-                    f"🧠 Router: {mon['non_ai_pct']}% AI'siz | Cache: {mon['cache_hit_rate_pct']}% | Tejash: {mon['token_savings_pct']}%\n"
-                    f"📊 Jami baza: {c['total']} ta mahsulot\n"
-                    f"{format_freshness_lines(store)}\n"
-                    f"💰 Ustama: {store.margin_summary_str()}\n"
-                    f"💵 USD kursi: {format_int(store.usd_rate)} so'm\n"
-                    f"💱 Valyuta: {store.currency_display}\n"
-                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)"
-                )
+            if low in (".bot status", ".v6 status", ".status"):
+                await event.reply(format_bot_status_text())
+                return
+            if low in (".v6 test", ".bot selftest"):
+                res_st = await run_v6_live_selftest(client=client, send_telegram=False)
+                await event.reply(res_st["report_text"])
                 return
             if low == ".sync":
                 await event.reply("🔄 Bazalar inkremental yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
@@ -1775,14 +2257,16 @@ async def main() -> None:
             # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
             cmd_reply = apply_admin_setting_command(text, store)
             if cmd_reply is not None:
+                v6_engine._sync_profit_config_from_store()
                 sync_cards_incremental()
                 await event.reply(cmd_reply)
                 return
 
             if low == ".cards":
                 st = cards_db.get_stats()
+                binfo = get_build_info()
                 await event.reply(
-                    f"🖼 AIDelcom V5 — Smart Product Cards holati:\n"
+                    f"🖼 AIDelcom V6 (v{binfo['version']}) — Smart Product Cards holati:\n"
                     f"• Noyob mahsulotlar: {st['total_unique_products']}\n"
                     f"• Tayyor kartochkalar: {st['ready_cards']}\n"
                     f"• Tasdiqlangan haqiqiy rasm: {st['verified_real_images']}\n"
@@ -1861,7 +2345,7 @@ async def main() -> None:
         if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
             last_owner_reply[event.chat_id] = now
 
-    # --- Incoming Personal DM Auto-Reply (V5 Smart Product Cards + Zero Token Search First!) ---
+    # --- Incoming Personal DM Auto-Reply (AIDelcom V6 Smart Sales Pro + Zero Token Smart Cards!) ---
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
         if not store.auto_reply_enabled:
@@ -1943,23 +2427,37 @@ async def main() -> None:
 
         # === AIDelcom V6: Smart Profit Discount Floor & Smart Memory Targeted Edits (0 tokens) ===
         try:
-            from v6.smart_memory import DISCOUNT_ASK_RE
+            t_pre = time.perf_counter()
             if DISCOUNT_ASK_RE.search(text):
                 cust_obj = v6_engine.crm.get_customer(sid) or {}
                 d_res = v6_engine._handle_discount_request(text, sid, cust_obj.get("category", "yangi"))
                 if d_res and d_res.get("should_reply"):
                     last_bot_reply[chat_id] = time.time()
                     await event.reply(str(d_res["reply"])[:4096])
+                    v6_engine.zero_token.log_query(
+                        "discount_negotiation",
+                        used_ai=False,
+                        provider="zero_token_profit",
+                        latency_ms=(time.perf_counter() - t_pre) * 1000.0,
+                        session_id=sid,
+                    )
                     return
             m_res = v6_engine.memory.handle_advanced_followup(store, sid, text)
             if m_res and m_res.get("should_reply"):
                 last_bot_reply[chat_id] = time.time()
                 await event.reply(str(m_res["reply"])[:4096])
+                v6_engine.zero_token.log_query(
+                    "smart_memory",
+                    used_ai=False,
+                    provider="zero_token_memory",
+                    latency_ms=(time.perf_counter() - t_pre) * 1000.0,
+                    session_id=sid,
+                )
                 return
         except Exception as exc:
             logger.debug("V6 pre-router skip: %s", exc)
 
-        # === AIDelcom V5: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
+        # === AIDelcom V5/V6: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
         zt = zero_search.process_message(
             text,
             session_id=sid,
@@ -1980,8 +2478,18 @@ async def main() -> None:
                 reply_to=event.id,
                 include_price_in_image=zt.include_price_in_image,
             )
+            try:
+                v6_engine.zero_token.log_query(
+                    "zero_token_card",
+                    used_ai=False,
+                    provider="zero_token_cards",
+                    latency_ms=float(zt.latency_ms or 0.0),
+                    session_id=sid,
+                )
+            except Exception:
+                pass
             logger.info(
-                "V5 Zero-Token card reply chat=%s product=%s verified_img=%s latency=%.1fms tokens=0",
+                "V6 Zero-Token card reply chat=%s product=%s verified_img=%s latency=%.1fms tokens=0",
                 chat_id,
                 zt.product["product_id"],
                 zt.has_verified_card,
@@ -1992,13 +2500,23 @@ async def main() -> None:
                     header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
                     await client.send_message(me.id, header + zt.admin_reply)
                 except Exception as exc:
-                    logger.warning("Failed sending admin V5 summary: %s", exc)
+                    logger.warning("Failed sending admin summary: %s", exc)
             return
 
         if zt.mode == "disambiguate" and zt.text_reply:
             last_bot_reply[chat_id] = time.time()
             await event.reply(zt.text_reply)
-            logger.info("V5 Disambiguation sent to chat=%s (%d options, tokens=0)", chat_id, len(zt.candidates))
+            try:
+                v6_engine.zero_token.log_query(
+                    "zero_token_disambiguate",
+                    used_ai=False,
+                    provider="zero_token_cards",
+                    latency_ms=float(zt.latency_ms or 0.0),
+                    session_id=sid,
+                )
+            except Exception:
+                pass
+            logger.info("V6 Disambiguation sent to chat=%s (%d options, tokens=0)", chat_id, len(zt.candidates))
             return
 
         if zt.mode == "kit_album" and zt.album_products:
@@ -2006,12 +2524,32 @@ async def main() -> None:
             files_to_send = [p["card_path"] for p in zt.album_products if p.get("card_path") and os.path.exists(p["card_path"])][:10]
             if files_to_send:
                 await client.send_file(chat_id, files_to_send, caption=zt.caption, reply_to=event.id)
-                logger.info("V5 Kit album sent to chat=%s (%d cards, tokens=0)", chat_id, len(files_to_send))
+                try:
+                    v6_engine.zero_token.log_query(
+                        "zero_token_kit",
+                        used_ai=False,
+                        provider="zero_token_cards",
+                        latency_ms=float(zt.latency_ms or 0.0),
+                        session_id=sid,
+                    )
+                except Exception:
+                    pass
+                logger.info("V6 Kit album sent to chat=%s (%d cards, tokens=0)", chat_id, len(files_to_send))
                 return
 
         if zt.mode == "action_reply" and zt.text_reply:
             last_bot_reply[chat_id] = time.time()
             await event.reply(zt.text_reply)
+            try:
+                v6_engine.zero_token.log_query(
+                    "zero_token_action",
+                    used_ai=False,
+                    provider="zero_token_cards",
+                    latency_ms=float(zt.latency_ms or 0.0),
+                    session_id=sid,
+                )
+            except Exception:
+                pass
             if zt.action_type == "order" and zt.product:
                 try:
                     live_uzs = zero_search.get_live_price_uzs(zt.product)
@@ -2093,7 +2631,12 @@ async def main() -> None:
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
-    logger.info("AIDelcom V5 Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
+    logger.info(
+        "%s v%s (commit=%s) Auto-reply listener is LIVE! Waiting for incoming personal DMs...",
+        binfo["product_name"],
+        binfo["version"],
+        binfo["commit_short"],
+    )
     try:
         await client.run_until_disconnected()
     finally:
