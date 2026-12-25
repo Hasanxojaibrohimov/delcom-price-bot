@@ -2,134 +2,148 @@
 <html lang="uz">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Aidelcom — Admin Panel</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23B45309'/><text x='16' y='22' text-anchor='middle' fill='%23fff' font-family='sans-serif' font-weight='800' font-size='18'>A</text></svg>" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>DELCOM PRO — AIDelcom V6 SMART SALES PRO</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23B45309'/><text x='16' y='22' text-anchor='middle' fill='%23fff' font-family='sans-serif' font-weight='800' font-size='18'>D</text></svg>" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/admin.css?v=1" />
+  <link rel="stylesheet" href="/static/admin.css?v=6" />
 </head>
 <body>
   <!-- Optional PIN Lock Overlay -->
   <div id="pinOverlay" class="pin-overlay hidden">
     <form id="pinForm" class="pin-card">
       <div class="pin-icon">🔐</div>
-      <h2 id="pinTitle">Admin Panelga kirish</h2>
-      <p id="pinDesc">Davom etish uchun Admin PIN kodini kiriting</p>
-      <input id="pinInput" type="password" placeholder="PIN kod..." autocomplete="current-password" required />
+      <h2>DELCOM PRO — Kirish</h2>
+      <p>Davom etish uchun Admin PIN kodini kiriting</p>
+      <input id="pinInput" type="password" inputmode="numeric" placeholder="PIN kod..." autocomplete="current-password" required />
       <div id="pinErr" class="err-msg hidden"></div>
-      <button class="btn-primary full" type="submit" id="pinBtn">Kirish</button>
+      <button class="btn-primary full" type="submit">Kirish</button>
     </form>
   </div>
 
+  <!-- Mobile Topbar (iPhone-friendly) -->
+  <header class="mobile-bar">
+    <button id="menuToggleBtn" class="menu-toggle" type="button" aria-label="Menu">☰</button>
+    <div class="mb-brand">
+      <span class="mb-dot"></span>
+      <strong>DELCOM PRO</strong>
+      <span class="mb-ver">V6</span>
+    </div>
+    <button id="mobileSyncBtn" class="icon-btn" type="button">🔄</button>
+  </header>
+  <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
   <div class="admin-layout">
-    <!-- Sidebar -->
-    <aside class="sidebar">
+    <!-- Sidebar (13+ DELCOM PRO Menu Sections) -->
+    <aside id="sidebar" class="sidebar">
       <div class="sb-brand">
-        <div class="sb-logo">A</div>
+        <div class="sb-logo">D</div>
         <div>
-          <div class="sb-title">Aidelcom</div>
-          <div class="sb-sub">Admin Panel</div>
+          <div class="sb-title">DELCOM PRO</div>
+          <div class="sb-sub">AIDelcom V6 SMART SALES</div>
         </div>
+        <button id="closeDrawerBtn" class="drawer-close" type="button">×</button>
       </div>
 
       <nav class="sb-nav">
-        <button class="sb-item active" data-tab="orders" type="button">
-          <span>📦</span>
-          <span id="navOrders">Buyurtmalar</span>
-          <span id="newOrderBadge" class="sb-badge hidden">0</span>
-        </button>
-        <button class="sb-item" data-tab="products" type="button">
-          <span>🛍</span>
-          <span id="navProducts">Mahsulotlar</span>
-        </button>
-        <button class="sb-item" data-tab="settings" type="button">
-          <span>⚙️</span>
-          <span id="navSettings">Sozlamalar</span>
-        </button>
+        <button class="sb-item active" data-tab="dashboard" type="button"><span>📊</span><span>Bosh sahifa</span></button>
+        <button class="sb-item" data-tab="products" type="button"><span>🛍</span><span>Mahsulotlar</span></button>
+        <button class="sb-item" data-tab="pricelists" type="button"><span>📈</span><span>Prayslar</span></button>
+        <button class="sb-item" data-tab="suppliers" type="button"><span>🏭</span><span>Yetkazib beruvchilar</span></button>
+        <button class="sb-item" data-tab="pricing" type="button"><span>💰</span><span>Narx va ustamalar</span></button>
+        <button class="sb-item" data-tab="customers" type="button"><span>👥</span><span>Mijozlar (CRM)</span></button>
+        <button class="sb-item" data-tab="orders" type="button"><span>📦</span><span>Buyurtmalar</span><span id="newOrderBadge" class="sb-badge hidden">0</span></button>
+        <button class="sb-item" data-tab="tenders" type="button"><span>📑</span><span>Tenderlar</span></button>
+        <button class="sb-item" data-tab="cards" type="button"><span>🖼</span><span>Mahsulot kartochkalari</span></button>
+        <button class="sb-item" data-tab="marketing" type="button"><span>📣</span><span>Reklama</span></button>
+        <button class="sb-item" data-tab="profit" type="button"><span>💹</span><span>Foyda hisoboti</span></button>
+        <button class="sb-item" data-tab="demand" type="button"><span>🔥</span><span>Talab monitoringi</span></button>
+        <button class="sb-item" data-tab="botcontrol" type="button"><span>🩺</span><span>Bot nazorati</span></button>
+        <button class="sb-item" data-tab="settings" type="button"><span>⚙️</span><span>Sozlamalar</span></button>
       </nav>
 
       <div class="sb-footer">
-        <button id="syncBtn" class="sb-action" type="button">🔄 <span id="syncBtnTxt">Bazani yangilash</span></button>
-        <a href="/" class="sb-action link">📱 <span id="storeLinkTxt">Mijoz ko‘rinishi (Mini App)</span></a>
-        <button id="langBtn" class="sb-action" type="button">🌐 RU</button>
+        <button id="syncBtn" class="sb-action" type="button">🔄 <span>Bazani yangilash</span></button>
+        <a href="/" class="sb-action link">📱 <span>Mijoz ko‘rinishi (Mini App)</span></a>
       </div>
     </aside>
 
     <!-- Main Workspace -->
     <main class="main-area">
-      <!-- TAB 1: ORDERS -->
-      <section id="tab-orders" class="panel active">
+      <!-- 0. DASHBOARD (All 15 KPIs) -->
+      <section id="tab-dashboard" class="panel active">
         <div class="panel-head">
-          <h1 id="ordersHeading">Buyurtmalar</h1>
-          <button id="refreshOrdersBtn" class="btn-outline" type="button">↻ Yangilash</button>
+          <div>
+            <h1>DELCOM PRO — Bosh sahifa</h1>
+            <div class="sub-line">AIDelcom V6 SMART SALES PRO · Barcha narxlar so‘mda</div>
+          </div>
+          <button class="btn-outline" type="button" onclick="loadDashboard()">↻ Yangilash</button>
         </div>
-
-        <div id="ordersKpi" class="kpi-grid four"></div>
-
-        <div id="orderStatusFilters" class="filter-pills"></div>
-
-        <div class="table-card">
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th id="thNo">№</th>
-                  <th id="thCustomer">Mijoz</th>
-                  <th id="thItems">Mahsulotlar</th>
-                  <th id="thAddress">Manzil / Izoh</th>
-                  <th id="thTotal">Summa</th>
-                  <th id="thStatus">Holat</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody id="ordersTbody"></tbody>
-            </table>
+        <div id="dashKpis" class="kpi-grid four"></div>
+        <div class="grid-two">
+          <div class="card">
+            <h3>🔥 Eng ko‘p so‘ralgan mahsulotlar</h3>
+            <div id="dashTopReq" class="list-box"></div>
+          </div>
+          <div class="card">
+            <h3>🏆 Eng ko‘p sotilgan mahsulotlar</h3>
+            <div id="dashTopSold" class="list-box"></div>
+          </div>
+        </div>
+        <div class="grid-two" style="margin-top:14px">
+          <div class="card">
+            <h3>📄 Yangilangan prayslar</h3>
+            <div id="dashUploads" class="list-box"></div>
+          </div>
+          <div class="card">
+            <h3>🩺 Bot va Server holati (Self-Healing)</h3>
+            <div id="dashHealth" class="list-box"></div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: PRODUCTS -->
+      <!-- 1. MAHSULOTLAR -->
       <section id="tab-products" class="panel">
         <div class="panel-head">
-          <h1 id="productsHeading">Mahsulotlar</h1>
+          <h1>Mahsulotlar</h1>
           <button id="addProductBtn" class="btn-primary" type="button">+ Yangi mahsulot</button>
         </div>
-
         <div id="productsKpi" class="kpi-grid five"></div>
-
         <div class="toolbar">
           <input id="prodSearch" type="search" class="input" placeholder="Nom, brend yoki SKU bo‘yicha qidirish..." />
           <select id="prodCatFilter" class="select"></select>
           <select id="prodSourceFilter" class="select">
-            <option value="all" id="srcAll">Barcha manbalar</option>
-            <option value="delcom">Delcom</option>
+            <option value="all">Barcha manbalar</option>
+            <option value="delcom">DELCOM</option>
             <option value="age computers">Age Computers</option>
             <option value="fortpro">FortPro</option>
+            <option value="r23">R23</option>
             <option value="custom">Custom</option>
           </select>
           <select id="prodStockFilter" class="select">
-            <option value="all" id="stkAll">Barcha holatlar</option>
-            <option value="in" id="stkIn">Mavjud</option>
-            <option value="out" id="stkOut">Qolmagan</option>
-            <option value="hidden" id="stkHidden">Yashirin</option>
-            <option value="featured" id="stkFeat">Tavsiya etilgan ⭐</option>
+            <option value="all">Barcha holatlar</option>
+            <option value="in">Mavjud</option>
+            <option value="out">Qolmagan</option>
+            <option value="hidden">Yashirin</option>
+            <option value="featured">Tavsiya etilgan ⭐</option>
           </select>
         </div>
-
         <div class="table-card">
           <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th id="thProd">Mahsulot</th>
-                  <th id="thCat">Kategoriya</th>
-                  <th id="thSource">Manba</th>
-                  <th id="thBase">Baza narxi</th>
-                  <th id="thClient">Mijoz narxi</th>
-                  <th id="thStock">Sklad</th>
-                  <th id="thActions">Amallar</th>
+                  <th>Mahsulot</th>
+                  <th>Kategoriya</th>
+                  <th>Manba</th>
+                  <th>Kirim narxi</th>
+                  <th>Sotuv (so‘m)</th>
+                  <th>Sklad</th>
+                  <th>Amallar</th>
                 </tr>
               </thead>
               <tbody id="productsTbody"></tbody>
@@ -139,91 +153,345 @@
         </div>
       </section>
 
-      <!-- TAB 3: SETTINGS -->
-      <section id="tab-settings" class="panel">
+      <!-- 2. PRAYSLAR (Smart Price Monitor + File Upload with Hash Dedup) -->
+      <section id="tab-pricelists" class="panel">
         <div class="panel-head">
-          <h1 id="settingsHeading">Sozlamalar</h1>
+          <h1>Prayslar va Narxlar Monitoringi</h1>
+          <button class="btn-outline" type="button" onclick="loadPriceMonitor()">↻ Yangilash</button>
         </div>
+        <div class="card" style="margin-bottom:14px">
+          <h3>📤 Yangi prays yuklash (SHA-256 takroriy fayl himoyasi bilan)</h3>
+          <div class="toolbar">
+            <select id="plSupplier" class="select">
+              <option value="R23">R23</option>
+              <option value="Delcom">DELCOM</option>
+              <option value="Age Computers">Age Computers (.xlsx)</option>
+              <option value="FortPro">FortPro (.csv)</option>
+            </select>
+            <input id="plFile" type="file" class="input" accept=".xlsx,.xls,.csv,.txt" />
+            <button id="plUploadBtn" class="btn-primary" type="button" onclick="uploadPricelist()">Yuklash va solishtirish</button>
+          </div>
+          <div id="plUploadMsg" class="hint"></div>
+        </div>
+        <div id="pmKpis" class="kpi-grid four"></div>
+        <div class="grid-two">
+          <div class="card"><h3>📉 Arzonlashgan mahsulotlar</h3><div id="pmDrops" class="list-box"></div></div>
+          <div class="card"><h3>📈 Qimmatlashgan mahsulotlar</h3><div id="pmUps" class="list-box"></div></div>
+        </div>
+        <div class="grid-two" style="margin-top:14px">
+          <div class="card"><h3>🆕 Yangi mahsulotlar</h3><div id="pmNew" class="list-box"></div></div>
+          <div class="card"><h3>❌ Ostatkasi tugaganlar</h3><div id="pmOut" class="list-box"></div></div>
+        </div>
+      </section>
 
+      <!-- 3. YETKAZIB BERUVCHILAR -->
+      <section id="tab-suppliers" class="panel">
+        <div class="panel-head">
+          <h1>Yetkazib beruvchilar va Eng foydali xaridlar</h1>
+          <button class="btn-outline" type="button" onclick="loadPriceMonitor()">↻ Yangilash</button>
+        </div>
+        <div id="supStats" class="kpi-grid four"></div>
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Mahsulot (Yagona ID)</th>
+                  <th>Eng arzon yetkazib beruvchi</th>
+                  <th>Minimal kirim (so‘m)</th>
+                  <th>Farq / Tejash</th>
+                  <th>Potensial foyda</th>
+                </tr>
+              </thead>
+              <tbody id="bestBuysTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. NARX VA USTAMALAR (Smart Profit) -->
+      <section id="tab-pricing" class="panel">
+        <div class="panel-head"><h1>Smart Profit — Narx, Ustama va Minimal Foyda</h1></div>
+        <div class="grid-two">
+          <form id="profitConfigForm" class="card">
+            <h3>⚙️ Umumiy foyda va chegirma qoidalari</h3>
+            <div class="form-row two">
+              <div><label>Valyuta kursi (1 USD = so‘m)</label><input id="pcUsdRate" type="number" step="50" required /></div>
+              <div>
+                <label>Ustama turi</label>
+                <select id="pcMode" class="select full">
+                  <option value="percent">Foizli (%)</option>
+                  <option value="fixed_uzs">Belgilangan so‘m</option>
+                  <option value="fixed_usd">Belgilangan USD</option>
+                </select>
+              </div>
+            </div>
+            <div class="form-row two">
+              <div><label>Chakana ustama (%)</label><input id="pcRetailPct" type="number" step="0.5" /></div>
+              <div><label>Ulgurji ustama (%)</label><input id="pcWholesalePct" type="number" step="0.5" /></div>
+            </div>
+            <div class="form-row two">
+              <div><label>Chakana belgilangan (so‘m)</label><input id="pcFixedUzs" type="number" step="10000" /></div>
+              <div><label>Ulgurji min. miqdor (dona)</label><input id="pcWholesaleQty" type="number" min="2" /></div>
+            </div>
+            <div class="form-row three">
+              <div><label>Minimal foyda (%)</label><input id="pcMinPct" type="number" step="0.5" /></div>
+              <div><label>Minimal foyda (so‘m)</label><input id="pcMinUzs" type="number" step="10000" /></div>
+              <div><label>Max chegirma (%)</label><input id="pcMaxDisc" type="number" step="0.5" /></div>
+            </div>
+            <button class="btn-primary full" type="submit">💾 Qoidalarni saqlash</button>
+          </form>
+
+          <form id="profitRuleForm" class="card">
+            <h3>➕ Alohida ustama qoidasi (Kategoriya / Brend / Mijoz)</h3>
+            <div class="form-row two">
+              <div>
+                <label>Daraja</label>
+                <select id="prScopeType" class="select full">
+                  <option value="category">Kategoriya (cpu, gpu, monitor...)</option>
+                  <option value="brand">Brend (ASUS, FP MAX, PCCooler...)</option>
+                  <option value="product">Mahsulot (RTX 5060...)</option>
+                  <option value="customer_tier">Mijoz toifasi (ulgurji, vip...)</option>
+                  <option value="customer">Maxsus mijoz (Telegram ID)</option>
+                </select>
+              </div>
+              <div><label>Kalit so‘z / ID</label><input id="prScopeKey" type="text" placeholder="gpu / ASUS / 123456" required /></div>
+            </div>
+            <div class="form-row three">
+              <div>
+                <label>Turi</label>
+                <select id="prMode" class="select full">
+                  <option value="percent">%</option>
+                  <option value="fixed_uzs">so‘m</option>
+                  <option value="fixed_usd">USD</option>
+                </select>
+              </div>
+              <div><label>Chakana ustama</label><input id="prVal" type="number" step="0.5" value="10" required /></div>
+              <div><label>Ulgurji ustama</label><input id="prWsVal" type="number" step="0.5" placeholder="Ixtiyoriy" /></div>
+            </div>
+            <button class="btn-primary full" type="submit">+ Qoida qo‘shish</button>
+          </form>
+        </div>
+        <div class="table-card" style="margin-top:14px">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Daraja</th><th>Kalit</th><th>Rejim</th><th>Chakana</th><th>Ulgurji</th><th></th></tr></thead>
+              <tbody id="profitRulesTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. MIJOZLAR (Mini CRM) -->
+      <section id="tab-customers" class="panel">
+        <div class="panel-head">
+          <h1>Mini CRM — Mijozlar bazasi</h1>
+          <button class="btn-outline" type="button" onclick="loadCustomers()">↻ Yangilash</button>
+        </div>
+        <div class="toolbar">
+          <input id="crmSearch" type="search" class="input" placeholder="Ism, telefon yoki Telegram ID..." />
+          <select id="crmCatFilter" class="select">
+            <option value="">Barcha toifalar</option>
+            <option value="yangi">Yangi mijoz</option>
+            <option value="doimiy">Doimiy mijoz</option>
+            <option value="ulgurji">Ulgurji mijoz</option>
+            <option value="korporativ">Korporativ mijoz</option>
+            <option value="vip">VIP mijoz</option>
+          </select>
+        </div>
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Mijoz / TG ID</th><th>Telefon</th><th>Toifa</th><th>So‘rovlar / Buyurtmalar</th><th>Jami xarid (so‘m)</th><th>Amallar</th></tr></thead>
+              <tbody id="customersTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. BUYURTMALAR (7-Stage CRM + Mini App) -->
+      <section id="tab-orders" class="panel">
+        <div class="panel-head">
+          <h1>Buyurtmalar (7 bosqichli CRM + Mini App)</h1>
+          <button id="refreshOrdersBtn" class="btn-outline" type="button">↻ Yangilash</button>
+        </div>
+        <div id="ordersKpi" class="kpi-grid four"></div>
+        <div id="orderStatusFilters" class="filter-pills"></div>
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr><th>№</th><th>Mijoz</th><th>Mahsulotlar</th><th>Manzil / Izoh</th><th>Summa (so‘m)</th><th>Holat</th><th></th></tr>
+              </thead>
+              <tbody id="ordersTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. TENDERLAR (Smart Tender + Document Upload + Excel/Word/PDF Export) -->
+      <section id="tab-tenders" class="panel">
+        <div class="panel-head"><h1>Smart Tender va Hujjat Tahlili</h1></div>
+        <div class="card" style="margin-bottom:14px">
+          <h3>📑 Texnik topshiriq tahlili (Matn yoki JPG/PNG/PDF/DOCX/XLSX/CSV)</h3>
+          <div class="form-row two">
+            <div><label>Tender nomi</label><input id="tdTitle" type="text" value="DELCOM Tijorat taklifi" /></div>
+            <div><label>Hujjat yuklash (ixtiyoriy)</label><input id="tdFile" type="file" accept=".jpg,.jpeg,.png,.pdf,.docx,.xls,.xlsx,.csv,.txt" /></div>
+          </div>
+          <div class="form-row">
+            <label>Yoki texnik talablarni har bir qatorga kiriting</label>
+            <textarea id="tdText" rows="4" placeholder="1. 5 dona Intel Core i5 16GB DDR4 512GB SSD&#10;2. 5 dona Monitor 24&quot; IPS 100Hz&#10;3. 15 dona TP-Link 8-port switch"></textarea>
+          </div>
+          <button class="btn-primary" type="button" onclick="runTenderAnalysis()">⚡ Tahlil qilish (0 AI token)</button>
+        </div>
+        <div id="tenderResultBox" class="card hidden" style="margin-bottom:14px"></div>
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>ID</th><th>Nomi</th><th>Pozitsiyalar</th><th>Moslik</th><th>Jami (so‘m)</th><th>Eksport</th></tr></thead>
+              <tbody id="tendersTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 8. MAHSULOT KARTOCHKALARI -->
+      <section id="tab-cards" class="panel">
+        <div class="panel-head">
+          <h1>Mahsulot kartochkalari (Oq fon, PNG + file_id cache)</h1>
+          <button class="btn-primary" type="button" onclick="generateCardsBatch()">🎨 12 ta kartochka yaratish</button>
+        </div>
+        <div id="cardsGrid" class="cards-grid"></div>
+      </section>
+
+      <!-- 9. REKLAMA (Smart Marketing — Admin Approval Gate!) -->
+      <section id="tab-marketing" class="panel">
+        <div class="panel-head">
+          <h1>Smart Marketing — Reklama va Kataloglar</h1>
+          <div class="act-row">
+            <button class="btn-outline" type="button" onclick="downloadMarketingFile('wholesale_xlsx')">📊 Ulgurji prays (.xlsx)</button>
+            <button class="btn-outline" type="button" onclick="downloadMarketingFile('illustrated_xlsx')">🖼 Rasmli katalog (.xlsx)</button>
+          </div>
+        </div>
+        <div class="card" style="margin-bottom:14px">
+          <h3>✍️ Yangi reklama qoralamasi (Draft — faqat admin tasdig‘i bilan joylanadi)</h3>
+          <div class="toolbar">
+            <select id="mkKind" class="select">
+              <option value="new_arrivals">Yangi mahsulotlar</option>
+              <option value="weekly_top">Haftalik TOP mahsulotlar</option>
+              <option value="promo">Aksiya va chegirmalar</option>
+              <option value="telegram_post">Umumiy Telegram post</option>
+            </select>
+            <input id="mkTitle" type="text" class="input" placeholder="Sarlavha (ixtiyoriy)..." />
+            <button class="btn-primary" type="button" onclick="createMarketingDraft()">+ Qoralama yaratish</button>
+          </div>
+        </div>
+        <div id="marketingDraftsList" class="stack-list"></div>
+      </section>
+
+      <!-- 10. FOYDA HISOBOTI -->
+      <section id="tab-profit" class="panel">
+        <div class="panel-head">
+          <h1>Foyda hisoboti (Real va Potensial)</h1>
+          <button class="btn-outline" type="button" onclick="loadProfitReport()">↻ Yangilash</button>
+        </div>
+        <div id="profitReportKpis" class="kpi-grid four"></div>
+      </section>
+
+      <!-- 11. TALAB MONITORINGI (Smart Demand) -->
+      <section id="tab-demand" class="panel">
+        <div class="panel-head">
+          <h1>Talab monitoringi — Topilmagan mahsulotlar</h1>
+          <button class="btn-primary" type="button" onclick="checkDemandRestock()">🔔 Bazadan qayta tekshirish</button>
+        </div>
+        <div class="table-card">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>So‘ralgan mahsulot</th><th>Kategoriya</th><th>So‘rovlar</th><th>Mijozlar</th><th>Holat</th><th>Tavsiya</th></tr></thead>
+              <tbody id="demandTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 12. BOT NAZORATI (Self-Healing, Zero Token Limits, Backups, Rollback, Logs) -->
+      <section id="tab-botcontrol" class="panel">
+        <div class="panel-head">
+          <h1>Bot nazorati, Self-Healing va Zero Token Engine</h1>
+          <button class="btn-primary" type="button" onclick="createManualBackup()">💾 Backup yaratish</button>
+        </div>
+        <div id="sysHealthKpis" class="kpi-grid four"></div>
+        <div class="grid-two">
+          <form id="aiLimitsForm" class="card">
+            <h3>⚡ Zero Token Engine — Kunlik / Oylik AI Limitlari</h3>
+            <div class="form-row two">
+              <div><label>Kunlik token limiti</label><input id="alDayTok" type="number" /></div>
+              <div><label>Oylik token limiti</label><input id="alMonTok" type="number" /></div>
+            </div>
+            <div class="form-row two">
+              <div><label>Kunlik xarajat ($)</label><input id="alDayUsd" type="number" step="0.1" /></div>
+              <div><label>Oylik xarajat ($)</label><input id="alMonUsd" type="number" step="0.5" /></div>
+            </div>
+            <label class="check-row"><input id="alEnabled" type="checkbox" /> <span>AI fallback yoqilgan (o‘chirilsa 100% lokal rejim)</span></label>
+            <button class="btn-primary full" style="margin-top:10px" type="submit">💾 Limitlarni saqlash</button>
+          </form>
+
+          <div class="card">
+            <h3>💾 Zaxira nusxalar (Backup & Rollback)</h3>
+            <div id="backupsList" class="list-box"></div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:14px">
+          <h3>🧾 Tizim loglari</h3>
+          <div id="sysLogsBox" class="list-box"></div>
+        </div>
+      </section>
+
+      <!-- 13. SOZLAMALAR -->
+      <section id="tab-settings" class="panel">
+        <div class="panel-head"><h1>Sozlamalar</h1></div>
         <form id="settingsForm" class="settings-grid">
           <div class="card">
-            <h3 id="secPricing">Narx va Bot sozlamalari (Jonli baza)</h3>
+            <h3>Narx va Bot sozlamalari (Jonli baza)</h3>
+            <div class="form-row"><label>Dollar kursi (1 USD = so‘m)</label><input id="setUsdRate" type="number" step="50" min="1000" required /></div>
+            <div class="form-row"><label>Ustama foizi (%)</label><input id="setMarkup" type="number" step="0.5" min="0" max="300" required /></div>
             <div class="form-row">
-              <label id="lblUsdRate">Dollar kursi (1 USD = so‘m)</label>
-              <input id="setUsdRate" type="number" step="50" min="1000" required />
-            </div>
-            <div class="form-row">
-              <label id="lblMarkup">Ustama foizi (%)</label>
-              <input id="setMarkup" type="number" step="0.5" min="0" max="300" required />
-            </div>
-            <div class="form-row">
-              <label id="lblCurrDisp">Botda valyuta ko‘rsatish</label>
+              <label>Botda valyuta ko‘rsatish (V6 tavsiya: UZS)</label>
               <select id="setCurrDisp" class="select full">
-                <option value="UZS">UZS</option>
-                <option value="USD">USD</option>
+                <option value="UZS">Faqat so‘m (UZS)</option>
                 <option value="Ikkalasi">Ikkalasi (USD + UZS)</option>
+                <option value="USD">USD</option>
               </select>
             </div>
-            <label class="check-row">
-              <input id="setAutoReply" type="checkbox" />
-              <span id="lblAutoReply">Shaxsiy lichkada Avto-javob boti yoqilgan</span>
-            </label>
+            <label class="check-row"><input id="setAutoReply" type="checkbox" /><span>Shaxsiy lichkada Avto-javob boti yoqilgan</span></label>
           </div>
 
           <div class="card">
-            <h3 id="secStore">Do‘kon ma’lumotlari</h3>
-            <div class="form-row">
-              <label id="lblStoreName">Do‘kon nomi</label>
-              <input id="setStoreName" type="text" />
+            <h3>Do‘kon ma’lumotlari</h3>
+            <div class="form-row"><label>Do‘kon nomi</label><input id="setStoreName" type="text" /></div>
+            <div class="form-row two">
+              <div><label>Telefon 1</label><input id="setPhone1" type="text" /></div>
+              <div><label>Telefon 2</label><input id="setPhone2" type="text" /></div>
             </div>
             <div class="form-row two">
-              <div>
-                <label id="lblPhone1">Telefon 1</label>
-                <input id="setPhone1" type="text" placeholder="+998 90 123 45 67" />
-              </div>
-              <div>
-                <label id="lblPhone2">Telefon 2</label>
-                <input id="setPhone2" type="text" placeholder="+998 90 ..." />
-              </div>
+              <div><label>Ish vaqti (UZ)</label><input id="setHoursUz" type="text" /></div>
+              <div><label>Время работы (RU)</label><input id="setHoursRu" type="text" /></div>
             </div>
             <div class="form-row two">
-              <div>
-                <label>Ish vaqti (UZ)</label>
-                <input id="setHoursUz" type="text" />
-              </div>
-              <div>
-                <label>Время работы (RU)</label>
-                <input id="setHoursRu" type="text" />
-              </div>
+              <div><label>Manzil (UZ)</label><input id="setAddrUz" type="text" /></div>
+              <div><label>Адрес (RU)</label><input id="setAddrRu" type="text" /></div>
             </div>
             <div class="form-row two">
-              <div>
-                <label>Manzil (UZ)</label>
-                <input id="setAddrUz" type="text" />
-              </div>
-              <div>
-                <label>Адрес (RU)</label>
-                <input id="setAddrRu" type="text" />
-              </div>
-            </div>
-            <div class="form-row two">
-              <div>
-                <label>Telegram (@username)</label>
-                <input id="setTgHandle" type="text" placeholder="@delcomuz" />
-              </div>
-              <div>
-                <label id="lblInstPct">Bo‘lib to‘lash ustamasi (12 oy, %)</label>
-                <input id="setInstPct" type="number" min="0" max="100" />
-              </div>
+              <div><label>Telegram (@username)</label><input id="setTgHandle" type="text" /></div>
+              <div><label>Bo‘lib to‘lash ustamasi (12 oy, %)</label><input id="setInstPct" type="number" min="0" max="100" /></div>
             </div>
           </div>
 
           <div class="card">
-            <h3 id="secSecurity">Xavfsizlik va Telegram buyurtma xabarlari</h3>
-            <p class="hint" id="secHint">Buyurtmalar avtomatik ravishda Telegram "Saved Messages" ga yuboriladi. Qo‘shimcha guruh/botga ham yuborish uchun Bot Token va Chat ID kiriting.</p>
+            <h3>Xavfsizlik va Admin autentifikatsiya</h3>
             <div class="form-row">
-              <label id="lblPin">Yangi Admin PIN (bo‘sh qoldirsangiz o‘zgarmaydi)</label>
-              <input id="setAdminPin" type="password" placeholder="Masalan: 1234" />
+              <label>Yangi Admin PIN (bo‘sh qoldirsangiz o‘zgarmaydi)</label>
+              <input id="setAdminPin" type="password" placeholder="Masalan: 7788" />
               <div id="pinStatusNote" class="hint sm"></div>
             </div>
             <div class="form-row">
@@ -255,38 +523,20 @@
       </div>
       <div class="modal-body">
         <input id="pmId" type="hidden" />
-        <div class="form-row" id="pmNameRow">
-          <label>Mahsulot nomi *</label>
-          <input id="pmName" type="text" required />
+        <div class="form-row" id="pmNameRow"><label>Mahsulot nomi *</label><input id="pmName" type="text" required /></div>
+        <div class="form-row two">
+          <div id="pmBrandRow"><label>Brend</label><input id="pmBrand" type="text" /></div>
+          <div><label>Kategoriya</label><select id="pmCategory" class="select full"></select></div>
         </div>
         <div class="form-row two">
-          <div id="pmBrandRow">
-            <label>Brend</label>
-            <input id="pmBrand" type="text" />
-          </div>
-          <div>
-            <label>Kategoriya</label>
-            <select id="pmCategory" class="select full"></select>
-          </div>
-        </div>
-        <div class="form-row two">
-          <div>
-            <label>Maxsus mijoz narxi (USD)</label>
-            <input id="pmPriceUsd" type="number" step="0.5" min="0" placeholder="Avto (ustama bilan)" />
-          </div>
-          <div>
-            <label>Eski narx — chizilgan (so‘m, ixtiyoriy)</label>
-            <input id="pmOldUzs" type="number" step="1000" min="0" placeholder="Masalan: 2500000" />
-          </div>
+          <div><label>Maxsus narx (USD ekv.)</label><input id="pmPriceUsd" type="number" step="0.5" min="0" placeholder="Avto" /></div>
+          <div><label>Eski narx (so‘m)</label><input id="pmOldUzs" type="number" step="1000" min="0" /></div>
         </div>
         <div class="form-row two">
           <div>
             <label>Badge</label>
             <select id="pmBadge" class="select full">
-              <option value="">Yo‘q</option>
-              <option value="new">Yangi / Новинка</option>
-              <option value="HIT">HIT</option>
-              <option value="SALE">SALE</option>
+              <option value="">Yo‘q</option><option value="new">Yangi</option><option value="HIT">HIT</option><option value="SALE">SALE</option>
             </select>
           </div>
           <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:8px">
@@ -294,10 +544,7 @@
             <label class="check-row"><input id="pmFeatured" type="checkbox" /> <span>Tavsiya etilgan ⭐</span></label>
           </div>
         </div>
-        <div class="form-row">
-          <label>Tavsif</label>
-          <textarea id="pmDesc" rows="2"></textarea>
-        </div>
+        <div class="form-row"><label>Tavsif</label><textarea id="pmDesc" rows="2"></textarea></div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn-outline" onclick="closeProdModal()">Bekor qilish</button>
@@ -307,6 +554,6 @@
   </div>
 
   <div id="toast" class="toast hidden"></div>
-  <script src="/static/admin.js?v=1"></script>
+  <script src="/static/admin.js?v=6"></script>
 </body>
 </html>

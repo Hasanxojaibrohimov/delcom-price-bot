@@ -255,7 +255,8 @@ if (!state.clientToken) {
 const t = () => I18N[state.lang] || I18N.uz;
 const fmtNum = (n) => Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 const fmtUzs = (n) => `${fmtNum(n)} ${t().sum}`;
-const fmtUsd = (n) => `$${Number(n || 0) % 1 === 0 ? Math.round(n) : Number(n).toFixed(1)}`;
+// AIDelcom V6: All customer-facing prices are displayed strictly in UZS (so'm) only
+const fmtUsd = (_n) => "";
 const esc = (s) => String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 function catLabel(catId) {
@@ -566,7 +567,7 @@ function renderBuilder() {
     <div class="hb-left">
       <div class="hb-slot">#${idx} · ${esc(catLabel(s))}</div>
       <div class="hb-name">${prod ? esc(prod.name) : esc(t().notSelected)}</div>
-      <div class="hb-price">${prod ? `${fmtUzs(prod.price_uzs)} · ${fmtUsd(prod.price_usd)}` : "—"}</div>
+      <div class="hb-price">${prod ? fmtUzs(prod.price_uzs) : "—"}</div>
     </div>
     <div class="hb-actions">
       <button class="hb-btn primary" type="button" onclick="openSlotModal('${s}')">${prod ? t().change : t().choose}</button>
@@ -588,7 +589,7 @@ function renderBuilder() {
   const perMonth = Math.round((totalUzs * instMarkup) / months / 1000) * 1000;
 
   document.getElementById("buildTotalUzs").textContent = fmtUzs(totalUzs);
-  document.getElementById("buildTotalSub").textContent = `${fmtUsd(totalUsd)} · ${chosen.length} ${state.lang === "ru" ? "компл." : "ta qism"}`;
+  document.getElementById("buildTotalSub").textContent = `${chosen.length} ${state.lang === "ru" ? "компл." : "ta qism"}`;
   document.getElementById("installmentVal").textContent = `${fmtNum(perMonth)} ${t().perMonth}`;
 
   renderCompatAndFps();

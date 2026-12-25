@@ -669,23 +669,42 @@ def build_pc_for_budget(
 
                 need_tdp = 160 if cpu.tdp_w >= 125 else 95
                 cooler_fits = [c for c in coolers_sorted if c.max_tdp_w >= need_tdp] or coolers_sorted
-                # Prefer Delcom cooler (HF-662!) if within 15% of cheapest adequate cooler
+                # Section 16: Prioritize DELCOM FP MAX & PCCooler coolers when adequate
                 c_min = cooler_fits[0].sell_usd
-                delcom_coolers = [c for c in cooler_fits if c.supplier_prio == 1 and c.sell_usd <= max(c_min * 1.8, 25.0)]
+                delcom_pref_coolers = [
+                    c for c in cooler_fits
+                    if (c.supplier_prio == 1 or re.search(r"fp\s*max|pccooler|pc\s*cooler", c.product.search_text, re.I))
+                    and c.sell_usd <= max(c_min * 1.8, 28.0)
+                ]
+                delcom_pref_coolers.sort(
+                    key=lambda c: (
+                        0 if (c.supplier_prio == 1 and re.search(r"fp\s*max|pccooler|pc\s*cooler", c.product.search_text, re.I)) else (1 if c.supplier_prio == 1 else 2),
+                        c.sell_usd,
+                    )
+                )
                 if tower_budget >= 2200 and cpu.tdp_w >= 125:
                     aio_fits = [c for c in cooler_fits if c.is_aio and c.sell_usd <= tower_budget * 0.08]
                     cooler = aio_fits[0] if aio_fits else cooler_fits[0]
-                elif delcom_coolers and cpu.tdp_w < 125:
-                    cooler = delcom_coolers[0]
+                elif delcom_pref_coolers and cpu.tdp_w < 125:
+                    cooler = delcom_pref_coolers[0]
                 else:
                     cooler = cooler_fits[0]
 
                 for mb in mb_samples:
                     case_fits = [c for c in cases_sorted if (c.supports_atx if mb.form_factor == "ATX" else True)] or cases_sorted
-                    # Scale case nicely with budget, favoring Delcom cases if within tier
+                    # Section 16: Scale case nicely with budget, favoring DELCOM FP MAX / PCCooler cases
                     case_target = min(max(tower_budget * 0.045, 22.0), 180.0)
                     case_ok = [c for c in case_fits if c.sell_usd <= case_target * 1.35] or [case_fits[0]]
-                    delcom_cases = [c for c in case_ok if c.supplier_prio == 1]
+                    delcom_cases = [
+                        c for c in case_ok
+                        if c.supplier_prio == 1 or re.search(r"fp\s*max|pccooler|pc\s*cooler", c.product.search_text, re.I)
+                    ]
+                    delcom_cases.sort(
+                        key=lambda c: (
+                            0 if (c.supplier_prio == 1 and re.search(r"fp\s*max|pccooler|pc\s*cooler", c.product.search_text, re.I)) else (1 if c.supplier_prio == 1 else 2),
+                            c.sell_usd,
+                        )
+                    )
                     case = delcom_cases[0] if delcom_cases else max(case_ok, key=lambda x: (x.tier if x.sell_usd <= case_target else 0.0, -x.sell_usd))
 
                     for ram in ram_samples:
@@ -1105,14 +1124,18 @@ def _peripherals_summary(with_monitor: bool, with_keyboard: bool, with_mouse: bo
     return " + ".join(inc) + " bilan" if inc else "Faqat sistemnik (monitorsiz)"
 
 
-def format_customer_build(build: PCBuildResult) -> str:
-    """Customer-facing reply: BOTH USD & UZS selling prices, compatibility check, ZERO supplier/cost/profit leaks."""
+def format_customer_build(build: PCBuildResult, uzs_only: bool = False) -> str:
+    """Customer-facing reply: UZS-only in V6 mode (or USD+UZS if requested), ZERO supplier/cost/profit leaks."""
     role_title = ROLE_TITLES_UZ.get(build.role, ROLE_TITLES_UZ["universal"])
     periph_label = _peripherals_summary(build.with_monitor, build.with_keyboard, build.with_mouse)
 
     lines: List[str] = []
     if build.change_notes:
         lines.append(f"Assalomu alaykum! Konfiguratsiya yangilandi ({', '.join(build.change_notes)}):\n")
+    elif uzs_only:
+        lines.append(
+            f"Assalomu alaykum! Siz uchun tanlangan {role_title} konfiguratsiya ({periph_label}):\n"
+        )
     else:
         lines.append(
             f"Assalomu alaykum! {_fmt_usd(build.budget_usd)} budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
@@ -1121,17 +1144,23 @@ def format_customer_build(build: PCBuildResult) -> str:
     for idx, (slot, part, qty) in enumerate(build.parts, 1):
         label = SLOT_LABELS_UZ.get(slot, slot.upper())
         clean_name = strip_supplier_artifacts(part.product.name)
-        usd_s = _fmt_usd(part.sell_usd * qty)
         uzs_s = f"{format_int(part.sell_uzs * qty)} so'm"
         lines.append(f"{idx}. {label}: {clean_name}")
-        lines.append(f"   💰 {usd_s} ({uzs_s})")
+        if uzs_only:
+            lines.append(f"   💰 {uzs_s}")
+        else:
+            usd_s = _fmt_usd(part.sell_usd * qty)
+            lines.append(f"   💰 {usd_s} ({uzs_s})")
 
     lines.append("\n━━━━━━━━━━━━━━")
-    lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
+    if uzs_only:
+        lines.append(f"🧮 Jami: {format_int(build.total_sell_uzs)} so'm")
+    else:
+        lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
     lines.append(f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}")
     lines.append("✅ Barcha qismlar mavjud")
 
-    lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «kuchliroq variant» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+    lines.append("\n💡 Xohlasangiz «arzonroq variant ber», «RAMni 32 GB qil», «Monitorni almashtir», «Videokartani kuchliroq qil», «chegirma bering» yoki «narxsiz ro'yxat yubor» deb yozishingiz mumkin.")
     return "\n".join(lines)
 
 

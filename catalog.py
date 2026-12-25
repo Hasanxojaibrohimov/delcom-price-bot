@@ -54,6 +54,7 @@ SUPPLIER_PRIORITY = {
     "delcom": 1,
     "age computers": 2,
     "fortpro": 3,
+    "r23": 4,
 }
 
 KNOWN_BRANDS = [
@@ -64,7 +65,8 @@ KNOWN_BRANDS = [
     "Gamdias", "TRYX", "ID Cooling", "Maxsun", "Acer", "Dell", "Samsung", "LG", "BenQ",
     "Huawei", "Fujitsu", "TP-Link", "MikroTik", "Cortex", "APEX", "Premier", "Kingston",
     "Crucial", "WD", "Seagate", "Toshiba", "Epson", "Canon", "Xprinter", "Meetion",
-    "Manli", "Inno3D", "PNY", "HKC", "Lexar", "Hiksemi", "Hikvision",
+    "Manli", "Inno3D", "PNY", "HKC", "Lexar", "Hiksemi", "Hikvision", "FP MAX", "PCCooler",
+    "Yealink", "Grandstream", "APC",
 ]
 
 HARDWARE_SYNONYMS: Dict[str, List[str]] = {
@@ -711,6 +713,7 @@ class CatalogStore:
             "age_xlsx": [],
             "age_tg": [],
             "fortpro": [],
+            "r23": [],
         }
         self.last_sync: Dict[str, str] = {}
         self.markup_mode: str = os.environ.get("MARKUP_MODE", "percent")  # "percent" | "fixed"
@@ -718,7 +721,7 @@ class CatalogStore:
         self.markup_fixed_usd: float = float(os.environ.get("MARKUP_FIXED_USD", "20"))
         self.product_margins: Dict[str, Dict[str, object]] = {}
         self.usd_rate: float = float(os.environ.get("USD_RATE", "12250"))
-        self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "Ikkalasi")
+        self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "UZS")
         self.auto_reply_enabled: bool = os.environ.get("AUTO_REPLY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
@@ -792,7 +795,7 @@ class CatalogStore:
 
     def all_products(self) -> List[Product]:
         out: List[Product] = []
-        for k in ("delcom", "age_tg", "age_xlsx", "fortpro"):
+        for k in ("delcom", "age_tg", "age_xlsx", "fortpro", "r23"):
             out.extend(self.by_source.get(k, []))
         return out
 
@@ -826,7 +829,7 @@ class CatalogStore:
         """Report newest date, age in days, and freshness status per supplier source."""
         now = datetime.now(TASHKENT_TZ)
         report: Dict[str, Dict[str, object]] = {}
-        for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+        for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
             items = self.by_source.get(key, [])
             dates = [self._parse_date(p.date) for p in items]
             valid = [d for d in dates if d is not None]
@@ -847,7 +850,7 @@ class CatalogStore:
     def stale_warnings(self) -> List[str]:
         rep = self.freshness_report()
         warns: List[str] = []
-        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
         for k, info in rep.items():
             if info["status"] in ("WARN", "STALE"):
                 warns.append(f"{names.get(k, k)}: {info['latest_date']} ({info['age_days']} kun oldingi)")
@@ -859,6 +862,7 @@ class CatalogStore:
             "age_xlsx": len(self.by_source.get("age_xlsx", [])),
             "age_tg": len(self.by_source.get("age_tg", [])),
             "fortpro": len(self.by_source.get("fortpro", [])),
+            "r23": len(self.by_source.get("r23", [])),
             "total": sum(len(v) for v in self.by_source.values()),
         }
 
@@ -1687,10 +1691,10 @@ class CatalogStore:
 
 def format_freshness_lines(cat_store: CatalogStore) -> str:
     rep = cat_store.freshness_report()
-    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro"}
+    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
     icons = {"FRESH": "🟢", "OK": "🟢", "WARN": "🟡", "STALE": "🔴", "EMPTY": "⚪"}
     lines: List[str] = []
-    for key in ("delcom", "age_xlsx", "age_tg", "fortpro"):
+    for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
         info = rep[key]
         ico = icons.get(str(info["status"]), "⚪")
         age_str = f", {info['age_days']} kun" if info["age_days"] is not None else ""

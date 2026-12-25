@@ -77,8 +77,16 @@ CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
+from miniapp_db import MiniAppStorage
+from miniapp_routes import MiniAppContext, register_miniapp_routes
+from v6 import __product_name__, __version__
+from v6.admin_routes import register_v6_routes
+from v6.engine import AIDelcomV6Engine
+from v6.price_monitor import parse_r23_price_file
+
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
 ai_router = FreeAIRouter()
+v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR)
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -123,6 +131,24 @@ def load_age_fallback_from_disk() -> int:
                     return len(items)
             except Exception as exc:
                 logger.error("Failed parsing Age Excel %s: %s", path, exc)
+    return 0
+
+
+def load_r23_from_disk() -> int:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    for pattern in ("r23_latest.*", "r23_*.xlsx", "r23_*.csv"):
+        matches = sorted(glob.glob(os.path.join(DATA_DIR, pattern)))
+        if matches:
+            path = matches[-1]
+            try:
+                with open(path, "rb") as f:
+                    items = parse_r23_price_file(f.read(), filename=os.path.basename(path))
+                if items:
+                    store.set_source_products("r23", items, utc_now_str())
+                    logger.info("Loaded %d R23 products from %s", len(items), os.path.basename(path))
+                    return len(items)
+            except Exception as exc:
+                logger.error("Failed parsing R23 file %s: %s", path, exc)
     return 0
 
 
@@ -198,21 +224,59 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
+    load_r23_from_disk()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
     await sync_telegram_channel_posts(client, "agecomputer", "Age Computers", "age_tg", limit=150)
     c = store.counts()
+    try:
+        v6_res = v6_engine.on_catalog_synced()
+        restocks = v6_res.get("restock_matches") or []
+        if restocks and client is not None and client.is_connected():
+            lines = ["🔔 SMART DEMAND — KUTILAYOTGAN MAHSULOTLAR BAZADA PAYDO BO'LDI:"]
+            for rm in restocks[:10]:
+                lines.append(
+                    f"• {rm['requested_query']} ({rm['request_count']}× so'ralgan) → {rm['matched_product']} — {rm['price_formatted']}"
+                )
+                for cust in rm.get("consenting_customers") or []:
+                    try:
+                        cid = int(cust["telegram_id"])
+                        await client.send_message(
+                            cid,
+                            f"Assalomu alaykum! Siz avval so'ragan mahsulot sotuvga keldi:\n\n"
+                            f"• {rm['matched_product']}\n"
+                            f"💰 Narxi: {rm['price_formatted']}\n\n"
+                            f"Buyurtma berish uchun yozishingiz mumkin.",
+                        )
+                    except Exception:
+                        pass
+                v6_engine.demand.mark_notified(rm["demand_id"])
+            try:
+                await client.send_message("me", "\n".join(lines))
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.warning("V6 post-sync hook error: %s", exc)
+        v6_engine.healing.log_event("WARNING", "sync", f"Post-sync hook error: {exc}")
     logger.info("Full sync complete: %s", c)
     return c
 
 
 async def periodic_sync_loop(client: TelegramClient) -> None:
+    cycles = 0
     while True:
         await asyncio.sleep(SYNC_INTERVAL_SECONDS)
+        cycles += 1
         try:
             await sync_all(client)
+            v6_engine.voice.maybe_unload_idle()
+            v6_engine.crm.purge_expired_customers()
+            # Automatic rotating backup every 6 sync cycles (~6 hours)
+            if cycles % 6 == 0:
+                v6_engine.healing.create_backup(note="scheduled_auto")
         except Exception as exc:
             logger.error("Periodic sync error: %s", exc)
+            await v6_engine.healing.notify_admin_error("periodic_sync", str(exc))
 
 
 PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
@@ -229,9 +293,6 @@ def check_api_auth(request: web.Request) -> bool:
     key = request.headers.get("X-API-Key", "")
     return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
 
-
-from miniapp_db import MiniAppStorage
-from miniapp_routes import MiniAppContext, register_miniapp_routes
 
 miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
 
@@ -329,11 +390,13 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
     async def health(_request: web.Request) -> web.Response:
+        ai_stats = v6_engine.zero_token.get_usage_stats()
         return web.json_response(
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "2.0.0",
+                "product_name": __product_name__,
+                "version": __version__,
                 "telegram_connected": tg_connected,
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
@@ -347,6 +410,20 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "counts": store.counts(),
                 "freshness": store.freshness_report(),
                 "profit_today": store.get_profit_summary(),
+                "zero_token": {
+                    "today_requests": ai_stats["today_requests"],
+                    "today_zero_token_pct": ai_stats["today_zero_token_pct"],
+                    "today_tokens": ai_stats["today_tokens"],
+                    "today_cost_usd": ai_stats["today_cost_usd"],
+                    "avg_latency_ms": ai_stats["today_avg_latency_ms"],
+                    "rapidfuzz_enabled": ai_stats["rapidfuzz_enabled"],
+                },
+                "v6_health": v6_engine.healing.health_report(
+                    tg_connected=tg_connected,
+                    catalog_counts=store.counts(),
+                    ai_status=ai_stats["limits"],
+                ),
+                "voice_status": v6_engine.voice.status(),
                 "last_sync": store.last_sync,
             }
         )
@@ -383,13 +460,19 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 {"ok": True, "should_reply": False, "reason": "admin_command_blocked", "matches_count": 0, "reply": ""}
             )
 
-        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
+        has_sess = store.has_session(sid) or bool(v6_engine.memory.get_session(sid))
+        can_ai, _ = v6_engine.zero_token.can_use_ai()
+        routed = (
+            await ai_router.route_async(text, store.usd_rate, has_session=has_sess)
+            if can_ai
+            else ai_router.route_local(text, store.usd_rate, has_session=has_sess)
+        )
         # Always include_admin=False on public unified API v1!
-        res = store.handle_query(
+        res = v6_engine.process_message(
             text,
+            session_id=sid,
             include_admin=False,
             routed_intent=routed,
-            session_id=sid or None,
             record_profit=record_profit,
         )
         safe_keys = (
@@ -400,10 +483,13 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "is_budget_build",
             "is_config",
             "is_no_price",
+            "is_discount",
             "role",
             "budget_usd",
             "total_sell_usd",
             "total_sell_uzs",
+            "qty_multiplier",
+            "stock_check",
             "compatible",
             "candidates_evaluated",
             "chosen_vendor",
@@ -597,6 +683,28 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         bot_api_key=BOT_API_KEY,
     )
     register_miniapp_routes(app, miniapp_ctx)
+
+    async def _publish_channel(content: str, media_path: str = "") -> bool:
+        if client is None or not client.is_connected():
+            return False
+        target_ch = (os.environ.get("MARKETING_CHANNEL") or "me").strip()
+        try:
+            if media_path and os.path.exists(media_path):
+                await client.send_file(target_ch, media_path, caption=content[:1024])
+            else:
+                await client.send_message(target_ch, content)
+            return True
+        except Exception as exc:
+            logger.error("Marketing publish error: %s", exc)
+            return False
+
+    register_v6_routes(
+        app,
+        v6=v6_engine,
+        miniapp_ctx=miniapp_ctx,
+        is_tg_connected=lambda: tg_connected,
+        publish_channel_cb=_publish_channel if client is not None else None,
+    )
     return app
 
 
@@ -613,6 +721,7 @@ async def main() -> None:
     # Pre-load local baseline data immediately
     load_fortpro_from_disk()
     load_age_fallback_from_disk()
+    load_r23_from_disk()
 
     logger.info("Connecting to Telegram via StringSession...")
     client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
@@ -625,16 +734,26 @@ async def main() -> None:
     tg_user_name = f"{me.first_name or ''} {me.last_name or ''}".strip()
     logger.info("Telegram authorized successfully! User ID=%s", me.id)
 
-    # Start HTTP health & FortPro sync server
+    async def _admin_alert(msg: str) -> None:
+        if client.is_connected():
+            await client.send_message(me.id, msg[:4000])
+
+    v6_engine.healing.alert_callback = _admin_alert
+
+    # Start HTTP health, Mini App, Unified API v1 & DELCOM PRO Admin Panel
     web_app = build_web_app(client)
     runner = web.AppRunner(web_app)
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    logger.info("HTTP server listening on port %d", PORT)
+    logger.info("HTTP server listening on port %d (%s v%s)", PORT, __product_name__, __version__)
 
-    # Initial live sync from @delcomuz & @agecomputer
+    # Initial live sync from @delcomuz & @agecomputer + V6 Price Monitor & Backup
     await sync_all(client)
+    try:
+        v6_engine.healing.create_backup(note="startup_v6")
+    except Exception as exc:
+        logger.warning("Startup backup warning: %s", exc)
 
     # Start background hourly sync
     sync_task = asyncio.create_task(periodic_sync_loop(client))
@@ -645,29 +764,58 @@ async def main() -> None:
         if not event.is_private:
             return
 
-        # Saved Messages admin controls + direct CSV/XLSX upload
+        # Saved Messages admin controls + direct CSV/XLSX/R23 upload
         if event.chat_id == me.id:
             if event.document and event.file and event.file.name:
                 fname = event.file.name.lower()
+                if "r23" in fname and fname.endswith((".xlsx", ".xls", ".csv", ".txt")):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        os.makedirs(DATA_DIR, exist_ok=True)
+                        ext = fname.rsplit(".", 1)[-1]
+                        with open(os.path.join(DATA_DIR, f"r23_latest.{ext}"), "wb") as f:
+                            f.write(raw)
+                        res = v6_engine.ingest_r23_bytes(raw, filename=event.file.name, file_date=datetime.now().strftime("%Y-%m-%d"))
+                        if res.get("duplicate"):
+                            await event.reply("ℹ️ Bu R23 praysi avval yuklangan (hash bir xil) — qayta ishlanmadi.")
+                        elif res.get("ok"):
+                            m = res.get("monitor") or {}
+                            await event.reply(
+                                f"✅ R23 prays yuklandi: {res.get('parsed_count', 0)} ta mahsulot!\n"
+                                f"📉 Arzonlashdi: {m.get('items_dropped', 0)} | 📈 Qimmatlashdi: {m.get('items_increased', 0)} | 🆕 Yangi: {m.get('items_new', 0)}"
+                            )
+                        else:
+                            await event.reply(f"⚠️ R23 xatolik: {res.get('error')}")
+                    return
                 if fname.endswith(".csv"):
                     raw = await event.download_media(bytes)
                     if raw:
+                        dup = v6_engine.price_monitor.is_duplicate_file("FortPro", raw)
+                        if dup:
+                            await event.reply("ℹ️ Bu FortPro CSV avval yuklangan (hash bir xil) — qayta ishlanmadi.")
+                            return
                         os.makedirs(DATA_DIR, exist_ok=True)
                         parsed = parse_fortpro_csv(raw)
                         slot = "fortpro_2.csv" if any(p.currency == "UZS" for p in parsed) else "fortpro_1.csv"
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
                             f.write(raw)
                         total_fp = load_fortpro_from_disk()
+                        v6_engine.price_monitor.ingest_supplier_snapshot("FortPro", store.by_source.get("fortpro", []), filename=event.file.name, raw_bytes=raw)
                         await event.reply(f"✅ FortPro fayl yuklandi! Jami FortPro mahsulotlar: {total_fp}")
                     return
                 if fname.endswith(".xlsx"):
                     raw = await event.download_media(bytes)
                     if raw:
+                        dup = v6_engine.price_monitor.is_duplicate_file("Age Computers", raw)
+                        if dup:
+                            await event.reply("ℹ️ Bu Age Excel avval yuklangan (hash bir xil) — qayta ishlanmadi.")
+                            return
                         os.makedirs(DATA_DIR, exist_ok=True)
                         with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
                             f.write(raw)
                         items = parse_age_xlsx(raw, file_date=datetime.now().strftime("%Y-%m-%d"))
                         store.set_source_products("age_xlsx", items, utc_now_str())
+                        v6_engine.price_monitor.ingest_supplier_snapshot("Age Computers", items, filename=event.file.name, raw_bytes=raw)
                         await event.reply(f"✅ Age Excel yuklandi! Jami: {len(items)} ta mahsulot.")
                     return
 
@@ -696,30 +844,64 @@ async def main() -> None:
                 store.save_state()
                 await event.reply("⏸️ Admin foyda/tannarx hisobotlari O'CHIRILDI.")
                 return
+            if low == ".health":
+                h = v6_engine.healing.health_report(tg_connected=tg_connected, catalog_counts=store.counts())
+                ai_s = v6_engine.zero_token.get_usage_stats()
+                await event.reply(
+                    f"🩺 {__product_name__} v{__version__}\n"
+                    f"Holat: {h['status'].upper()} | RAM: {h['memory_rss_mb']} MB / {h['memory_limit_mb']} MB\n"
+                    f"DB: {'OK ✅' if h['database_ok'] else 'ERROR ❌'} | Backups: {h['backups_count']} ta\n"
+                    f"⚡ Zero-Token bugun: {ai_s['today_zero_token_pct']}% ({ai_s['today_zero_token']}/{ai_s['today_requests']})\n"
+                    f"🪙 Token sarfi bugun: {ai_s['today_tokens']} (${ai_s['today_cost_usd']})\n"
+                    f"⏱ O'rtacha tezlik: {ai_s['today_avg_latency_ms']} ms"
+                )
+                return
+            if low == ".backup":
+                b = v6_engine.healing.create_backup(note="telegram_manual")
+                await event.reply(f"💾 Backup yaratildi: `{b['backup_id']}` ({b['size_bytes']} bayt)")
+                return
+            if low == ".demand":
+                ds = v6_engine.demand.get_summary()
+                lines = [f"📊 TOPILMAGAN MAHSULOTLAR TALABI (ochiq: {ds['open_count']} ta):"]
+                for r in ds["stock_recommendations"][:10]:
+                    lines.append(f"• {r['query']} — {r['requests']}× so'rov ({r['unique_customers']} mijoz) [{r['priority']}]")
+                await event.reply("\n".join(lines))
+                return
+            if low == ".monitor":
+                mon = v6_engine.price_monitor.get_monitor_dashboard(limit=5)
+                lines = [
+                    f"📈 SMART PRICE MONITOR (Yagona mahsulotlar: {mon['total_unified_products']})",
+                    f"📉 Arzonlashgan: {len(mon['price_drops'])} | 📈 Qimmatlashgan: {len(mon['price_increases'])} | 🆕 Yangi: {len(mon['new_products'])} | ❌ Tugagan: {len(mon['out_of_stock'])}",
+                ]
+                for bb in mon["best_buys"][:5]:
+                    lines.append(f"• {bb['name'][:45]} — eng arzon: {bb['cheapest_supplier']} ({format_int(bb['min_cost_uzs'])} so'm)")
+                await event.reply("\n".join(lines))
+                return
             if low == ".ai":
                 provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
                 await event.reply(
-                    f"🧠 Bepul AI Router holati (pullik API yo'q):\n{provs}\n\n"
+                    f"🧠 Zero Token + Bepul AI Router holati:\n{provs}\n\n"
                     "Istalgan bepul kalit (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY) Railway'ga qo'shilsa avtomatik ulanadi."
                 )
                 return
             if low == ".bot status":
                 c = store.counts()
                 prof = store.get_profit_summary()
+                ai_s = v6_engine.zero_token.get_usage_stats()
                 await event.reply(
-                    f"🤖 Holat: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
+                    f"🤖 {__product_name__}: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'}\n"
                     f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
-                    f"🧠 AI Router: {', '.join(ai_router.active_providers())}\n"
+                    f"⚡ Zero-Token: {ai_s['today_zero_token_pct']}% | ⏱ {ai_s['today_avg_latency_ms']} ms\n"
                     f"📊 Jami baza: {c['total']} ta mahsulot\n"
                     f"{format_freshness_lines(store)}\n"
                     f"💰 Ustama: {store.margin_summary_str()}\n"
                     f"💵 USD kursi: {format_int(store.usd_rate)} so'm\n"
                     f"💱 Valyuta: {store.currency_display}\n"
-                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: ${format_int(prof['profit_usd'])})"
+                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)"
                 )
                 return
             if low == ".sync":
-                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro)...")
+                await event.reply("🔄 Bazalar yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
                 c = await sync_all(client)
                 await event.reply(
                     f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
@@ -730,6 +912,7 @@ async def main() -> None:
             # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
             cmd_reply = apply_admin_setting_command(text, store)
             if cmd_reply is not None:
+                v6_engine.profit.update_config({"usd_rate": store.usd_rate, "retail_markup_pct": store.markup_percent})
                 await event.reply(cmd_reply)
                 return
 
@@ -739,7 +922,7 @@ async def main() -> None:
                 if not re.search(r"(kompyuter|sborka|yig|hisobla|xisopla|pc|пк|комп)", q, re.I):
                     q = f"{q} kompyuter yig'ib ber"
                 routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = v6_engine.process_message(q, session_id=owner_sid, include_admin=True, routed_intent=routed, record_profit=False)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}")
                     if res.get("admin_reply"):
@@ -750,7 +933,7 @@ async def main() -> None:
             if low.startswith(".admin ") or low.startswith(".admin\n"):
                 q = text[6:].strip()
                 routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = v6_engine.process_message(q, session_id=owner_sid, include_admin=True, routed_intent=routed, record_profit=False)
                 if res.get("admin_reply"):
                     await event.reply(str(res["admin_reply"]))
                 else:
@@ -759,7 +942,7 @@ async def main() -> None:
             if low.startswith(".test ") or low.startswith(".test\n"):
                 q = text[5:].strip()
                 routed = await ai_router.route_async(q, store.usd_rate, has_session=store.has_session(owner_sid))
-                res = store.handle_query(q, include_admin=True, routed_intent=routed, session_id=owner_sid, record_profit=False)
+                res = v6_engine.process_message(q, session_id=owner_sid, include_admin=True, routed_intent=routed, record_profit=False)
                 if res["should_reply"] and res["reply"]:
                     await event.reply(f"🧪 Mijozga ketadigan javob:\n\n{res['reply']}")
                     if res.get("admin_reply"):
@@ -774,21 +957,12 @@ async def main() -> None:
         if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
             last_owner_reply[event.chat_id] = now
 
-    # --- Incoming Personal DM Auto-Reply ---
+    # --- Incoming Personal DM Auto-Reply (Text, Voice, Documents, Photos) ---
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
         if not store.auto_reply_enabled:
             return
         if not event.is_private:
-            return
-
-        text = (event.raw_text or "").strip()
-        if len(text) < 2:
-            return
-
-        # Strict security guard (Requirement #13): NEVER accept or reply to admin dot-commands from strangers!
-        if text.startswith("."):
-            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
             return
 
         sender = await event.get_sender()
@@ -797,22 +971,77 @@ async def main() -> None:
 
         chat_id = event.chat_id
         now = time.time()
-
         if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
             logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
             return
-
         if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
             logger.info("Skipping chat %s (cooldown)", chat_id)
             return
 
         sid = str(chat_id)
-        routed = await ai_router.route_async(text, store.usd_rate, has_session=store.has_session(sid))
-        res = store.handle_query(
+        cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or sid
+        cust_username = str(getattr(sender, "username", "") or "")
+        text = (event.raw_text or "").strip()
+
+        # A) Smart Voice — Telegram voice/audio message
+        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+            try:
+                audio_bytes = await event.download_media(bytes)
+                if audio_bytes:
+                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
+                    if not tr.get("ok"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(tr.get("error")))
+                        return
+                    text = str(tr["text"]).strip()
+                    logger.info("Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
+            except Exception as exc:
+                logger.error("Voice handling error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
+                return
+
+        # B) Smart Document — JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT
+        elif (event.document or event.photo) and not text:
+            try:
+                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
+                raw_doc = await event.download_media(bytes)
+                if raw_doc:
+                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
+                    if doc_res.get("ok") and doc_res.get("reply"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(doc_res["reply"])[:4000])
+                        return
+                    elif doc_res.get("error"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(f"📄 {doc_res['error']}")
+                        return
+            except Exception as exc:
+                logger.error("Document handling error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
+                return
+
+        if len(text) < 2:
+            return
+
+        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
+        if text.startswith("."):
+            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
+            return
+
+        has_sess = store.has_session(sid) or bool(v6_engine.memory.get_session(sid))
+        can_ai, _ = v6_engine.zero_token.can_use_ai()
+        routed = (
+            await ai_router.route_async(text, store.usd_rate, has_session=has_sess)
+            if can_ai
+            else ai_router.route_local(text, store.usd_rate, has_session=has_sess)
+        )
+        res = v6_engine.process_message(
             text,
+            session_id=sid,
+            customer_name=cust_name,
+            username=cust_username,
             include_admin=store.admin_notify_enabled,
             routed_intent=routed,
-            session_id=sid,
             record_profit=True,
         )
         logger.info(
@@ -831,20 +1060,19 @@ async def main() -> None:
             await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
 
         last_bot_reply[chat_id] = time.time()
-        # Customer receives ONLY the customer-safe selling price reply!
-        await event.reply(str(res["reply"]))
+        # Customer receives ONLY the customer-safe selling price reply (strictly in UZS)!
+        await event.reply(str(res["reply"])[:4096])
         logger.info("Auto-replied to chat %s (%d matches)", chat_id, res["matches_count"])
 
         # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages
         if store.admin_notify_enabled and res.get("admin_reply"):
             try:
-                cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
                 header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
-                await client.send_message(me.id, header + str(res["admin_reply"]))
+                await client.send_message(me.id, (header + str(res["admin_reply"]))[:4096])
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
-    logger.info("Auto-reply listener is LIVE! Waiting for incoming personal DMs...")
+    logger.info("%s v%s listener is LIVE! Waiting for incoming personal DMs...", __product_name__, __version__)
     try:
         await client.run_until_disconnected()
     finally:
