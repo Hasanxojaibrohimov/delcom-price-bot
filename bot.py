@@ -119,6 +119,7 @@ card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 api_guard = APIGuard(store.cache_store)
 ai_router = SmartModelRouter(guard=api_guard)
+v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR)
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -621,6 +622,34 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
     await index_telegram_photos_via_telethon(client, cards_db, "delcomuz", limit=300)
     await index_telegram_photos_via_telethon(client, cards_db, "agecomputer", limit=500)
     sync_cards_incremental()
+    try:
+        v6_res = v6_engine.on_catalog_synced()
+        restocks = v6_res.get("restock_matches") or []
+        if restocks and client is not None and client.is_connected():
+            lines = ["🔔 SMART DEMAND — KUTILAYOTGAN MAHSULOTLAR BAZADA PAYDO BO'LDI:"]
+            for rm in restocks[:10]:
+                lines.append(
+                    f"• {rm['requested_query']} ({rm['request_count']}× so'ralgan) → {rm['matched_product']} — {rm['price_formatted']}"
+                )
+                for cust in rm.get("consenting_customers") or []:
+                    try:
+                        cid = int(cust["telegram_id"])
+                        await client.send_message(
+                            cid,
+                            f"Assalomu alaykum! Siz avval so'ragan mahsulot sotuvga keldi:\n\n"
+                            f"• {rm['matched_product']}\n"
+                            f"💰 Narxi: {rm['price_formatted']}\n\n"
+                            f"Buyurtma berish uchun yozishingiz mumkin.",
+                        )
+                    except Exception:
+                        pass
+                v6_engine.demand.mark_notified(rm["demand_id"])
+            try:
+                await client.send_message("me", "\n".join(lines))
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.warning("V6 post-sync hook error: %s", exc)
     c = store.counts()
     logger.info("Full incremental sync complete: %s", c)
     return c
@@ -966,11 +995,13 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
             monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
         )
+        ai_stats = v6_engine.zero_token.get_usage_stats()
         return web.json_response(
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "5.0.0",
+                "product_name": __product_name__,
+                "version": __version__,
                 "telegram_connected": tg_connected,
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
@@ -1838,15 +1869,6 @@ async def main() -> None:
         if not event.is_private:
             return
 
-        text = (event.raw_text or "").strip()
-        if len(text) < 1:
-            return
-
-        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
-        if text.startswith("."):
-            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
-            return
-
         sender = await event.get_sender()
         if not sender or getattr(sender, "bot", False) or getattr(sender, "is_self", False):
             return
@@ -1862,6 +1884,80 @@ async def main() -> None:
 
         sid = str(chat_id)
         cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
+        cust_username = str(getattr(sender, "username", "") or "")
+        text = (event.raw_text or "").strip()
+
+        # === AIDelcom V6: Smart Voice (UZ/RU/mixed) ===
+        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+            try:
+                audio_bytes = await event.download_media(bytes)
+                if audio_bytes:
+                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
+                    if not tr.get("ok"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(tr.get("error")))
+                        return
+                    text = str(tr["text"]).strip()
+                    logger.info("V6 Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
+            except Exception as exc:
+                logger.error("V6 Voice error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
+                return
+
+        # === AIDelcom V6: Smart Document (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
+        elif (event.document or event.photo) and not text:
+            try:
+                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
+                raw_doc = await event.download_media(bytes)
+                if raw_doc:
+                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
+                    if doc_res.get("ok") and doc_res.get("reply"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(doc_res["reply"])[:4000])
+                        return
+                    elif doc_res.get("error"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(f"📄 {doc_res['error']}")
+                        return
+            except Exception as exc:
+                logger.error("V6 Document error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
+                return
+
+        if len(text) < 1:
+            return
+
+        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
+        if text.startswith("."):
+            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
+            return
+
+        # Touch Mini CRM profile (saves phone only if provided by customer)
+        try:
+            from v6.crm import extract_phone_if_provided
+            v6_engine.crm.touch_customer(
+                sid, name=cust_name, username=cust_username, phone=extract_phone_if_provided(text), requested_product=text[:120]
+            )
+        except Exception:
+            pass
+
+        # === AIDelcom V6: Smart Profit Discount Floor & Smart Memory Targeted Edits (0 tokens) ===
+        try:
+            from v6.smart_memory import DISCOUNT_ASK_RE
+            if DISCOUNT_ASK_RE.search(text):
+                cust_obj = v6_engine.crm.get_customer(sid) or {}
+                d_res = v6_engine._handle_discount_request(text, sid, cust_obj.get("category", "yangi"))
+                if d_res and d_res.get("should_reply"):
+                    last_bot_reply[chat_id] = time.time()
+                    await event.reply(str(d_res["reply"])[:4096])
+                    return
+            m_res = v6_engine.memory.handle_advanced_followup(store, sid, text)
+            if m_res and m_res.get("should_reply"):
+                last_bot_reply[chat_id] = time.time()
+                await event.reply(str(m_res["reply"])[:4096])
+                return
+        except Exception as exc:
+            logger.debug("V6 pre-router skip: %s", exc)
 
         # === AIDelcom V5: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
         zt = zero_search.process_message(

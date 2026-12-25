@@ -740,8 +740,8 @@ def build_pc_for_budget(
                 elif tower_budget >= 2200 and cpu.tdp_w >= 125:
                     aio_fits = [c for c in cooler_fits if c.is_aio and c.sell_usd <= tower_budget * 0.08]
                     cooler = aio_fits[0] if aio_fits else cooler_fits[0]
-                elif delcom_pref_coolers and cpu.tdp_w < 125:
-                    cooler = delcom_pref_coolers[0]
+                elif delcom_coolers and cpu.tdp_w < 125:
+                    cooler = delcom_coolers[0]
                 else:
                     cooler = cooler_fits[0]
 
@@ -1224,10 +1224,6 @@ def format_customer_build(
     lines: List[str] = []
     if build.change_notes:
         lines.append(f"Assalomu alaykum! Konfiguratsiya yangilandi ({', '.join(build.change_notes)}):\n")
-    elif uzs_only:
-        lines.append(
-            f"Assalomu alaykum! Siz uchun tanlangan {role_title} konfiguratsiya ({periph_label}):\n"
-        )
     else:
         if mode == "uzs":
             budget_uzs = round_to_thousand(build.budget_usd * usd_rate)
@@ -1241,6 +1237,7 @@ def format_customer_build(
     for idx, (slot, part, qty) in enumerate(build.parts, 1):
         label = SLOT_LABELS_UZ.get(slot, slot.upper())
         clean_name = strip_supplier_artifacts(part.product.name)
+        usd_s = _fmt_usd(part.sell_usd * qty)
         uzs_s = f"{format_int(part.sell_uzs * qty)} so'm"
         lines.append(f"{idx}. {label}: {clean_name}")
         if mode == "uzs":

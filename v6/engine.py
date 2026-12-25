@@ -189,7 +189,7 @@ class AIDelcomV6Engine:
                         config_summary={"role": live_sess.role, "total_uzs": live_sess.total_sell_uzs},
                     )
                     if strict_uzs and not res.get("is_no_price"):
-                        res["reply"] = format_customer_build(live_sess, uzs_only=True)
+                        res["reply"] = format_customer_build(live_sess, currency_display="UZS", usd_rate=self.store.usd_rate)
                     if not res.get("is_no_price"):
                         excl = []
                         if live_sess.with_monitor:

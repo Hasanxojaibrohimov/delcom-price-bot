@@ -448,7 +448,7 @@ class SmartMemoryManager:
         from pc_builder import SLOT_LABELS_UZ, format_admin_build, format_customer_build
 
         if mult <= 1:
-            reply_txt = format_customer_build(build, uzs_only=(store.currency_display.lower() == "uzs"))
+            reply_txt = format_customer_build(build, currency_display=store.currency_display, usd_rate=store.usd_rate)
         else:
             lines = [f"Assalomu alaykum! Konfiguratsiya yangilandi ({note}):\n"]
             for idx, (slot, part, qty) in enumerate(build.parts, 1):
