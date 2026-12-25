@@ -9,9 +9,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-co
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY ai_router.py pc_builder.py catalog.py bot.py miniapp_db.py miniapp_routes.py ./
+COPY smart_cache.py exporters.py ai_router.py pc_builder.py catalog.py bot.py miniapp_db.py miniapp_routes.py ./
 COPY specs_extractor.py card_renderer.py product_cards_db.py image_finder.py zero_token_search.py tg_bot_api.py ./
 COPY web ./web
+COPY bundled_data ./bundled_data
 COPY data_seed ./data_seed
 RUN mkdir -p /app/data/cards
 

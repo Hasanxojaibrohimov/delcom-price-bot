@@ -129,6 +129,8 @@ function applyLang() {
   const tr = t();
   document.getElementById("navOrders").textContent = tr.navOrders;
   document.getElementById("navProducts").textContent = tr.navProducts;
+  const navMon = document.getElementById("navMonitoring");
+  if (navMon) navMon.textContent = st.lang === "ru" ? "AI и Токены (V5)" : "AI & Token Monitoring";
   document.getElementById("navSettings").textContent = tr.navSettings;
   document.getElementById("syncBtnTxt").textContent = tr.syncBtn;
   document.getElementById("storeLinkTxt").textContent = tr.storeLink;
@@ -150,7 +152,98 @@ function switchTab(tab) {
   if (tab === "orders") loadOrders();
   if (tab === "cards") loadCardsTab();
   if (tab === "products") loadProducts();
+  if (tab === "monitoring") loadMonitoring();
   if (tab === "settings") loadSettings();
+}
+
+async function loadMonitoring() {
+  const data = await api("/api/admin/monitoring");
+  if (!data.ok || !data.monitoring) return;
+  const m = data.monitoring;
+  const g = data.api_guard || {};
+  const ru = st.lang === "ru";
+
+  document.getElementById("monitoringKpiTop").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Запросов за день" : "Kunlik so‘rovlar"}</div>
+      <div class="kpi-val">${fmtNum(m.daily_requests)}</div>
+      <div class="td-sub">${ru ? "За месяц" : "Oylik"}: ${fmtNum(m.monthly_requests)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Без AI (Level 0 + Cache)" : "AI’siz bajarilgan (L0 + Cache)"}</div>
+      <div class="kpi-val green">${fmtNum(m.non_ai_requests)} (${m.non_ai_pct}%)</div>
+      <div class="td-sub">${ru ? "AI вызовов" : "AI chaqiruvlar"}: ${fmtNum(m.ai_calls)} (L1: ${m.level1_calls} | L2: ${m.level2_calls})</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Сэкономлено токенов" : "Tejalgan tokenlar"}</div>
+      <div class="kpi-val green">${fmtNum(m.saved_tokens)} (${m.token_savings_pct}%)</div>
+      <div class="td-sub">${ru ? "Базовый расход" : "Optimizatsiyasiz"}: ${fmtNum(m.baseline_tokens)} tok</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Среднее время ответа" : "O‘rtacha javob tezligi"}</div>
+      <div class="kpi-val accent">${m.avg_latency_ms} ms</div>
+      <div class="td-sub">L0: ${m.level0_avg_latency_ms} ms | AI: ${m.ai_avg_latency_ms} ms</div>
+    </div>
+  `;
+
+  document.getElementById("monitoringKpiBottom").innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Input токены" : "Input tokenlar"}</div>
+      <div class="kpi-val">${fmtNum(m.input_tokens)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Output токены" : "Output tokenlar"}</div>
+      <div class="kpi-val">${fmtNum(m.output_tokens)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Эффективность кэша" : "Cache samaradorligi"}</div>
+      <div class="kpi-val accent">${m.cache_hit_rate_pct}%</div>
+      <div class="td-sub">${m.cache_hits} hit / ${m.cache_misses} miss</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Расход за день" : "Kunlik API xarajat"}</div>
+      <div class="kpi-val ${m.daily_cost_usd > m.daily_cost_limit_usd * 0.8 ? "red" : "green"}">$${Number(m.daily_cost_usd).toFixed(4)}</div>
+      <div class="td-sub">Limit: $${Number(m.daily_cost_limit_usd).toFixed(2)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-lbl">${ru ? "Расход за месяц" : "Oylik API xarajat"}</div>
+      <div class="kpi-val">$${Number(m.monthly_cost_usd).toFixed(4)}</div>
+      <div class="td-sub">Limit: $${Number(m.monthly_cost_limit_usd).toFixed(2)}</div>
+    </div>
+  `;
+
+  const tbody = document.getElementById("monModelsTbody");
+  const models = m.cost_by_model || [];
+  if (!models.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:20px">${ru ? "Пока нет вызовов за сегодня" : "Bugun hali so‘rovlar qayd etilmagan"}</td></tr>`;
+  } else {
+    tbody.innerHTML = models.map((row) => `
+      <tr>
+        <td><b>${esc(row.model)}</b> <span class="tag ${row.level === 0 ? "green" : "amber"}">L${row.level}</span><div class="td-sub">${esc(row.provider)}</div></td>
+        <td><b>${fmtNum(row.calls)}</b></td>
+        <td>${fmtNum(row.input_tokens)} / ${fmtNum(row.output_tokens)}</td>
+        <td><b>$${Number(row.cost_usd).toFixed(5)}</b></td>
+        <td>${row.avg_latency_ms} ms</td>
+      </tr>
+    `).join("");
+  }
+
+  const ce = m.cache_entries || {};
+  const syncSt = m.sync_state || {};
+  const syncHtml = Object.keys(syncSt).map((k) => {
+    const s = syncSt[k];
+    const d = s.stats || {};
+    return `<div><span class="tag amber">${esc(k)}</span> hash: <code>${esc(s.file_hash || "—")}</code> · post_id: <b>${s.last_post_id || 0}</b> · +${d.added || 0}/~${d.updated || 0}/=${d.unchanged || 0}</div>`;
+  }).join("") || `<div class="td-sub">—</div>`;
+
+  document.getElementById("monCacheGuardInfo").innerHTML = `
+    <div><b>Smart Cache:</b> Query: ${ce.query_cache || 0} · Analog: ${ce.analog_cache || 0} · Specs: ${ce.product_specs_cache || 0}</div>
+    <div><b>Versiyalar:</b> Catalog v${ce.catalog_ver || 1} · Price v${ce.price_ver || 1}</div>
+    <div><b>API Guard:</b> ${g.user_rpm_limit || 30} req/min · AI ${g.user_daily_ai_limit || 40}/kun · Coalesced: ${g.coalesced_requests || 0} · Fallbacks: ${g.budget_fallbacks || 0}</div>
+    <hr style="border:none;border-top:1px solid var(--border);margin:4px 0" />
+    <div><b>Delta Sync (Delcom / Age / FortPro / R23):</b></div>
+    ${syncHtml}
+  `;
 }
 
 async function loadOverview() {
@@ -527,7 +620,39 @@ document.addEventListener("DOMContentLoaded", () => {
     if (st.categories.length) populateCategorySelects();
   });
   document.getElementById("refreshOrdersBtn").addEventListener("click", loadOrders);
+  const refMonBtn = document.getElementById("refreshMonitoringBtn");
+  if (refMonBtn) refMonBtn.addEventListener("click", loadMonitoring);
   document.getElementById("addProductBtn").addEventListener("click", openNewProductModal);
+  const uploadR23Btn = document.getElementById("uploadR23Btn");
+  const r23Input = document.getElementById("r23FileInput");
+  if (uploadR23Btn && r23Input) {
+    uploadR23Btn.addEventListener("click", () => r23Input.click());
+    r23Input.addEventListener("change", async () => {
+      const file = r23Input.files && r23Input.files[0];
+      if (!file) return;
+      const fd = new FormData();
+      fd.append("file", file);
+      uploadR23Btn.disabled = true;
+      try {
+        const headers = {};
+        if (st.pin) headers["X-Admin-Pin"] = st.pin;
+        const res = await fetch("/api/admin/upload-r23", { method: "POST", headers, body: fd }).then((r) => r.json());
+        if (res.ok) {
+          const d = res.diff || {};
+          toast(`R23 yangilandi ✅ (+${d.added || 0} / ~${d.updated || 0} / jami ${res.r23_count || 0})`);
+          loadOverview();
+          loadProducts();
+        } else {
+          toast(res.error || "R23 XLS xatosi");
+        }
+      } catch (err) {
+        toast("Yuklashda xato");
+      } finally {
+        uploadR23Btn.disabled = false;
+        r23Input.value = "";
+      }
+    });
+  }
   document.getElementById("prodForm").addEventListener("submit", saveProductForm);
   document.getElementById("settingsForm").addEventListener("submit", saveSettings);
 

@@ -47,6 +47,8 @@ class MiniAppContext:
         cards_db: Any = None,
         card_worker: Any = None,
         zero_search: Any = None,
+        api_guard: Any = None,
+        r23_upload_callback: Optional[Callable[[bytes, str], Dict[str, Any]]] = None,
     ) -> None:
         self.store = store
         self.storage = storage
@@ -56,6 +58,8 @@ class MiniAppContext:
         self.cards_db = cards_db
         self.card_worker = card_worker
         self.zero_search = zero_search
+        self.api_guard = api_guard
+        self.r23_upload_callback = r23_upload_callback
         self._mutation_ver = 0
         self._cache_key: Optional[tuple] = None
         self._cached_public_items: List[Dict[str, Any]] = []
@@ -915,6 +919,105 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
         ctx.bump_version()
         return web.json_response({"ok": True, "sync": sync_res})
 
+    async def api_admin_monitoring(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        day_str = (request.query.get("date") or "").strip() or None
+        daily_lim = float(ctx.api_guard.daily_cost_limit_usd) if ctx.api_guard is not None else 1.0
+        monthly_lim = float(ctx.api_guard.monthly_cost_limit_usd) if ctx.api_guard is not None else 15.0
+        mon = ctx.store.cache_store.get_monitoring_report(
+            day_uz=day_str,
+            daily_cost_limit_usd=daily_lim,
+            monthly_cost_limit_usd=monthly_lim,
+        )
+        guard_info = ctx.api_guard.status_summary() if ctx.api_guard is not None else {}
+        return web.json_response(
+            {
+                "ok": True,
+                "monitoring": mon,
+                "api_guard": guard_info,
+                "counts": ctx.store.counts(),
+                "freshness": ctx.store.freshness_report(),
+            }
+        )
+
+    async def api_admin_upload_r23(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        import base64
+        from datetime import datetime, timezone
+        from catalog import diff_source_products, parse_r23_xls_with_report
+
+        raw_bytes = b""
+        filename = "r23_latest.xls"
+        ctype = (request.content_type or "").lower()
+        if "multipart/" in ctype:
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "file" or part.filename:
+                    filename = part.filename or filename
+                    raw_bytes = await part.read(decode=False)
+                    break
+        else:
+            try:
+                body = await request.json()
+                filename = str(body.get("filename") or filename)
+                b64 = str(body.get("content_b64") or "")
+                if b64:
+                    raw_bytes = base64.b64decode(b64)
+            except Exception:
+                return web.json_response({"ok": False, "error": "Invalid upload payload"}, status=400)
+
+        if not raw_bytes:
+            return web.json_response({"ok": False, "error": "Fayl bo'sh yoki topilmadi"}, status=400)
+
+        if ctx.r23_upload_callback:
+            result = ctx.r23_upload_callback(raw_bytes, filename)
+        else:
+            prev_items = list(ctx.store.by_source.get("r23", []))
+            items, report = parse_r23_xls_with_report(raw_bytes, filename=filename)
+            diff = diff_source_products(prev_items, items)
+            if items:
+                ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                ctx.store.set_source_products("r23", items, ts)
+                ctx.store.r23_last_report = {**report, "diff": diff}
+            result = {"ok": bool(items), "report": report, "diff": diff, "counts": ctx.store.counts()}
+
+        if ctx.cards_db is not None:
+            ctx.cards_db.sync_from_catalog(ctx.store)
+        ctx.bump_version()
+        return web.json_response(result)
+
+    async def api_admin_compare(request: web.Request) -> web.Response:
+        if not ctx.check_admin_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        q = (request.query.get("q") or "").strip()
+        only_dup = request.query.get("duplicates_only") in ("1", "true", "yes")
+        only_in_stock = request.query.get("in_stock", "1") not in ("0", "false", "no")
+        try:
+            limit = max(1, min(int(request.query.get("limit") or "25"), 100))
+        except ValueError:
+            limit = 25
+        groups = ctx.store.compare_suppliers(
+            query=q,
+            only_in_stock=only_in_stock,
+            only_duplicates=only_dup,
+            limit=limit,
+        )
+        cheapest = ctx.store.find_cheapest_available(q) if q else None
+        return web.json_response(
+            {
+                "ok": True,
+                "query": q,
+                "count": len(groups),
+                "cheapest_available": cheapest,
+                "comparisons": groups,
+            }
+        )
+
     app.router.add_get("/api/cards/{id}.jpg", api_serve_card)
     app.router.add_get("/api/cards/{id}/priced.jpg", api_serve_priced_card)
     app.router.add_get("/api/v1/card-search", api_v1_card_search)
@@ -924,7 +1027,6 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     app.router.add_post("/api/admin/cards/{id}/image", api_admin_card_replace_image)
     app.router.add_post("/api/admin/cards/{id}/flag", api_admin_card_flag)
     app.router.add_post("/api/admin/cards/queue/start", api_admin_cards_queue_start)
-
     app.router.add_get("/api/miniapp/bootstrap", api_bootstrap)
     app.router.add_get("/api/miniapp/products", api_products)
     app.router.add_get("/api/miniapp/products/{id}", api_product_detail)
@@ -935,6 +1037,7 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     app.router.add_get("/api/admin/auth-status", api_admin_auth_status)
     app.router.add_post("/api/admin/login", api_admin_login)
     app.router.add_get("/api/admin/overview", api_admin_overview)
+    app.router.add_get("/api/admin/monitoring", api_admin_monitoring)
     app.router.add_get("/api/admin/orders", api_admin_orders)
     app.router.add_patch("/api/admin/orders/{id}", api_admin_update_order)
     app.router.add_delete("/api/admin/orders/{id}", api_admin_delete_order)
@@ -945,3 +1048,5 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     app.router.add_get("/api/admin/settings", api_admin_get_settings)
     app.router.add_patch("/api/admin/settings", api_admin_update_settings)
     app.router.add_post("/api/admin/sync", api_admin_sync)
+    app.router.add_post("/api/admin/upload-r23", api_admin_upload_r23)
+    app.router.add_get("/api/admin/compare", api_admin_compare)

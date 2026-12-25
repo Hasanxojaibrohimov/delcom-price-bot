@@ -5,6 +5,7 @@ Supports:
   1. Telegram @delcomuz channel posts
   2. Age Computers Excel ("Price of Age Computers.xlsx") + @agecomputer posts
   3. FortPro Gmail stock CSVs (both USD and UZS, cp1251, semicolon-delimited)
+  4. R23 legacy BIFF Excel price lists ("price *.xls")
 
 Supplier names and internal warehouse labels are strictly hidden from all
 customer-facing replies.
@@ -22,7 +23,16 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+try:
+    from rapidfuzz import fuzz as rf_fuzz
+    from rapidfuzz import process as rf_process
+    HAS_RAPIDFUZZ = True
+except ImportError:
+    rf_fuzz = None
+    rf_process = None
+    HAS_RAPIDFUZZ = False
 
 
 @dataclass
@@ -35,19 +45,22 @@ class Product:
     price: float
     currency: str  # "USD" or "UZS"
     stock: str
-    source: str    # "Delcom", "Age Computers", "FortPro"
+    source: str    # "Delcom", "Age Computers", "FortPro", "R23"
     price_type: str
     date: str
     source_url: str
     search_text: str = ""
     compact_text: str = ""
     compact_model: str = ""
+    model_key: str = ""
 
     def __post_init__(self) -> None:
         combined = " ".join([self.sku, self.name, self.brand, self.model, self.params]).lower()
         self.search_text = combined
         self.compact_text = re.sub(r"[^a-z0-9а-яё]", "", combined, flags=re.I)
         self.compact_model = re.sub(r"[^a-z0-9а-яё]", "", (self.sku or self.model).lower(), flags=re.I)
+        if not self.model_key:
+            self.model_key = compute_model_key(self.name, self.model, self.brand, self.params)
 
 
 SUPPLIER_PRIORITY = {
@@ -56,6 +69,9 @@ SUPPLIER_PRIORITY = {
     "fortpro": 3,
     "r23": 4,
 }
+
+# Delcom channel priority brands for Case & Cooler slots
+DELCOM_CASE_COOLER_PRIORITY_RE = re.compile(r"\b(fp\s*max|pc\s*cooler|pccooler)\b", re.I)
 
 KNOWN_BRANDS = [
     "ASUS", "MSI", "Gigabyte", "Intel", "AMD", "NVIDIA", "Zotac", "Palit", "Deepcool",
@@ -66,6 +82,10 @@ KNOWN_BRANDS = [
     "Huawei", "Fujitsu", "TP-Link", "MikroTik", "Cortex", "APEX", "Premier", "Kingston",
     "Crucial", "WD", "Seagate", "Toshiba", "Epson", "Canon", "Xprinter", "Meetion",
     "Manli", "Inno3D", "PNY", "HKC", "Lexar", "Hiksemi", "Hikvision",
+    "Huntkey", "AVTech", "Cougar", "Biostar", "Teamgroup", "T-Force", "Addlink",
+    "Oscoo", "Txrui", "Bambu Lab", "Byintek", "Fifine", "Maono", "PXN", "Arzopa",
+    "Redmi", "Alienware", "Netis", "Tenda", "PCCooler", "Peladn", "Axle", "Puluz",
+    "LDNIO", "Artel", "Vesta", "FP MAX", "ADATA",
 ]
 
 HARDWARE_SYNONYMS: Dict[str, List[str]] = {
@@ -262,18 +282,186 @@ def sanitize_title(title: str) -> str:
 
 def strip_supplier_artifacts(title: str) -> str:
     s = sanitize_title(title)
-    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop)\b", "", s, flags=re.I)
+    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|r23)\b", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*на\s+количеств[еа][^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*опт[^)]*\)", "", s, flags=re.I)
     return re.sub(r"\s+", " ", s).strip()
 
 
+def is_in_stock(stock: object) -> bool:
+    s = str(stock or "").strip().lower()
+    if not s:
+        return False
+    if s in ("0", "нет", "no", "yo'q", "yoq", "out", "false", "-", "—", "отсутствует", "нет в наличии"):
+        return False
+    if s in ("да", "yes", "bor", "есть", "в наличии", "+", "true", "mavjud"):
+        return True
+    try:
+        return float(s.replace(",", ".")) > 0
+    except ValueError:
+        # Unknown non-empty positive status string (e.g. "5 dona", "в наличии (склад)")
+        return not bool(re.match(r"^(?:0\b|нет\b|no\b|yo['’]?q\b)", s))
+
+
+def is_delcom_priority_case_cooler(product: Product, category_hint: Optional[str] = None) -> bool:
+    """True if product is a Delcom channel FP MAX or PCCooler Case/Cooler (strict top priority)."""
+    if product.source.lower() != "delcom":
+        return False
+    hay = f"{product.name} {product.brand} {product.model} {product.params}"
+    if not DELCOM_CASE_COOLER_PRIORITY_RE.search(hay):
+        return False
+    if category_hint in ("case", "cooler"):
+        return True
+    low = hay.lower()
+    return bool(re.search(r"(корпус|\bcase\b|кейс|apex\s+p1|кулер|cooler|fp\s*max|pc\s*cooler|pccooler)", low))
+
+
+_MODEL_CATEGORY_PREFIX_RE = re.compile(
+    r"^(?:cpu\s+cooler|cpu|motherboard|материнская\s+плата|мат\.?\s*плата|mb|vga|видеокарта|"
+    r"ddr\s+ddr|ddr|ssd|hdd|power\s+supp?ll?y|блок\s+питания|psu|case|корпус|monitors?|монитор|"
+    r"portable\s+monitor|keyboard|клавиатура|mouse|мышь|мышка|headset|наушники|speaker|колонка|"
+    r"printers?|принтер|modem|модем|web\s*camera|camera|ups|ибп|kovrik|коврик|pilot|аксессуары|"
+    r"кулер|процессор|оперативная\s+память|usb\s+hdd|usb\s+flash\s+drive)\b[\s\-:]*",
+    re.I,
+)
+
+
+def compute_model_key(name: str, model: str = "", brand: str = "", params: str = "") -> str:
+    """
+    Compute a canonical cross-supplier model key so identical models across
+    Delcom, Age Computers, FortPro, and R23 are matched accurately for price comparison.
+    """
+    raw = str(name or model or "").strip()
+    if not raw:
+        return ""
+    low = raw.lower()
+    # Common typo normalization across supplier sheets
+    low = low.replace("samsumg", "samsung").replace("maxun", "maxsun").replace("aopus", "aorus")
+    low = low.replace("suplly", "supply").replace("hunt key", "huntkey").replace("pc cooler", "pccooler")
+    low = low.replace("wi-fi", "wifi").replace("ddr4", "d4").replace("ddr5", "d5")
+
+    is_full_system = bool(
+        SYSTEM_KEYWORDS_RE.search(low)
+        or re.search(
+            r"\b(monoblok|моноблок|mini\s*pc|laptop|notebook|ноутбук|готовый\s*pc|"
+            r"rog\s+strix\s+g\d{2}|legion\s+\d|omnidesk|omen\s+\d|aero\s+x\d{2}|"
+            r"vivobook|zenbook|thinkpad|ideapad|victus|desktop)\b|"
+            r"/\s*(?:d[45]|ddr\d|lpddr\d)|/[^/]*\bssd\b",
+            low,
+        )
+    )
+    is_accessory_for_cpu = bool(
+        re.search(r"\b(cooler|кулер|motherboard|материн|^mb\b|корпус|case|блок|psu|монитор|monitor|vga|rtx|gtx|radeon)\b", low)
+    )
+
+    # 1) Exact CPU model key (matches R23 "CPU I5-12400F INTEL" == Age "Intel-Core i5 - 12400F, 2.7 GHz, LGA1700" == FortPro "Процессор Intel Core i5-12400F OEM")
+    if not is_full_system and not is_accessory_for_cpu:
+        m_intel = re.search(r"\b(i[3579])\s*[-]?\s*(\d{4,5}[a-z]{0,2})\b", low)
+        if m_intel and (re.search(r"\b(cpu|intel|core|lga|процессор|box|oem|tray)\b", low) or re.match(r"^i[3579]", low)):
+            return f"cpu:{m_intel.group(1)}{m_intel.group(2)}"
+        m_ultra = re.search(r"\bultra\s*([579])\s*[-]?\s*(\d{3}[a-z]{0,2})(?:\s*(plus))?\b", low)
+        if m_ultra:
+            plus = m_ultra.group(3) or ""
+            return f"cpu:ultra{m_ultra.group(1)}{m_ultra.group(2)}{plus}"
+        m_ryzen = re.search(r"\bryzen\s*([3579])\s*[-]?\s*(\d{4}[a-z0-9]{0,3})\b", low)
+        if m_ryzen:
+            return f"cpu:ryzen{m_ryzen.group(1)}{m_ryzen.group(2)}"
+
+    # 2) Strip generic prefixes, parenthetical manufacturer SKUs, packaging notes, and trailing duplicate brand
+    s = strip_supplier_artifacts(low).lower()
+    s = s.replace("samsumg", "samsung").replace("maxun", "maxsun").replace("aopus", "aorus")
+    s = s.replace("suplly", "supply").replace("hunt key", "huntkey").replace("pc cooler", "pccooler")
+    s = s.replace("wi-fi", "wifi")
+    for _ in range(3):
+        ns = _MODEL_CATEGORY_PREFIX_RE.sub("", s).strip()
+        if ns == s:
+            break
+        s = ns
+
+    # Remove packaging / warehouse / socket fluff & long parenthetical vendor part codes like (90MB1H70-M0EAY0)
+    s = re.sub(r"\(\s*[кk]\d+\s*\)", " ", s)
+    if not is_full_system:
+        s = re.sub(r"\([a-z0-9\-/ ]{8,}\)", " ", s)
+    s = re.sub(r"\b(no\s*name|noname|oem|tray|box|lga\s*\d{4}|am[45]|geforce|radeon)\b", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
+    # Remove duplicated trailing brand (R23 format: "ASUS PRIME H610M-F D4 R2.0 ASUS")
+    words = s.split()
+    if len(words) >= 3:
+        last_w = re.sub(r"[^a-z0-9]", "", words[-1])
+        prev_words = [re.sub(r"[^a-z0-9]", "", w) for w in words[:-1]]
+        if last_w and last_w in prev_words:
+            words = words[:-1]
+            s = " ".join(words)
+
+    # Motherboard canonical key
+    if re.match(r"^(mb|motherboard|материн)", low) and not is_full_system:
+        s_mb = s.replace("ddr4", "d4").replace("ddr5", "d5")
+        # Remove consecutive/duplicate tokens like "d4 d4" or brand noise "amd"/"intel"
+        mb_toks: List[str] = []
+        for w in re.split(r"[\s]+", s_mb):
+            if not w or w in ("amd", "intel"):
+                continue
+            if w not in mb_toks:
+                mb_toks.append(w)
+        compact = normalize_key(" ".join(mb_toks))
+        return f"mb:{compact[:48]}" if compact else ""
+
+    # SSD canonical key (order-independent tokens so "Samsung 1TB 990 PRO NVMe" == "SAMSUMG 990 PRO 1TB NVME")
+    if re.match(r"^ssd\b", low) and not is_full_system:
+        s_ssd = re.sub(r"\bm\.?2\b|\bnvme\b|\bsata\b|\bpcie\b", " ", s)
+        ssd_toks = sorted({re.sub(r"[^a-z0-9]", "", w) for w in s_ssd.split() if re.sub(r"[^a-z0-9]", "", w)})
+        compact = "".join(ssd_toks)
+        return f"ssd:{compact[:48]}" if compact else ""
+
+    # GPU canonical key
+    if re.search(r"\b(rtx|gtx|rx\s*\d{3,4}|gt\s*730|gt\s*1030)\b", low) and not is_full_system:
+        s_gpu = re.sub(r"\b(\d{1,2})\s*g(?:b|d6|ddr\d)?\b", r"\1gb", s)
+        compact = normalize_key(s_gpu)
+        return f"gpu:{compact[:48]}" if compact else ""
+
+    compact = normalize_key(s)
+    if not compact:
+        compact = normalize_key(raw)
+    return compact[:48]
+
+
 def extract_brand(name: str) -> str:
     low = str(name or "").lower()
+    low_norm = low.replace("hunt key", "huntkey").replace("pc cooler", "pccooler").replace("samsumg", "samsung").replace("maxun", "maxsun")
     for b in KNOWN_BRANDS:
-        if b.lower() in low:
+        if b.lower() in low_norm:
             return b
     return ""
+
+
+_FUZZY_VOCAB: List[str] = sorted(
+    set(
+        list(HARDWARE_SYNONYMS.keys())
+        + [re.sub(r"[^a-z0-9]", "", b.lower()) for b in KNOWN_BRANDS if len(b) >= 4]
+        + [
+            "intel", "ryzen", "geforce", "radeon", "nvidia", "motherboard",
+            "keyboard", "mouse", "monitor", "headset", "cooler", "laptop",
+            "notebook", "macbook", "nvme", "sodimm", "gaming", "office",
+        ]
+    )
+)
+
+
+def fuzzy_correct_token(tok: str) -> str:
+    """Correct hardware spelling typos using RapidFuzz (0 AI tokens, <0.2ms)."""
+    if not HAS_RAPIDFUZZ or not tok or len(tok) < 4 or re.search(r"\d", tok):
+        return tok
+    if tok in _FUZZY_VOCAB or tok in HARDWARE_SYNONYMS or tok in FILLER_WORDS:
+        return tok
+    match = rf_process.extractOne(tok, _FUZZY_VOCAB, scorer=rf_fuzz.ratio, score_cutoff=80)
+    if match:
+        return str(match[0])
+    return tok
+
+
+def fuzzy_correct_tokens(tokens: List[str]) -> List[str]:
+    return [fuzzy_correct_token(t) for t in tokens]
 
 
 def is_hardware_keyword(tok: str) -> bool:
@@ -281,7 +469,12 @@ def is_hardware_keyword(tok: str) -> bool:
         return True
     if re.match(r"^(ssd|hdd|nvme|ddr\d|ram|cpu|gpu|psu|ups|rtx|gtx|rx|oled|ips|wifi|usb|hub|case|fan|aio|mac|macbook|iphone|ipad|mb)$", tok):
         return True
-    return any(re.sub(r"[^a-z0-9]", "", b.lower()) == tok for b in KNOWN_BRANDS)
+    if any(re.sub(r"[^a-z0-9]", "", b.lower()) == tok for b in KNOWN_BRANDS):
+        return True
+    corr = fuzzy_correct_token(tok)
+    if corr != tok:
+        return corr in HARDWARE_SYNONYMS or any(re.sub(r"[^a-z0-9]", "", b.lower()) == corr for b in KNOWN_BRANDS)
+    return False
 
 
 def format_int(n: float) -> str:
@@ -646,6 +839,501 @@ def parse_r23_price_file(raw_bytes: bytes, filename: str = "r23.csv", file_date:
     return items
 
 
+def parse_r23_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
+    """Parse R23 Excel (.xlsx) price lists purely in Python using openpyxl (0 AI tokens)."""
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(xlsx_bytes), read_only=True, data_only=True)
+    products: List[Product] = []
+    detected_date = file_date or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
+
+    for ws in wb.worksheets:
+        rows = list(ws.iter_rows(values_only=True))
+        if not rows:
+            continue
+
+        # Auto-detect header row (name / price / stock / sku columns)
+        name_col, price_col, stock_col, sku_col = 0, 1, -1, -1
+        start_idx = 0
+        for idx, row in enumerate(rows[:12]):
+            joined = " ".join(str(c or "").lower() for c in row)
+            if any(k in joined for k in ("наименование", "название", "товар", "product", "name", "модель", "model")) and any(
+                k in joined for k in ("цена", "price", "usd", "uzs", "сум", "so'm", "опт", "narx")
+            ):
+                start_idx = idx + 1
+                for ci, cell in enumerate(row):
+                    cs = str(cell or "").strip().lower()
+                    if any(k in cs for k in ("артикул", "sku", "код", "code")):
+                        sku_col = ci
+                    elif any(k in cs for k in ("наименование", "название", "товар", "product", "name", "модель")):
+                        name_col = ci
+                    elif any(k in cs for k in ("цена", "price", "usd", "uzs", "сум", "опт", "narx")):
+                        price_col = ci
+                    elif any(k in cs for k in ("остаток", "наличие", "qty", "stock", "кол-во", "soni")):
+                        stock_col = ci
+                break
+
+        for row in rows[start_idx:]:
+            if not row or len(row) <= max(name_col, price_col):
+                continue
+            raw_name = str(row[name_col] or "").strip()
+            raw_price = row[price_col]
+            if not raw_name or raw_price is None:
+                continue
+            price = parse_number(raw_price)
+            if price <= 0:
+                continue
+
+            stock_str = "Bor"
+            if stock_col >= 0 and stock_col < len(row) and row[stock_col] is not None:
+                st_raw = str(row[stock_col]).strip()
+                digs = re.sub(r"[^\d\-]", "", st_raw)
+                if digs and digs != "-":
+                    val = int(digs)
+                    if val <= 0:
+                        continue
+                    stock_str = str(val)
+                elif st_raw.lower() in ("нет", "0", "yo'q", "yoq", "no", "out"):
+                    continue
+
+            sku = (
+                str(row[sku_col]).strip()
+                if (sku_col >= 0 and sku_col < len(row) and row[sku_col])
+                else f"R23-{len(products) + 1}"
+            )
+            currency = "UZS" if price >= 20000 else "USD"
+            clean_name = sanitize_title(raw_name)
+            if len(clean_name) < 3:
+                continue
+
+            products.append(
+                Product(
+                    sku=sku,
+                    name=clean_name,
+                    brand=extract_brand(clean_name),
+                    model=sku if not sku.startswith("R23-") else clean_name,
+                    params="",
+                    price=round(price, 2),
+                    currency=currency,
+                    stock=stock_str,
+                    source="R23",
+                    price_type="So'm" if currency == "UZS" else "Opt",
+                    date=detected_date,
+                    source_url="R23 Price.xlsx",
+                )
+            )
+    wb.close()
+    return products
+
+
+def parse_r23_csv(raw_bytes: bytes, file_date: str = "") -> List[Product]:
+    """Parse R23 CSV price lists purely in Python (0 AI tokens)."""
+    try:
+        text = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("cp1251", errors="replace")
+
+    delim = ";" if text.count(";") >= text.count(",") else ","
+    reader = list(csv.reader(text.splitlines(), delimiter=delim))
+    if not reader:
+        return []
+
+    detected_date = file_date or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
+    name_col, price_col, stock_col, sku_col = 0, 1, -1, -1
+    start_idx = 0
+    for idx, row in enumerate(reader[:8]):
+        joined = " ".join(str(c or "").lower() for c in row)
+        if any(k in joined for k in ("наименование", "название", "товар", "product", "name")) and any(
+            k in joined for k in ("цена", "price", "usd", "uzs", "сум", "narx")
+        ):
+            start_idx = idx + 1
+            for ci, cell in enumerate(row):
+                cs = str(cell or "").strip().lower()
+                if any(k in cs for k in ("артикул", "sku", "код")):
+                    sku_col = ci
+                elif any(k in cs for k in ("наименование", "название", "товар", "product", "name")):
+                    name_col = ci
+                elif any(k in cs for k in ("цена", "price", "usd", "uzs", "сум", "narx")):
+                    price_col = ci
+                elif any(k in cs for k in ("остаток", "наличие", "qty", "stock", "soni")):
+                    stock_col = ci
+            break
+
+    products: List[Product] = []
+    for row in reader[start_idx:]:
+        if len(row) <= max(name_col, price_col):
+            continue
+        clean_name = sanitize_title(row[name_col])
+        price = parse_number(row[price_col])
+        if len(clean_name) < 3 or price <= 0:
+            continue
+        stock_str = "Bor"
+        if stock_col >= 0 and stock_col < len(row):
+            digs = re.sub(r"[^\d\-]", "", row[stock_col] or "")
+            if digs and digs != "-":
+                if int(digs) <= 0:
+                    continue
+                stock_str = digs
+        sku = row[sku_col].strip() if (sku_col >= 0 and sku_col < len(row) and row[sku_col].strip()) else f"R23-{len(products) + 1}"
+        currency = "UZS" if price >= 20000 else "USD"
+        products.append(
+            Product(
+                sku=sku,
+                name=clean_name,
+                brand=extract_brand(clean_name),
+                model=clean_name,
+                params="",
+                price=round(price, 2),
+                currency=currency,
+                stock=stock_str,
+                source="R23",
+                price_type="So'm" if currency == "UZS" else "Opt",
+                date=detected_date,
+                source_url="R23 Price.csv",
+            )
+        )
+    return products
+
+
+def _extract_date_from_filename(filename: str, fallback: str = "") -> str:
+    fn = str(filename or "")
+    # ISO YYYY-MM-DD
+    m_iso = re.search(r"(\d{4})[.\-_](\d{2})[.\-_](\d{2})", fn)
+    if m_iso:
+        y, mo, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+        if 2020 <= y <= 2035 and 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    # DD.MM.YYYY (e.g. "price 23.12.2026(1).xls")
+    m_dmy = re.search(r"(\d{2})[.\-_](\d{2})[.\-_](\d{4})", fn)
+    if m_dmy:
+        d, mo, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+        if 2020 <= y <= 2035 and 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}"
+    if fallback:
+        m_fb = re.search(r"(\d{4}-\d{2}-\d{2})", fallback)
+        if m_fb:
+            return m_fb.group(1)
+    return fallback
+
+
+def _clean_r23_name(raw_name: str, folder: str = "") -> Tuple[str, str]:
+    """
+    Clean R23 product title while preserving all model & technical tokens.
+    Returns (display_name, extracted_model).
+    """
+    s = sanitize_title(raw_name)
+    # Collapse consecutive identical tokens (e.g. "DDR DDR DDR5 ... ADATA ADATA")
+    words = s.split()
+    dedup_words: List[str] = []
+    for w in words:
+        if dedup_words and dedup_words[-1].lower() == w.lower():
+            continue
+        dedup_words.append(w)
+    # Strip trailing duplicate brand if that exact brand already appeared earlier
+    if len(dedup_words) >= 3:
+        tail = re.sub(r"[^a-z0-9]", "", dedup_words[-1].lower())
+        earlier = {re.sub(r"[^a-z0-9]", "", w.lower()) for w in dedup_words[:-1]}
+        if tail and tail in earlier:
+            dedup_words = dedup_words[:-1]
+    # Strip literal "NO NAME" / "NONAME" tail
+    if len(dedup_words) >= 3 and dedup_words[-1].upper() == "NONAME":
+        dedup_words = dedup_words[:-1]
+    elif len(dedup_words) >= 4 and dedup_words[-2].upper() == "NO" and dedup_words[-1].upper() == "NAME":
+        dedup_words = dedup_words[:-2]
+
+    display_name = " ".join(dedup_words).strip()
+    # Extract model by stripping leading folder prefix & trailing brand token
+    model = display_name
+    if folder:
+        f_esc = re.escape(folder.strip())
+        model = re.sub(rf"^{f_esc}\b[\s\-:]*", "", model, flags=re.I).strip()
+    model = _MODEL_CATEGORY_PREFIX_RE.sub("", model).strip() or display_name
+    # Strip trailing single brand word from model field (e.g. "I5-12400F INTEL" -> "I5-12400F")
+    m_words = model.split()
+    if len(m_words) >= 2:
+        last_b = extract_brand(m_words[-1])
+        if last_b and re.sub(r"[^a-z0-9]", "", m_words[-1].lower()) == re.sub(r"[^a-z0-9]", "", last_b.lower()):
+            model = " ".join(m_words[:-1]).strip()
+    return display_name, model or display_name
+
+
+def _normalize_r23_stock(raw_stock: object) -> Tuple[str, bool]:
+    """Normalize R23 stock cell ('Да', numeric qty, 'Нет', '0', empty) without inventing availability."""
+    if isinstance(raw_stock, (int, float)):
+        if math.isnan(float(raw_stock)) or float(raw_stock) <= 0:
+            return "0", False
+        return str(int(round(float(raw_stock)))), True
+    s = str(raw_stock or "").strip()
+    low = s.lower()
+    if not low or low in ("0", "нет", "no", "yo'q", "yoq", "-", "—", "отсутствует", "нет в наличии"):
+        return "0", False
+    if low in ("да", "yes", "bor", "есть", "в наличии", "+", "mavjud"):
+        return "Bor", True
+    num = parse_number(s)
+    if num > 0:
+        return str(int(round(num))), True
+    return s, is_in_stock(s)
+
+
+def _read_r23_rows_from_bytes(raw_bytes: bytes) -> Tuple[str, List[List[object]]]:
+    """Read rows from legacy BIFF .xls (via xlrd) or .xlsx fallback."""
+    if zipfile.is_zipfile(io.BytesIO(raw_bytes)):
+        # Graceful .xlsx fallback in case future R23 sheet is uploaded as .xlsx
+        ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as z:
+            strings: List[str] = []
+            if "xl/sharedStrings.xml" in z.namelist():
+                ss = ET.fromstring(z.read("xl/sharedStrings.xml"))
+                for si in ss.findall(".//m:si", ns):
+                    strings.append("".join(t.text or "" for t in si.findall(".//m:t", ns)))
+            wb_xml = ET.fromstring(z.read("xl/workbook.xml"))
+            rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            rel_map = {r.attrib["Id"]: r.attrib["Target"] for r in rels}
+            first_sheet = wb_xml.find(".//m:sheet", ns)
+            if first_sheet is None:
+                return "", []
+            sname = first_sheet.attrib.get("name", "Sheet1")
+            rid = first_sheet.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "")
+            target = rel_map.get(rid, "")
+            if not target.startswith("xl/"):
+                target = "xl/" + target.lstrip("/")
+            ws = ET.fromstring(z.read(target))
+            rows: List[List[object]] = []
+            for r in ws.findall(".//m:sheetData/m:row", ns):
+                vals: Dict[int, object] = {}
+                max_c = 0
+                for c in r.findall("m:c", ns):
+                    ref = c.attrib.get("r", "")
+                    col_letters = re.sub(r"\d+", "", ref)
+                    col_idx = 0
+                    for ch in col_letters:
+                        col_idx = col_idx * 26 + (ord(ch.upper()) - ord("A") + 1)
+                    col_idx = max(0, col_idx - 1)
+                    max_c = max(max_c, col_idx)
+                    t = c.attrib.get("t", "")
+                    val: object = ""
+                    if t == "s":
+                        v = c.find("m:v", ns)
+                        if v is not None and v.text is not None:
+                            idx = int(v.text)
+                            val = strings[idx] if idx < len(strings) else ""
+                    elif t == "inlineStr":
+                        is_el = c.find("m:is", ns)
+                        if is_el is not None:
+                            val = "".join(x.text or "" for x in is_el.findall(".//m:t", ns))
+                    else:
+                        v = c.find("m:v", ns)
+                        if v is not None and v.text is not None:
+                            val = v.text
+                    vals[col_idx] = val
+                row_list = [vals.get(i, "") for i in range(max_c + 1)]
+                rows.append(row_list)
+            return sname, rows
+
+    import xlrd
+
+    wb = xlrd.open_workbook(file_contents=raw_bytes)
+    sh = wb.sheet_by_index(0)
+    rows = [[sh.cell_value(r, c) for c in range(sh.ncols)] for r in range(sh.nrows)]
+    return sh.name, rows
+
+
+def parse_r23_xls_with_report(
+    xls_bytes: bytes,
+    file_date: str = "",
+    filename: str = "",
+) -> Tuple[List[Product], Dict[str, object]]:
+    """
+    Parse an R23 legacy .xls price list (auto-detecting Папка / Товар / Цена / Ост columns).
+    Never fabricates prices or stock: rows with missing/invalid prices are skipped and logged in report["errors"].
+    """
+    detected_date = _extract_date_from_filename(filename, fallback=file_date)
+    if not detected_date:
+        detected_date = tashkent_today_str()
+
+    report: Dict[str, object] = {
+        "supplier": "R23",
+        "filename": filename or "r23_latest.xls",
+        "detected_date": detected_date,
+        "sheet_name": "",
+        "total_product_rows": 0,
+        "loaded_count": 0,
+        "in_stock_count": 0,
+        "out_of_stock_count": 0,
+        "skipped_no_price": 0,
+        "skipped_invalid": 0,
+        "categories_count": 0,
+        "errors": [],
+    }
+
+    try:
+        sheet_name, rows = _read_r23_rows_from_bytes(xls_bytes)
+    except Exception as exc:
+        report["errors"] = [{"row": 0, "folder": "", "name": filename or "file", "reason": f"XLS o'qish xatosi: {exc}"}]
+        return [], report
+
+    report["sheet_name"] = sheet_name
+    if not rows:
+        report["errors"] = [{"row": 0, "folder": "", "name": filename or "file", "reason": "Fayl bo'sh"}]
+        return [], report
+
+    # Auto-detect header row and column indices
+    header_idx = -1
+    col_folder = 1
+    col_name = 2
+    col_price = 3
+    col_stock = 4
+
+    for r_idx, row in enumerate(rows[:20]):
+        norm_cells = [str(v or "").strip().lower() for v in row]
+        idx_name = -1
+        idx_price = -1
+        idx_folder = -1
+        idx_stock = -1
+        for c_idx, cell in enumerate(norm_cells):
+            if cell in ("папка", "категория", "группа", "раздел", "folder", "category"):
+                idx_folder = c_idx
+            elif cell in ("товар", "наименование", "номенклатура", "product", "name", "модель"):
+                idx_name = c_idx
+            elif cell.startswith("цен") or cell in ("price", "narx", "стоимость"):
+                idx_price = c_idx
+            elif cell.startswith("ост") or cell in ("наличие", "stock", "qty", "кол-во", "количество"):
+                idx_stock = c_idx
+        if idx_name >= 0 and idx_price >= 0:
+            header_idx = r_idx
+            col_name = idx_name
+            col_price = idx_price
+            col_folder = idx_folder if idx_folder >= 0 else max(0, idx_name - 1)
+            col_stock = idx_stock if idx_stock >= 0 else idx_price + 1
+            break
+
+    start_row = header_idx + 1 if header_idx >= 0 else 0
+    current_folder = ""
+    folders_seen = set()
+    products: List[Product] = []
+    errors: List[Dict[str, object]] = []
+    seen_row_keys = set()
+
+    for r_idx in range(start_row, len(rows)):
+        row = rows[r_idx]
+        folder_val = str(row[col_folder]).strip() if col_folder < len(row) else ""
+        name_val = str(row[col_name]).strip() if col_name < len(row) else ""
+        price_val = row[col_price] if col_price < len(row) else ""
+        stock_val = row[col_stock] if col_stock < len(row) else ""
+
+        # Category/folder header row
+        if folder_val and not name_val:
+            current_folder = folder_val
+            folders_seen.add(current_folder)
+            continue
+
+        if not name_val:
+            continue
+
+        # Skip stray title/header rows if header wasn't found cleanly
+        if name_val.lower() in ("товар", "наименование", "присе товаров", "прайс товаров"):
+            continue
+
+        report["total_product_rows"] = int(report["total_product_rows"]) + 1
+        if current_folder:
+            folders_seen.add(current_folder)
+
+        price = parse_number(price_val)
+        if price <= 0:
+            report["skipped_no_price"] = int(report["skipped_no_price"]) + 1
+            errors.append(
+                {
+                    "row": r_idx + 1,
+                    "folder": current_folder,
+                    "name": name_val,
+                    "reason": "Narx ko'rsatilmagan (bo'sh yoki 0)",
+                }
+            )
+            continue
+
+        clean_name, model_str = _clean_r23_name(name_val, current_folder)
+        if len(clean_name) < 2:
+            report["skipped_invalid"] = int(report["skipped_invalid"]) + 1
+            errors.append(
+                {
+                    "row": r_idx + 1,
+                    "folder": current_folder,
+                    "name": name_val,
+                    "reason": "Mahsulot nomi juda qisqa",
+                }
+            )
+            continue
+
+        stock_str, in_stock = _normalize_r23_stock(stock_val)
+        if in_stock:
+            report["in_stock_count"] = int(report["in_stock_count"]) + 1
+        else:
+            report["out_of_stock_count"] = int(report["out_of_stock_count"]) + 1
+
+        currency = "UZS" if price >= 10000 else "USD"
+        brand = extract_brand(name_val)
+        # Preserve folder context in params without repeating supplier name
+        params = current_folder if current_folder else ""
+
+        # Deduplicate exact identical rows inside the same R23 sheet (keep cheaper if duplicated)
+        dedup_k = f"{normalize_key(clean_name)}|{currency}"
+        if dedup_k in seen_row_keys:
+            continue
+        seen_row_keys.add(dedup_k)
+
+        products.append(
+            Product(
+                sku=f"R23-{r_idx + 1}",
+                name=clean_name,
+                brand=brand,
+                model=model_str,
+                params=params,
+                price=round(price, 2) if currency == "USD" else round(price, 0),
+                currency=currency,
+                stock=stock_str,
+                source="R23",
+                price_type="So'm" if currency == "UZS" else "Opt",
+                date=detected_date,
+                source_url=filename or "R23 price.xls",
+            )
+        )
+
+    report["loaded_count"] = len(products)
+    report["categories_count"] = len(folders_seen)
+    report["errors"] = errors
+    return products, report
+
+
+def parse_r23_xls(xls_bytes: bytes, file_date: str = "", filename: str = "") -> List[Product]:
+    products, _report = parse_r23_xls_with_report(xls_bytes, file_date=file_date, filename=filename)
+    return products
+
+
+def diff_source_products(old_items: List[Product], new_items: List[Product]) -> Dict[str, int]:
+    """Compare previous vs newly parsed supplier items to report added / updated / unchanged / removed."""
+    old_map = {normalize_key(p.name): (p.price, p.currency, p.stock) for p in old_items}
+    new_map = {normalize_key(p.name): (p.price, p.currency, p.stock) for p in new_items}
+
+    added = 0
+    updated = 0
+    unchanged = 0
+    for k, val in new_map.items():
+        if k not in old_map:
+            added += 1
+        elif old_map[k] != val:
+            updated += 1
+        else:
+            unchanged += 1
+    removed = sum(1 for k in old_map if k not in new_map)
+    return {
+        "added": added,
+        "updated": updated,
+        "unchanged": unchanged,
+        "removed": removed,
+        "total": len(new_items),
+    }
+
+
 # ============================================================================
 # QUANTITY & CONFIGURATION LINE HELPERS
 # ============================================================================
@@ -772,7 +1460,7 @@ def tashkent_today_str() -> str:
 
 
 class CatalogStore:
-    def __init__(self, state_path: str = "data/state.json") -> None:
+    def __init__(self, state_path: str = "data/state.json", cache_store: Optional[Any] = None) -> None:
         self.state_path = state_path
         data_dir = os.path.dirname(state_path) or "."
         self.quotes_log_path = os.path.join(data_dir, "quotes_log.json")
@@ -781,14 +1469,17 @@ class CatalogStore:
             "age_xlsx": [],
             "age_tg": [],
             "fortpro": [],
+            "r23": [],
         }
         self.last_sync: Dict[str, str] = {}
+        self.last_sync_delta: Dict[str, Dict[str, int]] = {}
+        self.r23_last_report: Dict[str, object] = {}
         self.markup_mode: str = os.environ.get("MARKUP_MODE", "percent")  # "percent" | "fixed"
         self.markup_percent: float = float(os.environ.get("MARKUP_PERCENT", "10"))
         self.markup_fixed_usd: float = float(os.environ.get("MARKUP_FIXED_USD", "20"))
         self.product_margins: Dict[str, Dict[str, object]] = {}
         self.usd_rate: float = float(os.environ.get("USD_RATE", "12250"))
-        self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "Ikkalasi")
+        self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "UZS")
         self.auto_reply_enabled: bool = os.environ.get("AUTO_REPLY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
@@ -797,6 +1488,12 @@ class CatalogStore:
         self.max_results: int = 5
         # Stateful per-chat / per-session memory (stores PCBuildResult or custom config items)
         self.chat_sessions: Dict[str, object] = {}
+        # V5 Smart Cache & Telemetry Store (SQLite)
+        if cache_store is not None:
+            self.cache_store = cache_store
+        else:
+            from smart_cache import SmartCacheStore
+            self.cache_store = SmartCacheStore(db_path=os.path.join(data_dir, "v5_cache.db"))
         self._load_state()
 
     def _load_state(self) -> None:
@@ -842,6 +1539,8 @@ class CatalogStore:
                 ensure_ascii=False,
                 indent=2,
             )
+        if self.cache_store is not None:
+            self.cache_store.invalidate_price_cache(reason="settings_updated")
 
     def margin_summary_str(self) -> str:
         if self.markup_mode == "fixed":
@@ -856,9 +1555,85 @@ class CatalogStore:
         )
         return f"{base} | Alohida: {ov}"
 
-    def set_source_products(self, key: str, items: List[Product], timestamp: str) -> None:
+    def set_source_products(
+        self,
+        key: str,
+        items: List[Product],
+        timestamp: str,
+        file_hash: Optional[str] = None,
+        last_post_id: Optional[int] = None,
+    ) -> Dict[str, int]:
+        """
+        Delta-aware catalog update:
+          - Computes per-item hashes and processes specs ONLY for new or changed products.
+          - Immediately invalidates Smart Query & Analog caches if any price/stock changed
+            so stale prices are NEVER served to customers.
+        """
+        from smart_cache import sha256_text
+
         self.by_source[key] = items
         self.last_sync[key] = timestamp
+
+        delta = {"total": len(items), "added": len(items), "updated": 0, "unchanged": 0, "removed": 0}
+        if self.cache_store is not None:
+            prev_state = self.cache_store.get_sync_state(key)
+            prev_hashes: Dict[str, str] = prev_state.get("item_hashes") or {}
+            new_hashes: Dict[str, str] = {}
+            changed_products: List[Product] = []
+
+            added = updated = unchanged = 0
+            for p in items:
+                pk = normalize_key(f"{p.sku}|{p.name}|{p.currency}")[:48]
+                val_h = sha256_text(f"{p.name}|{p.price:.4f}|{p.currency}|{p.stock}")[:16]
+                new_hashes[pk] = val_h
+                old_h = prev_hashes.get(pk)
+                if old_h is None:
+                    added += 1
+                    changed_products.append(p)
+                elif old_h != val_h:
+                    updated += 1
+                    changed_products.append(p)
+                else:
+                    unchanged += 1
+            removed = len(set(prev_hashes.keys()) - set(new_hashes.keys()))
+            delta = {
+                "total": len(items),
+                "added": added,
+                "updated": updated,
+                "unchanged": unchanged,
+                "removed": removed,
+            }
+
+            # Cache technical specs ONLY for new/changed products (0 redundant work, 0 AI)
+            if changed_products:
+                try:
+                    from miniapp_db import classify_product, extract_specs
+
+                    spec_rows = []
+                    for p in changed_products:
+                        ph = sha256_text(f"{p.source}|{p.sku}|{p.name}|{p.params}")[:24]
+                        if self.cache_store.get_product_specs(ph) is None:
+                            cat = classify_product(p.name, p.params, p.brand)
+                            specs = extract_specs(p.name, cat, p.params)
+                            spec_rows.append((ph, p.source, p.sku, p.name, cat, specs))
+                    if spec_rows:
+                        self.cache_store.set_product_specs_bulk(spec_rows)
+                except Exception:
+                    pass
+
+            self.cache_store.save_sync_state(
+                key,
+                file_hash=file_hash,
+                last_post_id=last_post_id,
+                item_hashes=new_hashes,
+                stats=delta,
+                updated_at=timestamp,
+            )
+            if added > 0 or updated > 0 or removed > 0 or not prev_hashes:
+                self.cache_store.invalidate_catalog_cache(reason=f"sync:{key}:+{added}/~{updated}/-{removed}")
+
+        self.last_sync_delta[key] = delta
+        return delta
 
     def all_products(self) -> List[Product]:
         out: List[Product] = []
@@ -882,7 +1657,7 @@ class CatalogStore:
         for p in self.all_products():
             if p.price <= 0:
                 continue
-            if str(p.stock).strip() == "0":
+            if not is_in_stock(p.stock):
                 continue
             dt = self._parse_date(p.date)
             if dt is not None:
@@ -1011,12 +1786,60 @@ class CatalogStore:
         routed_intent: Optional[object] = None,
         session_id: Optional[str] = None,
         record_profit: bool = False,
+        use_cache: bool = True,
+        user_id: str = "",
+        record_telemetry: bool = True,
     ) -> Dict[str, object]:
+        import time as _time
+
+        t0 = _time.perf_counter()
+
+        def _finalize(
+            payload: Dict[str, object],
+            *,
+            query_type: str = "other",
+            level: int = 0,
+            provider: str = "local_nlu",
+            model: str = "local_nlu",
+            cache_hit: bool = False,
+            in_tok: int = 0,
+            out_tok: int = 0,
+            cost_usd: float = 0.0,
+        ) -> Dict[str, object]:
+            lat_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+            payload.setdefault("router_level", level)
+            payload.setdefault("router_provider", provider)
+            payload.setdefault("router_model", model)
+            payload.setdefault("cache_hit", cache_hit)
+            payload.setdefault("query_type", query_type)
+            payload.setdefault("input_tokens", in_tok)
+            payload.setdefault("output_tokens", out_tok)
+            payload.setdefault("cost_usd", cost_usd)
+            payload["latency_ms"] = lat_ms
+            if record_telemetry and self.cache_store is not None and payload.get("reason") not in ("auto_reply_disabled", "admin_command_blocked", "invalid_length"):
+                try:
+                    self.cache_store.record_telemetry(
+                        user_id=str(user_id or session_id or ""),
+                        query_type=query_type,
+                        level=level,
+                        provider=provider,
+                        model=model,
+                        cache_hit=cache_hit,
+                        input_tokens=in_tok,
+                        output_tokens=out_tok,
+                        cost_usd=cost_usd,
+                        latency_ms=lat_ms,
+                        status="ok" if payload.get("should_reply") else str(payload.get("reason") or "no_reply"),
+                    )
+                except Exception:
+                    pass
+            return payload
+
         if not self.auto_reply_enabled and not include_admin:
             return {"should_reply": False, "reason": "auto_reply_disabled", "matches_count": 0, "reply": ""}
 
         text = str(raw_message or "").strip()
-        if len(text) < 2 or len(text) > 1500:
+        if len(text) < 2 or len(text) > 4000:
             return {"should_reply": False, "reason": "invalid_length", "matches_count": 0, "reply": ""}
 
         # Security guard (Requirement #13): never execute or respond to dot-prefixed admin commands via query engine
@@ -1027,7 +1850,7 @@ class CatalogStore:
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
 
-        from ai_router import FreeAIRouter
+        from ai_router import SmartModelRouter
         from pc_builder import (
             MAX_BUDGET_USD,
             MIN_BUDGET_USD,
@@ -1046,40 +1869,168 @@ class CatalogStore:
         routed = (
             routed_intent
             if routed_intent is not None
-            else FreeAIRouter().route_local(text, self.usd_rate, has_session=has_sess)
+            else SmartModelRouter().route_local(text, self.usd_rate, has_session=has_sess)
         )
         r_intent = getattr(routed, "intent", "other")
-        r_provider = getattr(routed, "provider_used", "local_nlu")
+        r_level = int(getattr(routed, "level", 0) or 0)
+        r_provider = str(getattr(routed, "provider_used", "local_nlu") or "local_nlu")
+        r_model = str(getattr(routed, "model_used", r_provider) or r_provider)
+        r_in_tok = int(getattr(routed, "input_tokens", 0) or 0)
+        r_out_tok = int(getattr(routed, "output_tokens", 0) or 0)
+        r_cost = float(getattr(routed, "cost_usd", 0.0) or 0.0)
+        want_table = bool(getattr(routed, "want_table", False))
+
+        # Smart Query Cache check for stateless queries (never serves stale prices — versioned by catalog_ver + price_ver)
+        is_stateful_followup = has_sess and r_intent in ("no_price", "adjust_budget", "alternative", "modify_part", "export_excel", "export_pdf")
+        cache_key = ""
+        if use_cache and self.cache_store is not None and not is_stateful_followup and not record_profit:
+            scope = "admin" if include_admin else "customer"
+            cache_key = self.cache_store.make_query_key(text, scope=scope, currency=self.currency_display)
+            cached = self.cache_store.get_query_cache(cache_key)
+            if cached is not None:
+                return _finalize(
+                    dict(cached),
+                    query_type=str(cached.get("query_type") or "price_search"),
+                    level=0,
+                    provider="smart_cache",
+                    model="local_cache",
+                    cache_hit=True,
+                    in_tok=0,
+                    out_tok=0,
+                    cost_usd=0.0,
+                )
+
+        def _maybe_store_cache(res_dict: Dict[str, object], qtype: str) -> None:
+            if use_cache and self.cache_store is not None and cache_key and res_dict.get("should_reply"):
+                try:
+                    to_save = {k: v for k, v in res_dict.items() if k not in ("latency_ms", "cache_hit")}
+                    to_save["query_type"] = qtype
+                    self.cache_store.set_query_cache(cache_key, to_save, level=r_level, provider=r_provider)
+                except Exception:
+                    pass
+
+        # 0) Zero-AI Excel / PDF export request for active session
+        if r_intent in ("export_excel", "export_pdf"):
+            rows = self.get_session_export_rows(sid)
+            if not rows:
+                return _finalize(
+                    {
+                        "should_reply": True,
+                        "matches_count": 0,
+                        "reply": "Hozircha eksport qilish uchun oldingi konfiguratsiya yo'q. Avval budjet yoki qismlar ro'yxatini yozing.",
+                    },
+                    query_type="table_export",
+                    level=0,
+                    provider="local_nlu",
+                    model="local_nlu",
+                )
+            fmt = "excel" if r_intent == "export_excel" else "pdf"
+            return _finalize(
+                {
+                    "should_reply": True,
+                    "is_export": True,
+                    "export_format": fmt,
+                    "export_rows": rows,
+                    "matches_count": len(rows),
+                    "reply": f"📄 Tayyor! {len(rows)} ta mahsulotdan iborat {fmt.upper()} fayl (so'mda) yaratildi.",
+                },
+                query_type="table_export",
+                level=0,
+                provider="local_nlu",
+                model="local_nlu",
+            )
 
         # 0A) "Narxsiz tashlab ber" (Requirement #10)
         if r_intent == "no_price":
             if isinstance(prev_session, PCBuildResult):
-                return {
-                    "should_reply": True,
-                    "is_no_price": True,
-                    "matches_count": len(prev_session.parts),
-                    "router_provider": r_provider,
-                    "reply": format_no_price_build(prev_session),
-                }
+                return _finalize(
+                    {
+                        "should_reply": True,
+                        "is_no_price": True,
+                        "matches_count": len(prev_session.parts),
+                        "reply": format_no_price_build(prev_session),
+                    },
+                    query_type="followup",
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
             if isinstance(prev_session, list) and prev_session:
                 lines = ["📋 Oxirgi konfiguratsiya ro'yxati (narxsiz):\n"]
                 for idx, (qty, prod) in enumerate(prev_session, 1):
                     q_pref = f"{qty}× " if qty > 1 else ""
                     lines.append(f"{idx}. {q_pref}{strip_supplier_artifacts(prod.name)}")
-                return {
+                return _finalize(
+                    {
+                        "should_reply": True,
+                        "is_no_price": True,
+                        "matches_count": len(prev_session),
+                        "reply": "\n".join(lines),
+                    },
+                    query_type="followup",
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
+            return _finalize(
+                {
                     "should_reply": True,
                     "is_no_price": True,
-                    "matches_count": len(prev_session),
-                    "router_provider": r_provider,
-                    "reply": "\n".join(lines),
-                }
-            return {
-                "should_reply": True,
-                "is_no_price": True,
-                "matches_count": 0,
-                "router_provider": r_provider,
-                "reply": "Hozircha saqlangan oldingi konfiguratsiya yo'q. Avval budjet yoki qismlar ro'yxatini yozing (masalan: «800$ ga kompyuter hisoblab ber»).",
-            }
+                    "matches_count": 0,
+                    "reply": "Hozircha saqlangan oldingi konfiguratsiya yo'q. Avval budjet yoki qismlar ro'yxatini yozing (masalan: «10 mln so'mga kompyuter hisoblab ber»).",
+                },
+                query_type="followup",
+                level=0,
+                provider="local_nlu",
+                model="local_nlu",
+            )
+
+        # 0A-2) Price Comparison ("RTX 5060 vs RTX 4060", "i5 12400f va Ryzen 5 5600 solishtir") — Level 0!
+        if r_intent == "compare":
+            targets = list(getattr(routed, "compare_queries", []) or [])
+            cmp_res = self.handle_compare_query(targets, include_admin=include_admin)
+            if cmp_res is not None:
+                _maybe_store_cache(cmp_res, "price_compare")
+                return _finalize(
+                    cmp_res,
+                    query_type="price_compare",
+                    level=0,
+                    provider="local_nlu",
+                    model="local_nlu",
+                )
+
+        # 0A-3) Technical Analog selection (Rule-based + Analog Cache first; optional Level 2 selection)
+        if r_intent == "analog":
+            target_q = getattr(routed, "analog_target", "") or text
+            sel_ids = list(getattr(routed, "selected_ids", []) or [])
+            ai_note = str(getattr(routed, "ai_notes", "") or "")
+            ana_res = self.handle_analog_query(
+                target_q,
+                include_admin=include_admin,
+                ai_selected_ids=sel_ids or None,
+                ai_note=ai_note,
+                provider=r_provider,
+            )
+            if ana_res is not None:
+                is_ana_cache = bool(ana_res.get("cache_hit", False))
+                _maybe_store_cache(ana_res, "analog")
+                return _finalize(
+                    ana_res,
+                    query_type="analog",
+                    level=0 if is_ana_cache else r_level,
+                    provider="analog_cache" if is_ana_cache else r_provider,
+                    model="local_cache" if is_ana_cache else r_model,
+                    cache_hit=is_ana_cache,
+                    in_tok=0 if is_ana_cache else r_in_tok,
+                    out_tok=0 if is_ana_cache else r_out_tok,
+                    cost_usd=0.0 if is_ana_cache else r_cost,
+                )
 
         # 0B) Stateful follow-ups: adjust_budget / alternative / modify_part (Requirements #9, #11)
         if isinstance(prev_session, PCBuildResult) and r_intent in ("adjust_budget", "alternative", "modify_part"):
@@ -1114,7 +2065,6 @@ class CatalogStore:
                         with_mouse=prev_session.with_mouse, prefer_platform=pref_p, router_provider=r_provider,
                     )
                 else:
-                    # Switch Intel <-> AMD rival platform
                     rival = pref_p or ("amd" if prev_session.chosen_vendor.lower() == "intel" else "intel")
                     new_build = build_pc_for_budget(
                         self, budget_usd=prev_session.budget_usd, role=prev_session.role,
@@ -1153,29 +2103,60 @@ class CatalogStore:
                     "candidates_evaluated": new_build.candidates_evaluated,
                     "chosen_vendor": new_build.chosen_vendor,
                     "router_provider": new_build.router_provider,
-                    "reply": format_customer_build(new_build),
+                    "reply": format_customer_build(
+                        new_build,
+                        currency_display=self.currency_display,
+                        usd_rate=self.usd_rate,
+                        want_table=want_table,
+                    ),
                 }
                 if include_admin:
                     res_mod["admin_reply"] = format_admin_build(new_build)
-                return res_mod
+                return _finalize(
+                    res_mod,
+                    query_type="followup",
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
 
         # 0C) Fresh Autonomous Budget PC Builder ($500 - $5000)
-        if r_intent == "budget_build" and getattr(routed, "budget_usd", None) is not None:
+        if r_intent in ("budget_build", "tender") and getattr(routed, "budget_usd", None) is not None and not getattr(routed, "extracted_items", None):
             budget = float(routed.budget_usd)
             if budget < MIN_BUDGET_USD or budget > MAX_BUDGET_USD:
-                reply_oob = (
-                    f"Assalomu alaykum! Avtomatik konfiguratsiya yig'ish hozircha "
-                    f"${int(MIN_BUDGET_USD)} dan ${format_int(MAX_BUDGET_USD)} gacha bo'lgan budjetlar uchun ishlaydi.\n"
-                    f"Masalan: «800$ ga kompyuter xisoplab ber» yoki «600$ ofis kompyuter monitor bilan» deb yozing."
+                if self.currency_display.lower() == "uzs":
+                    min_uzs = format_int(round_to_thousand(MIN_BUDGET_USD * self.usd_rate))
+                    max_uzs = format_int(round_to_thousand(MAX_BUDGET_USD * self.usd_rate))
+                    reply_oob = (
+                        f"Assalomu alaykum! Avtomatik konfiguratsiya yig'ish hozircha "
+                        f"{min_uzs} so'm dan {max_uzs} so'm gacha bo'lgan budjetlar uchun ishlaydi.\n"
+                        f"Masalan: «10 mln so'mga kompyuter hisoblab ber» yoki «8 mln so'm ofis kompyuter monitor bilan» deb yozing."
+                    )
+                else:
+                    reply_oob = (
+                        f"Assalomu alaykum! Avtomatik konfiguratsiya yig'ish hozircha "
+                        f"${int(MIN_BUDGET_USD)} dan ${format_int(MAX_BUDGET_USD)} gacha bo'lgan budjetlar uchun ishlaydi.\n"
+                        f"Masalan: «800$ ga kompyuter xisoplab ber» yoki «600$ ofis kompyuter monitor bilan» deb yozing."
+                    )
+                return _finalize(
+                    {
+                        "should_reply": True,
+                        "is_budget_build": True,
+                        "matches_count": 0,
+                        "reply": reply_oob,
+                        "admin_reply": "" if not include_admin else f"🔐 ADMIN: Budjet chegaradan tashqarida (${budget:g})",
+                    },
+                    query_type="budget_build",
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
                 )
-                return {
-                    "should_reply": True,
-                    "is_budget_build": True,
-                    "matches_count": 0,
-                    "router_provider": r_provider,
-                    "reply": reply_oob,
-                    "admin_reply": "" if not include_admin else f"🔐 ADMIN: Budjet chegaradan tashqarida (${budget:g})",
-                }
 
             build = build_pc_for_budget(
                 self,
@@ -1209,41 +2190,129 @@ class CatalogStore:
                     "intel_best": build.intel_best.__dict__ if build.intel_best else None,
                     "amd_best": build.amd_best.__dict__ if build.amd_best else None,
                     "router_provider": build.router_provider,
-                    "reply": format_customer_build(build),
+                    "reply": format_customer_build(
+                        build,
+                        currency_display=self.currency_display,
+                        usd_rate=self.usd_rate,
+                        want_table=want_table,
+                    ),
                 }
                 if include_admin:
                     res_obj["admin_reply"] = format_admin_build(build)
-                return res_obj
+                qtype = "tender" if r_intent == "tender" else "budget_build"
+                _maybe_store_cache(res_obj, qtype)
+                return _finalize(
+                    res_obj,
+                    query_type=qtype,
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
 
-        # 1) Multi-item / custom PC configuration quote request
+        # 0D) Level 1 / Level 2 extracted items (from long unstructured text or tender spec)
+        extracted_items = list(getattr(routed, "extracted_items", []) or [])
+        if len(extracted_items) >= 2:
+            config_res = self._try_handle_configuration(
+                extracted_items,
+                include_admin=include_admin,
+                session_id=sid,
+                record_profit=record_profit,
+                raw_query=text,
+                want_table=want_table or (r_intent == "tender"),
+            )
+            if config_res is not None:
+                qtype = "tender" if r_intent == "tender" else "mixed_nlu"
+                _maybe_store_cache(config_res, qtype)
+                return _finalize(
+                    config_res,
+                    query_type=qtype,
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
+
+        # 1) Multi-item / custom PC configuration quote request (Level 0!)
         config_lines = split_config_lines(text)
-        if 2 <= len(config_lines) <= 15:
+        if 2 <= len(config_lines) <= 20:
             config_res = self._try_handle_configuration(
                 config_lines,
                 include_admin=include_admin,
                 session_id=sid,
                 record_profit=record_profit,
                 raw_query=text,
+                want_table=want_table,
             )
             if config_res is not None:
-                return config_res
+                _maybe_store_cache(config_res, "multi_quote")
+                return _finalize(
+                    config_res,
+                    query_type="multi_quote",
+                    level=r_level,
+                    provider=r_provider,
+                    model=r_model,
+                    in_tok=r_in_tok,
+                    out_tok=r_out_tok,
+                    cost_usd=r_cost,
+                )
 
-        # 2) Standard single-item price lookup
+        # 2) Standard single-item price / stock lookup (Level 0 + RapidFuzz!)
         has_price_intent = bool(PRICE_INTENT_RE.search(text))
         qty, stripped_qty_text = extract_quantity(text)
         cleaned = self._extract_query(stripped_qty_text)
-        tokens = [w for w in cleaned.split() if len(w) >= 2]
-        if not tokens:
-            return {"should_reply": False, "reason": "no_tokens", "matches_count": 0, "reply": ""}
+        raw_tokens = [w for w in cleaned.split() if len(w) >= 2]
+        if not raw_tokens:
+            return _finalize(
+                {"should_reply": False, "reason": "no_tokens", "matches_count": 0, "reply": ""},
+                query_type="other",
+                level=r_level,
+                provider=r_provider,
+                model=r_model,
+                in_tok=r_in_tok,
+                out_tok=r_out_tok,
+                cost_usd=r_cost,
+            )
+
+        # RapidFuzz typo correction for hardware & brand tokens (0 AI tokens!)
+        tokens = fuzzy_correct_tokens(raw_tokens)
+        cleaned_corr = " ".join(tokens)
 
         has_model_like = any(bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens)
         if not has_price_intent and not has_model_like:
-            return {"should_reply": False, "reason": "not_hardware_query", "matches_count": 0, "reply": ""}
+            return _finalize(
+                {"should_reply": False, "reason": "not_hardware_query", "matches_count": 0, "reply": ""},
+                query_type="other",
+                level=r_level,
+                provider=r_provider,
+                model=r_model,
+                in_tok=r_in_tok,
+                out_tok=r_out_tok,
+                cost_usd=r_cost,
+            )
 
-        _, cat_hint, _, _ = parse_component_line(stripped_qty_text)
-        matches = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False)
+        _, cat_hint, _, _ = parse_component_line(cleaned_corr)
+        if cat_hint is None:
+            _, cat_hint, _, _ = parse_component_line(stripped_qty_text)
+        matches = self._search(cleaned_corr, tokens, category_hint=cat_hint, is_desktop_build=False)
         if not matches:
-            return {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""}
+            return _finalize(
+                {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""},
+                query_type="price_search",
+                level=r_level,
+                provider=r_provider,
+                model=r_model,
+                in_tok=r_in_tok,
+                out_tok=r_out_tok,
+                cost_usd=r_cost,
+            )
+
+        if sid:
+            self.chat_sessions[sid] = [(qty, m) for m in matches]
 
         if record_profit and matches:
             top = matches[0]
@@ -1252,7 +2321,27 @@ class CatalogStore:
             s_usd, s_uzs = self.compute_unit_prices(top.price, top.currency, product=top, category=cat_hint or "")
             self.record_quote(sid, text, c_usd * qty, s_usd * qty, c_uzs * qty, s_uzs * qty, kind="single")
 
-        reply = self._format_customer_reply(matches, qty=qty, category=cat_hint or "")
+        if want_table:
+            from exporters import format_uzs_table
+
+            t_rows = []
+            for m in matches:
+                _, u_uzs = self.compute_unit_prices(m.price, m.currency, product=m, category=cat_hint or "")
+                t_rows.append(
+                    {
+                        "slot": cat_hint or "Mahsulot",
+                        "name": strip_supplier_artifacts(m.name),
+                        "qty": qty,
+                        "unit_uzs": u_uzs,
+                        "total_uzs": u_uzs * qty,
+                    }
+                )
+            reply = format_uzs_table(t_rows, title="Topilgan mahsulotlar (so'mda)", show_total=(qty > 1))
+        else:
+            reply = self._format_customer_reply(matches, qty=qty, category=cat_hint or "")
+
+        is_stock_q = bool(re.search(r"(bormi|bor\s*mi|mavjud|наличи|ostatka|остат)", text, re.I))
+        qtype = "stock_check" if is_stock_q else "price_search"
         out: Dict[str, object] = {
             "should_reply": True,
             "matches_count": len(matches),
@@ -1260,7 +2349,17 @@ class CatalogStore:
         }
         if include_admin:
             out["admin_reply"] = self._format_admin_items([(qty, m) for m in matches], title="Mahsulot qidiruvi", category=cat_hint or "")
-        return out
+        _maybe_store_cache(out, qtype)
+        return _finalize(
+            out,
+            query_type=qtype,
+            level=r_level,
+            provider=r_provider,
+            model=r_model,
+            in_tok=r_in_tok,
+            out_tok=r_out_tok,
+            cost_usd=r_cost,
+        )
 
     def _try_handle_configuration(
         self,
@@ -1269,6 +2368,7 @@ class CatalogStore:
         session_id: str = "",
         record_profit: bool = False,
         raw_query: str = "",
+        want_table: bool = False,
     ) -> Optional[Dict[str, object]]:
         parsed_entries = []
         desktop_signals = 0
@@ -1280,7 +2380,8 @@ class CatalogStore:
 
             qty, cat_hint, display_raw, body = parse_component_line(ln)
             cleaned = self._extract_query(body)
-            tokens = [w for w in cleaned.split() if len(w) >= 2]
+            tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+            cleaned = " ".join(tokens)
 
             if not tokens and cat_hint:
                 tokens = [cat_hint]
@@ -1340,7 +2441,26 @@ class CatalogStore:
                 s_uzs_tot += sz * q
             self.record_quote(session_id, raw_query, c_usd_tot, s_usd_tot, c_uzs_tot, s_uzs_tot, kind="custom_config")
 
-        reply = self._format_config_reply(matched_rows, unmatched_labels)
+        if want_table:
+            from exporters import format_uzs_table
+
+            t_rows = []
+            for q, p, _raw in matched_rows:
+                _, u_uzs = self.compute_unit_prices(p.price, p.currency, product=p)
+                t_rows.append(
+                    {
+                        "slot": "Komponent",
+                        "name": strip_supplier_artifacts(p.name),
+                        "qty": q,
+                        "unit_uzs": u_uzs,
+                        "total_uzs": u_uzs * q,
+                    }
+                )
+            footer = "✅ Barcha qismlar mavjud" if not unmatched_labels else ("❓ Topilmadi: " + ", ".join(unmatched_labels))
+            reply = format_uzs_table(t_rows, title="Konfiguratsiya hisob-kitobi (so'mda)", footer=footer)
+        else:
+            reply = self._format_config_reply(matched_rows, unmatched_labels)
+
         res: Dict[str, object] = {
             "should_reply": True,
             "matches_count": len(matched_rows),
@@ -1398,42 +2518,42 @@ class CatalogStore:
                 return 0.35
 
         if category_hint == "cpu":
-            if re.search(r"\b(intel|ryzen|core|lga\d{4}|am[45]|oem|box)\b", txt) and "mb " not in txt:
+            if re.search(r"\b(intel|ryzen|core|lga\d{4}|am[45]|oem|box)\b", txt) and not re.search(r"(\bmb\b|motherboard|материн|корпус|\bcase\b|кулер|cooler)", txt):
                 return 1.15
-            if "mb " in txt or "корпус" in txt or "кулер" in txt:
+            if re.search(r"(\bmb\b|motherboard|корпус|\bcase\b|кулер|cooler)", txt):
                 return 0.40
         elif category_hint == "mb":
             if re.search(r"(\bmb\b|motherboard|материн|плата)", txt):
                 return 1.15
             return 0.50
         elif category_hint == "ram":
-            if "mb " in txt or "rtx" in txt or "gtx" in txt or "ssd" in txt:
+            if "mb " in txt or "motherboard" in txt or "rtx" in txt or "gtx" in txt or "ssd" in txt:
                 return 0.35
             if is_desktop_build and "sodimm" in txt and "sodimm" not in q_low and "nout" not in q_low:
                 return 0.78
             if re.search(r"\bddr[345]\b", txt):
                 return 1.12
         elif category_hint == "ssd":
-            if re.search(r"\b(ssd|nvme|m\.2)\b", txt):
+            if re.search(r"\b(ssd|nvme|m\.?2)\b", txt):
                 return 1.12
             return 0.45
         elif category_hint == "gpu":
-            if re.search(r"\b(rtx|gtx|radeon|geforce|gddr)\b", txt):
+            if re.search(r"\b(rtx|gtx|radeon|geforce|gddr|\bvga\b)\b", txt):
                 return 1.12
             return 0.45
         elif category_hint == "psu":
-            if re.search(r"(блок\s+питан|power\s+supply|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro)", txt):
+            if re.search(r"(блок\s+питан|power\s+supp?ll?y|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro)", txt):
                 return 1.15
-            if re.search(r"\b(ups|ибп|корпус)\b", txt):
+            if re.search(r"\b(ups|ибп|корпус|case)\b", txt):
                 return 0.40
         elif category_hint == "case":
             if ACCESSORY_CASE_RE.search(txt):
                 return 0.25
-            if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh)", txt):
+            if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh|apex\s+p1|fp\s*max)", txt):
                 return 1.12
             return 0.45
         elif category_hint == "cooler":
-            if "корпус" in txt and "кулер" in txt:
+            if ("корпус" in txt or re.match(r"^case\b", txt)) and ("кулер" in txt or "cooler" in txt):
                 return 0.45
             if re.search(r"(кулер|cooler|aio\s+liquid|fan)", txt):
                 return 1.12
@@ -1516,31 +2636,223 @@ class CatalogStore:
                 is_desktop_build=is_desktop_build,
             )
             if sc >= self.min_score:
-                prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
+                # Priority tiers:
+                # 0: Delcom FP MAX / PCCooler Case & Cooler
+                # 1: Delcom channel items
+                # 2: All other suppliers (Age Computers, FortPro, R23) -> cheapest available wins!
+                if is_delcom_priority_case_cooler(p, category_hint=category_hint):
+                    prio_tier = 0
+                elif SUPPLIER_PRIORITY.get(p.source.lower(), 5) == 1:
+                    prio_tier = 1
+                else:
+                    prio_tier = 2
                 norm_price = p.price / self.usd_rate if p.currency == "UZS" else p.price
-                scored.append((sc, prio, norm_price, p))
+                scored.append((sc, prio_tier, norm_price, p))
+
+        if not scored and HAS_RAPIDFUZZ and len(cleaned_query) >= 4:
+            # Level 0 RapidFuzz fallback for complex typos (0 AI tokens!)
+            numeric_tokens = [t for t in tokens if re.search(r"\d", t)]
+            for p in self.fresh_products():
+                # Never false-match a totally different numeric model (e.g., M60 vs M607)
+                if numeric_tokens and not any(self._token_matches(t, p.search_text, p.compact_text) for t in numeric_tokens):
+                    continue
+                if requested_brands and not any(b in p.search_text for b in requested_brands):
+                    continue
+                adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)
+                if adj < 0.6:
+                    continue
+                rf_sc = rf_fuzz.token_set_ratio(cleaned_query, p.search_text) / 100.0
+                if rf_sc >= 0.80:
+                    prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
+                    norm_price = p.price / self.usd_rate if p.currency == "UZS" else p.price
+                    scored.append((min(0.95, rf_sc * adj), prio, norm_price, p))
 
         if not scored:
             return []
 
-        # Delcom (prio 1) prioritized; between non-Delcom suppliers, cheaper price wins!
-        scored.sort(key=lambda item: (-round(item[0] / 0.05), 0 if item[1] == 1 else 1, item[2]))
+        # Delcom FP MAX/PCCooler (0) -> Delcom (1) -> Cheapest across Age/FortPro/R23 (2)
+        scored.sort(key=lambda item: (-round(item[0] / 0.05), item[1], item[2]))
         top_score = scored[0][0]
         min_keep = top_score - 0.15 if top_score >= 0.85 else self.min_score
 
         unique: List[Product] = []
-        seen = set()
+        seen_models = set()
+        seen_names = set()
         for sc, _prio, _price, prod in scored:
             if sc < min_keep:
                 break
-            dkey = normalize_key(prod.name)[:40]
-            if dkey in seen:
+            mkey = prod.model_key or normalize_key(prod.name)[:40]
+            nkey = normalize_key(prod.name)[:40]
+            if mkey in seen_models or nkey in seen_names:
                 continue
-            seen.add(dkey)
+            seen_models.add(mkey)
+            seen_names.add(nkey)
             unique.append(prod)
             if len(unique) >= max_out:
                 break
         return unique
+
+    def _cost_usd_uzs(self, p: Product) -> Tuple[float, int]:
+        if p.currency.upper() == "UZS":
+            return round(p.price / self.usd_rate, 2), int(round(p.price))
+        return round(p.price, 2), int(round(p.price * self.usd_rate))
+
+    def compare_suppliers(
+        self,
+        query: str = "",
+        model_key: Optional[str] = None,
+        only_in_stock: bool = True,
+        only_duplicates: bool = False,
+        limit: int = 15,
+    ) -> List[Dict[str, object]]:
+        """
+        Group products by canonical model_key across Delcom, Age Computers, FortPro, and R23,
+        compare supplier prices, and identify the cheapest in-stock option (plus Delcom FP MAX/PCCooler preference).
+        """
+        pool = self.fresh_products() if only_in_stock else [p for p in self.all_products() if p.price > 0]
+        q_str = str(query or "").strip()
+
+        if model_key:
+            candidates = [p for p in pool if p.model_key == model_key]
+        elif q_str:
+            _, cat_hint, _, stripped = parse_component_line(q_str)
+            cleaned = self._extract_query(stripped)
+            tokens = [w for w in cleaned.split() if len(w) >= 2]
+            if not tokens:
+                return []
+            compact_q = re.sub(r"[^a-z0-9а-яё]", "", cleaned.lower(), flags=re.I)
+            requested_brands = [
+                b.lower()
+                for b in KNOWN_BRANDS
+                if b.lower() in cleaned or re.sub(r"[^a-z0-9]", "", b.lower()) in tokens
+            ]
+            scored_cands: List[Tuple[float, Product]] = []
+            for p in pool:
+                sc = self._score_product(
+                    p, tokens, compact_q, requested_brands, category_hint=cat_hint, cleaned_query=cleaned
+                )
+                if sc >= self.min_score:
+                    scored_cands.append((sc, p))
+            if not scored_cands:
+                return []
+            top_sc = max(s for s, _ in scored_cands)
+            min_keep = top_sc - 0.15 if top_sc >= 0.85 else self.min_score
+            candidates = [p for s, p in scored_cands if s >= min_keep]
+        else:
+            candidates = pool
+
+        groups: Dict[str, List[Product]] = {}
+        for p in candidates:
+            mk = p.model_key or normalize_key(p.name)[:40]
+            if not mk:
+                continue
+            groups.setdefault(mk, []).append(p)
+
+        results: List[Dict[str, object]] = []
+        for mk, prods in groups.items():
+            # Keep cheapest offer per supplier per model_key
+            best_per_supplier: Dict[str, Product] = {}
+            for p in prods:
+                skey = p.source.lower()
+                c_usd, _ = self._cost_usd_uzs(p)
+                prev = best_per_supplier.get(skey)
+                if prev is None:
+                    best_per_supplier[skey] = p
+                else:
+                    prev_in = is_in_stock(prev.stock)
+                    cur_in = is_in_stock(p.stock)
+                    prev_usd, _ = self._cost_usd_uzs(prev)
+                    if (cur_in and not prev_in) or (cur_in == prev_in and c_usd < prev_usd):
+                        best_per_supplier[skey] = p
+
+            if only_duplicates and len(best_per_supplier) < 2:
+                continue
+
+            offers: List[Dict[str, object]] = []
+            for p in best_per_supplier.values():
+                cost_usd, cost_uzs = self._cost_usd_uzs(p)
+                sell_usd, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p)
+                offers.append(
+                    {
+                        "source": p.source,
+                        "name": p.name,
+                        "model": p.model,
+                        "cost_usd": cost_usd,
+                        "cost_uzs": cost_uzs,
+                        "sell_usd": sell_usd,
+                        "sell_uzs": sell_uzs,
+                        "price_formatted_uzs": f"{format_int(sell_uzs)} so'm",
+                        "stock": p.stock,
+                        "in_stock": is_in_stock(p.stock),
+                        "date": p.date,
+                        "is_delcom_priority": is_delcom_priority_case_cooler(p),
+                    }
+                )
+
+            offers.sort(key=lambda o: (not bool(o["in_stock"]), float(o["cost_usd"])))
+            in_stock_offers = [o for o in offers if o["in_stock"]]
+            cheapest = in_stock_offers[0] if in_stock_offers else (offers[0] if offers else None)
+            delcom_prio = [o for o in in_stock_offers if o["is_delcom_priority"]]
+            preferred = delcom_prio[0] if delcom_prio else cheapest
+
+            savings_usd = 0.0
+            savings_uzs = 0
+            if len(in_stock_offers) >= 2:
+                max_o = in_stock_offers[-1]
+                min_o = in_stock_offers[0]
+                savings_usd = round(float(max_o["cost_usd"]) - float(min_o["cost_usd"]), 2)
+                savings_uzs = int(max_o["cost_uzs"]) - int(min_o["cost_uzs"])
+
+            results.append(
+                {
+                    "model_key": mk,
+                    "display_name": strip_supplier_artifacts(str((preferred or offers[0])["name"])),
+                    "suppliers_count": len(offers),
+                    "offers": offers,
+                    "cheapest_available": cheapest,
+                    "preferred_offer": preferred,
+                    "savings_usd": savings_usd,
+                    "savings_uzs": savings_uzs,
+                }
+            )
+
+        results.sort(key=lambda g: (-int(g["suppliers_count"]), float((g["cheapest_available"] or {}).get("cost_usd", 1e9))))
+        return results[: max(1, limit)]
+
+    def find_cheapest_available(self, query: str) -> Optional[Dict[str, object]]:
+        """Find the single cheapest in-stock variant matching query across all suppliers (Delcom, Age, FortPro, R23)."""
+        groups = self.compare_suppliers(query=query, only_in_stock=True, limit=25)
+        best: Optional[Dict[str, object]] = None
+        for g in groups:
+            ch = g.get("cheapest_available")
+            if not isinstance(ch, dict) or not ch.get("in_stock"):
+                continue
+            if best is None or float(ch["cost_usd"]) < float(best["cheapest_available"]["cost_usd"]):  # type: ignore[index]
+                best = g
+        return best
+
+    def format_supplier_comparison(self, query: str) -> str:
+        """Admin-only formatted cross-supplier price comparison report highlighting cheapest in-stock option."""
+        groups = self.compare_suppliers(query=query, only_in_stock=False, limit=6)
+        if not groups:
+            return f"⚠️ «{query}» bo'yicha hech qanday yetkazib beruvchida mahsulot topilmadi."
+
+        lines: List[str] = [f"⚖️ YETKAZIB BERUVCHILAR SOLISHTIRMASI — «{query}»\n"]
+        for idx, g in enumerate(groups, 1):
+            lines.append(f"{idx}. {g['display_name']} (model: `{g['model_key']}`)")
+            cheapest = g.get("cheapest_available")
+            for o in g["offers"]:  # type: ignore[union-attr]
+                is_best = cheapest is not None and o["source"] == cheapest["source"] and o["in_stock"]
+                mark = "🏆 " if is_best else "   • "
+                stk = f"{o['stock']} dona" if str(o["stock"]).isdigit() else (o["stock"] or "Bor")
+                avail = "✅" if o["in_stock"] else "❌"
+                lines.append(
+                    f"{mark}[{o['source']}] Tannarx: ${o['cost_usd']:g} ({format_int(o['cost_uzs'])} so'm) | "
+                    f"Sotuv: {o['price_formatted_uzs']} | {avail} {stk}"
+                )
+            if float(g["savings_usd"]) > 0:
+                lines.append(f"   💡 Farq: ${g['savings_usd']:g} ({format_int(g['savings_uzs'])} so'm tejaladi)")
+        return "\n".join(lines)
 
     def search_public(self, query: str, limit: int = 10) -> List[Dict[str, object]]:
         """Unified customer-safe product search for Website, ChatGPT, and Telegram (zero cost/supplier leaks)."""
@@ -1550,7 +2862,8 @@ class CatalogStore:
         max_out = max(1, min(int(limit or 10), 25))
         _, cat_hint, _, stripped = parse_component_line(q)
         cleaned = self._extract_query(stripped)
-        tokens = [w for w in cleaned.split() if len(w) >= 2]
+        tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+        cleaned = " ".join(tokens)
         if not tokens:
             return []
         matches = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False, limit=max_out)
@@ -1567,6 +2880,378 @@ class CatalogStore:
                 }
             )
         return items
+
+    def prefilter_candidates(self, query: str, limit: int = 8) -> List[Dict[str, Any]]:
+        """
+        V5 AI Context Minimizer:
+        Returns AT MOST 5-10 locally pre-filtered, customer-safe candidate items so
+        we NEVER send the entire product database to an AI model.
+        """
+        max_out = max(5, min(int(limit or 8), 10))
+        _, cat_hint, _, stripped = parse_component_line(query)
+        cleaned = self._extract_query(stripped)
+        tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+        cleaned = " ".join(tokens)
+
+        prods: List[Product] = []
+        if tokens:
+            prods = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False, limit=max_out)
+
+        # If exact search was too narrow (e.g., discontinued model for analog), pull same-category candidates locally
+        if len(prods) < 5:
+            try:
+                from miniapp_db import classify_product
+
+                inferred_cat = cat_hint or classify_product(query)
+                seen_names = {normalize_key(p.name)[:40] for p in prods}
+                if inferred_cat and inferred_cat != "other":
+                    cat_items = []
+                    for p in self.fresh_products():
+                        if classify_product(p.name, p.params, p.brand) == inferred_cat:
+                            nk = normalize_key(p.name)[:40]
+                            if nk not in seen_names:
+                                seen_names.add(nk)
+                                cat_items.append(p)
+                    # Sort by fuzzy similarity to query if RapidFuzz is available, else price
+                    if HAS_RAPIDFUZZ and cleaned:
+                        cat_items.sort(key=lambda x: -rf_fuzz.token_set_ratio(cleaned, x.search_text))
+                    else:
+                        cat_items.sort(key=lambda x: x.price)
+                    prods.extend(cat_items[: max_out - len(prods)])
+            except Exception:
+                pass
+
+        out: List[Dict[str, Any]] = []
+        for idx, p in enumerate(prods[:max_out], 1):
+            s_usd, s_uzs = self.compute_unit_prices(p.price, p.currency, product=p, category=cat_hint or "")
+            out.append(
+                {
+                    "id": idx,
+                    "name": strip_supplier_artifacts(p.name),
+                    "price_usd": s_usd,
+                    "price_uzs": s_uzs,
+                    "stock": "Bor",
+                    "category": cat_hint or "",
+                    "_product": p,
+                }
+            )
+        return out
+
+    def find_technical_analogs(
+        self,
+        target_query: str,
+        limit: int = 5,
+    ) -> Dict[str, Any]:
+        """
+        Deterministic Technical Analog Engine (Level 0 + Smart Analog Cache):
+          1. Checks SQLite analog_cache first (instant, 0 AI tokens).
+          2. Extracts category + specs (socket, RAM DDR, capacity GB, wattage, VRAM, perf tier).
+          3. Scores fresh in-stock catalog items in the same category by technical compatibility & tier.
+          4. Caches high-confidence results; returns low-confidence flag + top 8 candidates if Level 2 AI is needed.
+        """
+        from miniapp_db import classify_product, extract_specs
+        from smart_cache import sha256_text
+
+        sig = sha256_text(f"analog|{normalize_key(target_query)}")[:24]
+        if self.cache_store is not None:
+            cached = self.cache_store.get_analog_cache(sig)
+            if cached is not None:
+                return {
+                    "target_name": cached["target_name"],
+                    "analogs": cached["analogs"],
+                    "confidence": 1.0,
+                    "needs_ai": False,
+                    "cache_hit": True,
+                    "provider": cached.get("provider", "analog_cache"),
+                    "candidates": cached["analogs"][:8],
+                }
+
+        _, cat_hint, _, stripped = parse_component_line(target_query)
+        cleaned = self._extract_query(stripped)
+        tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+        cleaned_corr = " ".join(tokens)
+
+        direct = self._search(cleaned_corr, tokens, category_hint=cat_hint, limit=3) if tokens else []
+        target_prod = direct[0] if direct else None
+        target_name = strip_supplier_artifacts(target_prod.name) if target_prod else stripped.strip()
+        target_cat = classify_product(target_name)
+        if target_cat == "other" and cat_hint:
+            target_cat = cat_hint
+        target_specs = extract_specs(target_name, target_cat)
+        target_usd = (
+            self.compute_unit_prices(target_prod.price, target_prod.currency, product=target_prod)[0]
+            if target_prod is not None
+            else 0.0
+        )
+
+        # Extract numeric capacity / wattage / vram / hz from target string if not in target_specs
+        low_t = target_name.lower()
+        m_gb = re.search(r"\b(\d{1,4})\s*(gb|tb)\b", low_t)
+        target_gb = int(m_gb.group(1)) * (1000 if m_gb.group(2) == "tb" else 1) if m_gb else int(target_specs.get("capacity_gb") or 0)
+        m_w = re.search(r"\b(\d{3,4})\s*w\b", low_t)
+        target_w = int(m_w.group(1)) if m_w else int(target_specs.get("watts") or 0)
+
+        scored_analogs: List[Tuple[float, Product, str]] = []
+        target_nk = normalize_key(target_name)[:40]
+
+        for p in self.fresh_products():
+            p_nk = normalize_key(p.name)[:40]
+            if p_nk == target_nk:
+                continue
+            p_cat = classify_product(p.name, p.params, p.brand)
+            if target_cat != "other" and p_cat != target_cat:
+                continue
+
+            p_specs = extract_specs(p.name, p_cat, p.params)
+            score = 0.0
+            reasons: List[str] = []
+
+            if p_cat == target_cat and target_cat != "other":
+                score += 0.35
+
+            # Socket compatibility (CPU / MB)
+            if target_specs.get("socket"):
+                if p_specs.get("socket") == target_specs.get("socket"):
+                    score += 0.35
+                    reasons.append(f"{p_specs['socket']} soket")
+                else:
+                    score -= 0.40
+
+            # RAM DDR generation (RAM / MB)
+            if target_specs.get("ram_type"):
+                if p_specs.get("ram_type") == target_specs.get("ram_type"):
+                    score += 0.30
+                    reasons.append(str(p_specs["ram_type"]))
+                else:
+                    score -= 0.45
+
+            # Capacity similarity (RAM / SSD / GPU VRAM)
+            p_gb = int(p_specs.get("capacity_gb") or p_specs.get("vram_gb") or 0)
+            if target_gb > 0 and p_gb > 0:
+                ratio = min(target_gb, p_gb) / max(target_gb, p_gb)
+                if ratio >= 0.9:
+                    score += 0.25
+                    reasons.append(f"{p_gb}GB")
+                elif ratio >= 0.5:
+                    score += 0.10
+
+            # PSU wattage similarity
+            p_w = int(p_specs.get("watts") or 0)
+            if target_w > 0 and p_w > 0:
+                if p_w >= target_w and p_w <= target_w + 150:
+                    score += 0.30
+                    reasons.append(f"{p_w}W")
+                elif abs(p_w - target_w) <= 100:
+                    score += 0.15
+
+            # Tier / performance proximity
+            t_tier = float(target_specs.get("tier") or 0)
+            p_tier = float(p_specs.get("tier") or 0)
+            if t_tier > 0 and p_tier > 0:
+                diff = abs(t_tier - p_tier)
+                if diff <= 12:
+                    score += 0.25
+                    reasons.append("teng quvvatli")
+                elif diff <= 25:
+                    score += 0.12
+
+            # Price proximity if target product exists in catalog
+            p_usd, _ = self.compute_unit_prices(p.price, p.currency, product=p)
+            if target_usd > 0 and p_usd > 0:
+                pr_diff = abs(p_usd - target_usd) / target_usd
+                if pr_diff <= 0.20:
+                    score += 0.15
+                elif pr_diff <= 0.40:
+                    score += 0.08
+
+            if HAS_RAPIDFUZZ and score > 0:
+                score += (rf_fuzz.token_set_ratio(low_t, p.search_text) / 100.0) * 0.12
+
+            if score >= 0.45:
+                scored_analogs.append((min(1.0, score), p, ", ".join(reasons) or "mos texnik sinf"))
+
+        scored_analogs.sort(key=lambda x: (-x[0], SUPPLIER_PRIORITY.get(x[1].source.lower(), 5), x[1].price))
+
+        analogs_out: List[Dict[str, Any]] = []
+        seen_k = set()
+        for sc, prod, reason in scored_analogs:
+            dk = normalize_key(prod.name)[:40]
+            if dk in seen_k:
+                continue
+            seen_k.add(dk)
+            s_usd, s_uzs = self.compute_unit_prices(prod.price, prod.currency, product=prod)
+            analogs_out.append(
+                {
+                    "id": len(analogs_out) + 1,
+                    "name": strip_supplier_artifacts(prod.name),
+                    "category": target_cat,
+                    "price_usd": s_usd,
+                    "price_uzs": s_uzs,
+                    "stock": "Bor",
+                    "score": round(sc, 2),
+                    "reason": reason,
+                }
+            )
+            if len(analogs_out) >= max(limit, 8):
+                break
+
+        top_conf = analogs_out[0]["score"] if analogs_out else 0.0
+        needs_ai = top_conf < 0.62 or len(analogs_out) == 0
+
+        if not needs_ai and self.cache_store is not None and analogs_out:
+            self.cache_store.set_analog_cache(sig, target_name, analogs_out[:limit], provider="local_rules")
+
+        return {
+            "target_name": target_name,
+            "category": target_cat,
+            "analogs": analogs_out[:limit],
+            "candidates": analogs_out[:8] if analogs_out else [
+                {k: v for k, v in c.items() if k != "_product"}
+                for c in self.prefilter_candidates(target_query, limit=8)
+            ],
+            "confidence": top_conf,
+            "needs_ai": needs_ai,
+            "cache_hit": False,
+            "provider": "local_rules",
+        }
+
+    def handle_analog_query(
+        self,
+        target_query: str,
+        include_admin: bool = False,
+        ai_selected_ids: Optional[List[int]] = None,
+        ai_note: str = "",
+        provider: str = "local_rules",
+    ) -> Optional[Dict[str, object]]:
+        """Format technical analog results in a clean UZS-only table (0 AI tokens when rules/cache hit)."""
+        from exporters import format_uzs_table
+        from smart_cache import sha256_text
+
+        data = self.find_technical_analogs(target_query, limit=5)
+        analogs = list(data.get("analogs") or [])
+
+        # If Level 2 AI selected specific candidate IDs from the top 5-10 pre-filtered list
+        if ai_selected_ids and data.get("candidates"):
+            by_id = {int(c["id"]): c for c in data["candidates"] if "id" in c}
+            picked = [by_id[i] for i in ai_selected_ids if i in by_id]
+            if picked:
+                analogs = picked
+                sig = sha256_text(f"analog|{normalize_key(target_query)}")[:24]
+                if self.cache_store is not None:
+                    self.cache_store.set_analog_cache(sig, data["target_name"], analogs, provider=provider)
+
+        if not analogs:
+            return None
+
+        rows = [
+            {
+                "slot": str(a.get("category") or "Analog"),
+                "name": str(a["name"]),
+                "qty": 1,
+                "unit_uzs": int(a["price_uzs"]),
+                "total_uzs": int(a["price_uzs"]),
+            }
+            for a in analogs[:5]
+        ]
+        reasons_txt = "\n".join(
+            f"• {a['name']} — {a.get('reason') or 'mos texnik analog'}"
+            for a in analogs[:5]
+        )
+        footer = f"🔧 Texnik moslik:\n{reasons_txt}"
+        if ai_note:
+            footer += f"\n💡 Izoh: {ai_note}"
+        reply = format_uzs_table(
+            rows,
+            title=f"«{data['target_name']}» uchun texnik analoglar (so'mda)",
+            footer=footer,
+            show_total=False,
+        )
+        return {
+            "should_reply": True,
+            "is_analog": True,
+            "matches_count": len(rows),
+            "cache_hit": bool(data.get("cache_hit", False)),
+            "analog_confidence": float(data.get("confidence", 0.0)),
+            "analogs": analogs[:5],
+            "reply": reply,
+        }
+
+    def handle_compare_query(
+        self,
+        targets: List[str],
+        include_admin: bool = False,
+    ) -> Optional[Dict[str, object]]:
+        """Compare 2-4 products locally in UZS (Level 0, 0 AI tokens!)."""
+        from exporters import format_compare_table
+
+        found: List[Tuple[Product, Dict[str, Any]]] = []
+        for tq in targets[:4]:
+            _, cat_hint, _, stripped = parse_component_line(tq)
+            cleaned = self._extract_query(stripped)
+            tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+            if not tokens:
+                continue
+            matches = self._search(" ".join(tokens), tokens, category_hint=cat_hint, limit=1)
+            if matches:
+                p = matches[0]
+                s_usd, s_uzs = self.compute_unit_prices(p.price, p.currency, product=p, category=cat_hint or "")
+                found.append(
+                    (
+                        p,
+                        {
+                            "name": strip_supplier_artifacts(p.name),
+                            "price_usd": s_usd,
+                            "price_uzs": s_uzs,
+                            "stock": "Bor",
+                        },
+                    )
+                )
+        if len(found) < 2:
+            return None
+
+        reply = format_compare_table([it for _, it in found])
+        res: Dict[str, object] = {
+            "should_reply": True,
+            "is_compare": True,
+            "matches_count": len(found),
+            "items": [it for _, it in found],
+            "reply": reply,
+        }
+        if include_admin:
+            res["admin_reply"] = self._format_admin_items([(1, p) for p, _ in found], title="Narxlarni solishtirish")
+        return res
+
+    def get_session_export_rows(self, session_id: str) -> List[Dict[str, Any]]:
+        """Extract customer-safe UZS rows from the active session for zero-AI Excel/PDF export."""
+        from pc_builder import PCBuildResult, SLOT_LABELS_UZ
+
+        sess = self.chat_sessions.get(str(session_id or ""))
+        if isinstance(sess, PCBuildResult):
+            return [
+                {
+                    "slot": SLOT_LABELS_UZ.get(slot, slot.upper()),
+                    "name": strip_supplier_artifacts(part.product.name),
+                    "qty": qty,
+                    "unit_uzs": int(part.sell_uzs),
+                    "total_uzs": int(part.sell_uzs * qty),
+                }
+                for slot, part, qty in sess.parts
+            ]
+        if isinstance(sess, list) and sess:
+            rows: List[Dict[str, Any]] = []
+            for qty, prod in sess:
+                _, u_uzs = self.compute_unit_prices(prod.price, prod.currency, product=prod)
+                rows.append(
+                    {
+                        "slot": "Mahsulot",
+                        "name": strip_supplier_artifacts(prod.name),
+                        "qty": int(qty),
+                        "unit_uzs": int(u_uzs),
+                        "total_uzs": int(u_uzs * int(qty)),
+                    }
+                )
+            return rows
+        return []
 
     def _resolve_margin(self, product: Optional[Product] = None, category: str = "") -> Tuple[str, float]:
         """Resolve effective (mode, value): product-specific override -> category override -> global."""
@@ -1740,6 +3425,14 @@ class CatalogStore:
             lines.append(
                 f"   Tannarx: {c_lbl} | Sotuv: {s_lbl} ({format_int(s_uzs_tot)} so'm) | Foyda: +{p_lbl} (+{format_int(pr_uzs)} so'm)"
             )
+            if p.model_key:
+                cmp_groups = self.compare_suppliers(model_key=p.model_key, only_in_stock=True, only_duplicates=True, limit=1)
+                if cmp_groups:
+                    offers = cmp_groups[0]["offers"]
+                    cmp_str = " | ".join(f"{o['source']} ${o['cost_usd']:g}" for o in offers)  # type: ignore[union-attr]
+                    best_o = cmp_groups[0]["cheapest_available"]
+                    best_lbl = f" → Eng arzon: {best_o['source']} (${best_o['cost_usd']:g})" if isinstance(best_o, dict) else ""
+                    lines.append(f"   ⚖️ Solishtirma: {cmp_str}{best_lbl}")
 
         if sum_total and rows:
             tot_pr_usd = round(tot_sell_usd - tot_cost_usd, 2)
@@ -1783,7 +3476,7 @@ def format_profit_report(cat_store: CatalogStore, day_str: Optional[str] = None)
 
 def apply_admin_setting_command(text: str, cat_store: CatalogStore) -> Optional[str]:
     """
-    Execute synchronous Saved Messages admin commands (.rate, .margin, .profit, .ustama, .kurs, .valyuta, .fresh).
+    Execute synchronous Saved Messages admin commands (.rate, .margin, .profit, .ustama, .kurs, .valyuta, .fresh, .compare, .cheapest).
     Must ONLY be invoked for verified owner messages in Saved Messages — never for incoming customer DMs!
     """
     raw = text.strip()
@@ -1891,6 +3584,12 @@ def apply_admin_setting_command(text: str, cat_store: CatalogStore) -> Optional[
         warns = cat_store.stale_warnings()
         w_txt = ("\n⚠️ Ogohlantirishlar:\n" + "\n".join(f"• {w}" for w in warns)) if warns else "\n✅ Barcha bazalar dolzarb."
         return f"📅 BAZA YANGILIK HOLATI:\n{format_freshness_lines(cat_store)}{w_txt}"
+
+    if low.startswith((".compare ", ".solishtir ", ".cheapest ", ".arzon ")):
+        q = raw.split(None, 1)[1].strip()
+        if q:
+            return cat_store.format_supplier_comparison(q)
+        return "⚠️ Format: `.compare i5 12400f` yoki `.arzon RTX 5060`"
 
     if low.startswith(".valyuta "):
         mode = raw.split(None, 1)[1].strip()

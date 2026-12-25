@@ -4,7 +4,8 @@ Automatic Intel vs AMD Comparison, Hardware Compatibility Engine, and Stateful
 Configuration Modifier.
 
 Strict rules:
-  - Uses ONLY real in-stock products from live catalogs (Delcom -> Age Computers -> FortPro)
+  - Uses ONLY real in-stock products from live catalogs (Delcom, Age Computers, FortPro, R23)
+  - Preserves Delcom channel FP MAX and PCCooler priority for Case & Cooler slots
   - Never fabricates prices or stock
   - Evaluates >= 20 valid compatible combinations per budget and selects highest price/perf
   - Gaming prioritizes GPU performance first
@@ -21,16 +22,23 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 if TYPE_CHECKING:
     from catalog import CatalogStore, Product
 
-from catalog import SUPPLIER_PRIORITY, format_int, normalize_key, strip_supplier_artifacts
+from catalog import (
+    SUPPLIER_PRIORITY,
+    format_int,
+    is_delcom_priority_case_cooler,
+    normalize_key,
+    round_to_thousand,
+    strip_supplier_artifacts,
+)
 
 MIN_BUDGET_USD = 500.0
 MAX_BUDGET_USD = 5000.0
 
 COMPLETE_SYSTEM_RE = re.compile(
-    r"(ноутбук|notebook|laptop|macbook|aio\b|моноблок|all-in-one|expertcenter|ideacentre|"
-    r"omnistudio|pro\s+mini|mini\s+pc|aero\s+x16|zenbook|modern\s+15|thinkpad|ideapad|"
+    r"(ноутбук|notebook|laptop|macbook|aio\b|моноблок|monoblok|all-in-one|expertcenter|ideacentre|"
+    r"omnistudio|pro\s+mini|mini\s+pc|mini\s+netbook|aero\s+x16|zenbook|modern\s+15|thinkpad|ideapad|"
     r"vivobook|victus|omen\s+16|pavilion|elitebook|probook|latitude|inspiron|vostro|"
-    r"mac\s+mini|imac|server|сервер|мультиборд|интерактив|esp\s+p\d+)",
+    r"mac\s+mini|imac|server|сервер|мультиборд|интерактив|esp\s+p\d+|готовый\s+pc)",
     re.I,
 )
 LAPTOP_SPEC_SLASH_RE = re.compile(r"/[^/]*(ddr|lpddr)[^/]*/[^/]*(ssd|hdd)", re.I)
@@ -149,6 +157,7 @@ def _score_cpu(low: str) -> Tuple[float, float, int]:
         (r"7800x3d", 102.0, 4.3, 120),
         (r"7950x", 112.0, 4.7, 170),
         (r"7900x", 100.0, 4.2, 120),
+        (r"ultra\s*7.*270", 102.0, 4.3, 125),
         (r"ultra\s*7.*265", 98.0, 4.1, 125),
         (r"14700k", 98.0, 4.1, 150),
         (r"14700", 92.0, 3.8, 125),
@@ -159,11 +168,13 @@ def _score_cpu(low: str) -> Tuple[float, float, int]:
         (r"7700\b", 80.0, 3.3, 65),
         (r"14600k", 84.0, 3.5, 125),
         (r"13600k", 80.0, 3.3, 125),
+        (r"12600k", 75.0, 3.1, 125),
         (r"9600x", 78.0, 3.2, 65),
         (r"7600x", 74.0, 3.0, 105),
         (r"7600\b", 71.0, 2.9, 65),
         (r"5700x3d", 76.0, 3.1, 105),
         (r"5700x", 70.0, 2.9, 65),
+        (r"ultra\s*5.*250", 78.0, 3.2, 125),
         (r"ultra\s*5.*245", 74.0, 3.0, 125),
         (r"ultra\s*5.*225", 66.0, 2.7, 65),
         (r"7500f", 68.0, 2.8, 65),
@@ -192,23 +203,23 @@ def _score_cpu(low: str) -> Tuple[float, float, int]:
 def _score_gpu(low: str) -> Tuple[float, float, int, int]:
     """Return (perf_score, tier, tdp_w, min_psu_w) for real GPU models."""
     rules = [
-        (r"rtx\s*5090", 205.0, 12.0, 575, 1000),
-        (r"rtx\s*5080", 158.0, 10.5, 360, 850),
-        (r"rtx\s*5070\s*ti", 136.0, 9.2, 300, 750),
-        (r"rtx\s*5070", 118.0, 8.2, 250, 700),
-        (r"rtx\s*5060\s*ti", 98.0, 7.2, 180, 650),
-        (r"rtx\s*5060", 88.0, 6.4, 150, 600),
-        (r"rtx\s*4090", 175.0, 11.0, 450, 1000),
-        (r"rtx\s*4080", 142.0, 9.5, 320, 850),
-        (r"rtx\s*4070\s*ti", 122.0, 8.5, 285, 750),
-        (r"rtx\s*4070", 104.0, 7.6, 200, 650),
-        (r"rtx\s*4060\s*ti", 86.0, 6.6, 165, 600),
-        (r"rtx\s*4060", 74.0, 5.8, 120, 550),
-        (r"rtx\s*3060", 66.0, 5.0, 170, 550),
-        (r"(?:rtx|gtx)\s*2060", 62.0, 4.6, 175, 550),
-        (r"(?:rtx|gtx)\s*3050", 54.0, 4.2, 130, 500),
-        (r"gtx\s*1660", 48.0, 3.6, 125, 500),
-        (r"gtx\s*1650", 35.0, 2.8, 75, 450),
+        (r"rtx\s*(?:\w+\s+){0,2}5090", 205.0, 12.0, 575, 1000),
+        (r"rtx\s*(?:\w+\s+){0,2}5080", 158.0, 10.5, 360, 850),
+        (r"rtx\s*(?:\w+\s+){0,2}5070\s*ti", 136.0, 9.2, 300, 750),
+        (r"rtx\s*(?:\w+\s+){0,2}5070", 118.0, 8.2, 250, 700),
+        (r"rtx\s*(?:\w+\s+){0,2}5060\s*ti", 98.0, 7.2, 180, 650),
+        (r"rtx\s*(?:\w+\s+){0,2}5060", 88.0, 6.4, 150, 600),
+        (r"rtx\s*(?:\w+\s+){0,2}4090", 175.0, 11.0, 450, 1000),
+        (r"rtx\s*(?:\w+\s+){0,2}4080", 142.0, 9.5, 320, 850),
+        (r"rtx\s*(?:\w+\s+){0,2}4070\s*ti", 122.0, 8.5, 285, 750),
+        (r"rtx\s*(?:\w+\s+){0,2}4070", 104.0, 7.6, 200, 650),
+        (r"rtx\s*(?:\w+\s+){0,2}4060\s*ti", 86.0, 6.6, 165, 600),
+        (r"rtx\s*(?:\w+\s+){0,2}4060", 74.0, 5.8, 120, 550),
+        (r"rtx\s*(?:\w+\s+){0,2}3060", 66.0, 5.0, 170, 550),
+        (r"(?:rtx|gtx)\s*(?:\w+\s+){0,2}2060", 62.0, 4.6, 175, 550),
+        (r"(?:rtx|gtx)\s*(?:\w+\s+){0,2}3050", 54.0, 4.2, 130, 500),
+        (r"gtx\s*(?:\w+\s+){0,2}1660", 48.0, 3.6, 125, 500),
+        (r"gtx\s*(?:\w+\s+){0,2}1650", 35.0, 2.8, 75, 450),
         (r"rx\s*580", 36.0, 2.7, 185, 550),
         (r"gt\s*1050", 24.0, 2.0, 75, 450),
         (r"rx\s*550", 15.0, 1.5, 50, 400),
@@ -220,24 +231,37 @@ def _score_gpu(low: str) -> Tuple[float, float, int, int]:
     return 0.0, 0.0, 0, 0
 
 
+def _part_priority_rank(item: ClassifiedPart) -> int:
+    """0 = Delcom FP MAX / PCCooler (Case/Cooler), 1 = Delcom, 2 = Age/FortPro/R23 (cheapest wins)."""
+    if is_delcom_priority_case_cooler(item.product, category_hint=item.slot):
+        return 0
+    if item.supplier_prio == 1:
+        return 1
+    return 2
+
+
 def deduplicate_parts(parts: List[ClassifiedPart]) -> List[ClassifiedPart]:
     """
-    Cross-supplier deduplication (Requirement #8):
-    If multiple suppliers have the same normalized product/SKU:
-      - Preserve Delcom priority (prio == 1) when in stock
-      - Between non-Delcom suppliers, compare cost USD & stock and pick cheaper in-stock item.
+    Cross-supplier deduplication by canonical model_key across Delcom, Age Computers, FortPro, and R23:
+      - Preserve Delcom FP MAX / PCCooler priority (rank 0) and Delcom priority (rank 1) when in stock
+      - Between non-Delcom suppliers (Age Computers, FortPro, R23), compare cost USD and pick the cheapest in-stock item.
     """
     best_by_key: Dict[str, ClassifiedPart] = {}
     for item in parts:
-        key = normalize_key(item.product.sku if len(item.product.sku) >= 5 and not item.product.sku.startswith(("DEL-", "FP-", "AGE-")) else item.product.name)[:42]
+        key = item.product.model_key or normalize_key(
+            item.product.sku
+            if len(item.product.sku) >= 5 and not item.product.sku.startswith(("DEL-", "FP-", "AGE-", "R23-"))
+            else item.product.name
+        )[:48]
         prev = best_by_key.get(key)
         if prev is None:
             best_by_key[key] = item
             continue
-        # Delcom wins if in stock
-        if item.supplier_prio == 1 and prev.supplier_prio != 1:
+        cur_rank = _part_priority_rank(item)
+        prev_rank = _part_priority_rank(prev)
+        if cur_rank < prev_rank:
             best_by_key[key] = item
-        elif prev.supplier_prio == 1 and item.supplier_prio != 1:
+        elif cur_rank > prev_rank:
             continue
         elif item.cost_usd < prev.cost_usd:
             best_by_key[key] = item
@@ -275,15 +299,15 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             )
 
         # 1) MOTHERBOARDS
-        if re.match(r"^mb\b", low) or "материн" in low:
+        if re.match(r"^(?:mb|motherboard)\b", low) or "материн" in low:
             socket, vendor = "", ""
-            if "lga1700" in low or re.search(r"\b(h610|b660|b760|z690|z790)\b", low):
+            if "lga1700" in low or re.search(r"\b(h610|h670|h770|b660|b760|z690|z790)[a-z0-9\-]*\b", low):
                 socket, vendor = "LGA1700", "intel"
-            elif "lga1851" in low or re.search(r"\b(h810|b860|z890)\b", low):
+            elif "lga1851" in low or re.search(r"\b(h810|b860|z890)[a-z0-9\-]*\b", low):
                 socket, vendor = "LGA1851", "intel"
-            elif "am5" in low or re.search(r"\b(a620|b650|b840|b850|x670|x870)\b", low):
+            elif "am5" in low or re.search(r"\b(a620|b650|b840|b850|x670|x870)[a-z0-9\-]*\b", low):
                 socket, vendor = "AM5", "amd"
-            elif "am4" in low or re.search(r"\b(a520|b450|b550|x570)\b", low):
+            elif "am4" in low or re.search(r"\b(a520|b450|b550|x570)[a-z0-9\-]*\b", low):
                 socket, vendor = "AM4", "amd"
             if not socket:
                 continue
@@ -302,22 +326,25 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             if not ram_type:
                 continue
 
-            is_matx = bool(re.search(r"\b[hbzax]\d{3}m\b|m-atx|micro", low))
+            is_matx = bool(re.search(r"\b[hbzax]\d{3}m[a-z0-9\-]*\b|m-atx|micro", low))
             ff = "MATX" if is_matx else "ATX"
-            tier = 3.0 if re.search(r"\b(z790|z890|x670|x870)\b", low) else (2.0 if re.search(r"\b(b760|b650|b850|b860|b550)\b", low) else 1.0)
+            tier = 3.0 if re.search(r"\b(z790|z890|x670|x870)[a-z0-9\-]*\b", low) else (2.0 if re.search(r"\b(b760|b650|b850|b860|b550|h770|h670)[a-z0-9\-]*\b", low) else 1.0)
             if "wifi" in low:
                 tier += 0.25
             pools["mb"].append(make("mb", vendor=vendor, socket=socket, ram_type=ram_type, form_factor=ff, tier=tier, perf=tier * 10.0))
             continue
 
-        # 2) CPUs
-        if re.search(r"(intel[- ]?core|amd\s+ryzen|core\s+ultra)", low) and not re.search(
-            r"(корпус|кулер|блок|монитор|клавиатур|мышь|кабель|переходник|рамка|брикет)", low
+        # 2) CPUs (supports Delcom, Age, FortPro, and R23 "CPU I5-12400F INTEL" / "CPU ULTRA 5 245KF INTEL")
+        if (
+            re.search(r"(intel[- ]?core|amd\s+ryzen|core\s+ultra)", low)
+            or re.match(r"^cpu\b", low)
+        ) and not re.search(
+            r"(корпус|кулер|cooler|блок|монитор|клавиатур|мышь|кабель|переходник|рамка|брикет|motherboard|^mb\b)", low
         ):
             socket, vendor = "", ""
             if "lga 1851" in low or "lga1851" in low or "ultra" in low:
                 socket, vendor = "LGA1851", "intel"
-            elif "lga1700" in low or "lga 1700" in low or re.search(r"i[3579]\s*-\s*1[234]\d{3}", low):
+            elif "lga1700" in low or "lga 1700" in low or re.search(r"\bi[3579]\s*[-]?\s*1[234]\d{3}", low):
                 socket, vendor = "LGA1700", "intel"
             elif "am5" in low or re.search(r"ryzen.*\b[789]\d{3}", low):
                 socket, vendor = "AM5", "amd"
@@ -344,8 +371,8 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             pools["ram"].append(make("ram", ram_type=ram_type, capacity_gb=cap, tier=tier, perf=perf))
             continue
 
-        # 4) SSD
-        if re.match(r"^ssd\b", low) and not re.search(r"(карман|бокс|box|кабель|переходник|адаптер|корпус)", low):
+        # 4) SSD (internal only; exclude USB/external drives like Samsung T9)
+        if re.match(r"^ssd\b", low) and not re.search(r"(карман|бокс|box|кабель|переходник|адаптер|корпус|\busb\b|external|portable)", low):
             cap = 0
             m_tb = re.search(r"\b([124])\s*tb\b", low)
             m_gb = re.search(r"\b(128|240|256|480|500|512|1000|1024|2000|2048|4000)\s*gb\b", low)
@@ -362,7 +389,7 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             continue
 
         # 5) GPUs
-        if re.search(r"\b(rtx|gtx|gt\s*1050|rx\s*\d{3,4}|geforce|radeon)\b", low) and not re.search(
+        if re.search(r"\b(rtx|gtx|gt\s*1050|rx\s*\d{3,4}|geforce|radeon|\bvga\b)\b", low) and not re.search(
             r"(монитор|корпус|блок|кулер|клавиатур|мышь|кабель|переходник|подставка|райзер)", low
         ):
             if cost_usd < 65 or cost_usd > 3500:
@@ -373,13 +400,13 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             pools["gpu"].append(make("gpu", tdp_w=tdp, min_psu_w=min_psu, tier=tier, perf=perf))
             continue
 
-        # 6) PSUs
-        if re.search(r"(блок\s+питан|power\s+supply|litepower|hydro\s+pro|hv\s+pro|\bapx\d{3}\b|\bpf\d{3}\b|\bpl\d{3}\b|\bpq\d{3}\b|\bdk-\d{3}\b)", low) and not re.search(
-            r"(корпус|ups|ибп|кабель|5v|12v|0\.6a|адаптер)", low
+        # 6) PSUs (handles R23 "POWER SUPLLY" typo and Huntkey/Cougar models)
+        if re.search(r"(блок\s+питан|power\s+supp?ll?y|litepower|hydro\s+pro|hv\s+pro|\bapx\d{3}\b|\bpf\d{3}\b|\bpl\d{3}\b|\bpq\d{3}\b|\bdk-\d{3}\b)", low) and not re.search(
+            r"(корпус|^case\b|ups|ибп|кабель|5v|12v|0\.6a|адаптер)", low
         ):
             m_w = re.search(r"\b(350|400|450|500|550|600|650|700|750|800|850|1000|1200|1300|1600)\s*(?:w|watt|вт)?\b", low)
             if not m_w:
-                m_w = re.search(r"(?:pf|pl|pq|pk|gp|apx|dk-|a)(\d{3,4})", low)
+                m_w = re.search(r"\b(?:pf|pl|pq|pk|gp|apx|dk-|a|sc|gx|eco|p)(\d{3,4})\b", low)
             if not m_w or cost_usd < 18 or cost_usd > 600:
                 continue
             watts = int(m_w.group(1))
@@ -391,19 +418,19 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
 
         # 7) COOLERS
         if re.search(r"(кулер|cooler)", low) and not re.search(
-            r"(корпус|подставка|ноутбук|термопаста|вентилятор\s+для\s+корпуса|case\s+fan|рамка|брикет)", low
+            r"(корпус|^case\b|подставка|ноутбук|термопаста|вентилятор\s+для\s+корпуса|case\s+fan|рамка|брикет)", low
         ):
             if cost_usd < 6 or cost_usd > 450:
                 continue
-            is_aio = bool(re.search(r"(водян|liquid|aio|240|360|lt\d{3}|ls\d{3}|lq\d{3}|panorama)", low))
+            is_aio = bool(re.search(r"(водян|liquid|aio|240|360|lt\d{3}|ls\d{3}|lq\d{3}|panorama|poseidon)", low))
             max_tdp = 280 if is_aio else (220 if cost_usd >= 22 else (160 if cost_usd >= 14 else 95))
             tier = (3.5 if is_aio else 1.5) + min(2.0, cost_usd / 60.0)
             pools["cooler"].append(make("cooler", is_aio=is_aio, max_tdp_w=max_tdp, tier=tier, perf=max_tdp / 10.0))
             continue
 
-        # 8) PC CASES (exclude bundled-PSU office cases since builds include a dedicated rated PSU)
-        if re.search(r"(корпус|computer\s+case|apex\s+p1|midtower|mid\s+tower)", low) and not re.search(
-            r"(модуля|пластиковый|bracket|sleeve|сумка|рюкзак|чехол|водяным\s+кулером|hdd|ssd|2\.5|3\.5|\+\s*\d+\s*w|\bpsu\b|с\s+бп|блок\s+пит)", low
+        # 8) PC CASES (supports R23 "CASE ..." while excluding bundled-PSU office cases)
+        if re.search(r"(корпус|^case\b|computer\s+case|apex\s+p1|midtower|mid\s+tower)", low) and not re.search(
+            r"(модуля|пластиковый|bracket|sleeve|сумка|рюкзак|чехол|водяным\s+кулером|hdd|ssd|2\.5|3\.5|\+\s*\d+\s*w|\b\d{3}w\b|\bpsu\b|с\s+бп|блок\s+пит)", low
         ):
             if cost_usd < 15 or cost_usd > 600:
                 continue
@@ -412,9 +439,9 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             pools["case"].append(make("case", supports_atx=not is_matx_only, tier=tier, perf=tier * 5.0))
             continue
 
-        # 9) MONITORS
+        # 9) MONITORS (desktop monitors only; exclude portable monitors)
         if re.search(r"(monitor|монитор)", low) and not re.search(
-            r"(кронштейн|подставка|кабель|держатель|крепление|адаптер|adapter|displayport|мультиборд|интерактив|кулер|корпус|ups|ибп|^mb\b|можно\s+подключ)",
+            r"(portable\s+monitor|кронштейн|подставка|кабель|держатель|крепление|адаптер|adapter|displayport|мультиборд|интерактив|кулер|корпус|ups|ибп|^mb\b|можно\s+подключ)",
             low,
         ):
             if cost_usd < 55 or cost_usd > 1700:
@@ -669,10 +696,24 @@ def build_pc_for_budget(
 
                 need_tdp = 160 if cpu.tdp_w >= 125 else 95
                 cooler_fits = [c for c in coolers_sorted if c.max_tdp_w >= need_tdp] or coolers_sorted
-                # Prefer Delcom cooler (HF-662!) if within 15% of cheapest adequate cooler
+                # Strict priority for Case & Cooler: Delcom FP MAX / PCCooler -> other Delcom -> cheapest compatible (Age/FortPro/R23)
                 c_min = cooler_fits[0].sell_usd
-                delcom_coolers = [c for c in cooler_fits if c.supplier_prio == 1 and c.sell_usd <= max(c_min * 1.8, 25.0)]
-                if tower_budget >= 2200 and cpu.tdp_w >= 125:
+                cooler_budget_cap = max(c_min * 2.2, min(tower_budget * 0.08, 120.0), 30.0)
+                delcom_prio_coolers = [
+                    c for c in cooler_fits
+                    if is_delcom_priority_case_cooler(c.product, "cooler") and c.sell_usd <= cooler_budget_cap
+                ]
+                delcom_coolers = [
+                    c for c in cooler_fits
+                    if c.supplier_prio == 1 and c.sell_usd <= max(c_min * 1.8, 25.0)
+                ]
+                if delcom_prio_coolers:
+                    if tower_budget >= 2200 and cpu.tdp_w >= 125:
+                        aio_dp = [c for c in delcom_prio_coolers if c.is_aio]
+                        cooler = aio_dp[0] if aio_dp else delcom_prio_coolers[0]
+                    else:
+                        cooler = delcom_prio_coolers[0]
+                elif tower_budget >= 2200 and cpu.tdp_w >= 125:
                     aio_fits = [c for c in cooler_fits if c.is_aio and c.sell_usd <= tower_budget * 0.08]
                     cooler = aio_fits[0] if aio_fits else cooler_fits[0]
                 elif delcom_coolers and cpu.tdp_w < 125:
@@ -682,11 +723,21 @@ def build_pc_for_budget(
 
                 for mb in mb_samples:
                     case_fits = [c for c in cases_sorted if (c.supports_atx if mb.form_factor == "ATX" else True)] or cases_sorted
-                    # Scale case nicely with budget, favoring Delcom cases if within tier
+                    # Scale case nicely with budget; prioritize Delcom FP MAX / PCCooler -> Delcom -> Age/FortPro/R23
                     case_target = min(max(tower_budget * 0.045, 22.0), 180.0)
+                    delcom_prio_cap = min(max(case_target * 1.8, tower_budget * 0.14), 220.0)
+                    delcom_prio_cases = [
+                        c for c in case_fits
+                        if is_delcom_priority_case_cooler(c.product, "case") and c.sell_usd <= delcom_prio_cap
+                    ]
                     case_ok = [c for c in case_fits if c.sell_usd <= case_target * 1.35] or [case_fits[0]]
                     delcom_cases = [c for c in case_ok if c.supplier_prio == 1]
-                    case = delcom_cases[0] if delcom_cases else max(case_ok, key=lambda x: (x.tier if x.sell_usd <= case_target else 0.0, -x.sell_usd))
+                    if delcom_prio_cases:
+                        case = delcom_prio_cases[0]
+                    elif delcom_cases:
+                        case = delcom_cases[0]
+                    else:
+                        case = max(case_ok, key=lambda x: (x.tier if x.sell_usd <= case_target else 0.0, -x.sell_usd))
 
                     for ram in ram_samples:
                         # Avoid 8GB RAM on budgets >= $700 when 16GB fits
@@ -716,7 +767,11 @@ def build_pc_for_budget(
                             perf_per_dollar = perf / max(tot, 1.0) * 100.0
                             utilization = tot / budget_usd  # 0..1
                             # Reward high performance + strong price/perf + healthy budget utilization (80..100%)
-                            delcom_bonus = sum(1.8 for v in sel.values() if v and v.supplier_prio == 1)
+                            delcom_bonus = sum(
+                                3.0 if is_delcom_priority_case_cooler(v.product, v.slot) else 1.8
+                                for v in sel.values()
+                                if v and v.supplier_prio == 1
+                            )
                             under_pen = max(0.0, (0.78 - utilization) * 40.0)
                             rank_score = perf * 1.0 + perf_per_dollar * 1.8 + delcom_bonus - under_pen
 
@@ -801,13 +856,16 @@ def _polish_headroom(
         elif slot == "case":
             cap = min(cap, max(budget_usd * 0.08, 55.0))
             cands = [c for c in pools["case"] if (c.supports_atx if cur_sel["mb"].form_factor == "ATX" else True)]  # type: ignore[union-attr]
+            # Preserve Delcom FP MAX / PCCooler priority when upgrading Case
+            if _part_priority_rank(cur) <= 1:
+                cands = [c for c in cands if _part_priority_rank(c) <= _part_priority_rank(cur)]
         elif slot == "ssd":
             cands = [s for s in pools["ssd"] if s.is_nvme]
         else:
             cands = pools["monitor"]
         better = [x for x in cands if x.sell_usd > cur.sell_usd and x.sell_usd <= cap and x.perf > cur.perf]
         if better:
-            better.sort(key=lambda x: (-x.perf, x.supplier_prio, x.sell_usd))
+            better.sort(key=lambda x: (_part_priority_rank(x) if slot == "case" else 0, -x.perf, x.supplier_prio, x.sell_usd))
             cur_sel[slot] = better[0]
     ok, new_notes = verify_compatibility(
         cur_sel["cpu"], cur_sel["mb"], cur_sel["ram"], cur_sel["gpu"], cur_sel["psu"], cur_sel["cooler"], cur_sel["case"]  # type: ignore[arg-type]
@@ -1052,14 +1110,14 @@ def modify_existing_build(
             changes.append(f"PSU {psu_p.watts}W ga moslashtirildi")
 
     if cpu_p.tdp_w >= 125 and cooler_p.max_tdp_w < 160:
-        c_up = sorted([c for c in pools["cooler"] if c.max_tdp_w >= 160], key=lambda x: (x.sell_usd, x.supplier_prio))
+        c_up = sorted([c for c in pools["cooler"] if c.max_tdp_w >= 160], key=lambda x: (_part_priority_rank(x), x.sell_usd))
         if c_up:
             sel["cooler"] = c_up[0]
             cooler_p = c_up[0]
             changes.append("Sovutish kuchliroq modelga moslashtirildi")
 
     if mb_p.form_factor == "ATX" and not case_p.supports_atx:
-        cs_up = sorted([c for c in pools["case"] if c.supports_atx], key=lambda x: (x.sell_usd, x.supplier_prio))
+        cs_up = sorted([c for c in pools["case"] if c.supports_atx], key=lambda x: (_part_priority_rank(x), x.sell_usd))
         if cs_up:
             sel["case"] = cs_up[0]
             case_p = cs_up[0]
@@ -1105,17 +1163,51 @@ def _peripherals_summary(with_monitor: bool, with_keyboard: bool, with_mouse: bo
     return " + ".join(inc) + " bilan" if inc else "Faqat sistemnik (monitorsiz)"
 
 
-def format_customer_build(build: PCBuildResult) -> str:
-    """Customer-facing reply: BOTH USD & UZS selling prices, compatibility check, ZERO supplier/cost/profit leaks."""
+def format_customer_build(
+    build: PCBuildResult,
+    currency_display: str = "UZS",
+    usd_rate: float = 12250.0,
+    want_table: bool = False,
+) -> str:
+    """
+    Customer-facing reply: strictly UZS-only selling prices by default (or configured mode),
+    optional Python table mode, compatibility check, ZERO supplier/cost/profit leaks.
+    """
     role_title = ROLE_TITLES_UZ.get(build.role, ROLE_TITLES_UZ["universal"])
     periph_label = _peripherals_summary(build.with_monitor, build.with_keyboard, build.with_mouse)
+    mode = str(currency_display or "UZS").strip().lower()
+
+    if want_table:
+        from exporters import format_uzs_table
+
+        rows = [
+            {
+                "slot": SLOT_LABELS_UZ.get(slot, slot.upper()),
+                "name": strip_supplier_artifacts(part.product.name),
+                "qty": qty,
+                "unit_uzs": part.sell_uzs,
+                "total_uzs": part.sell_uzs * qty,
+            }
+            for slot, part, qty in build.parts
+        ]
+        footer = (
+            f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}\n"
+            "✅ Barcha qismlar mavjud\n"
+            "📄 Excel yoki PDF yuklab olish uchun «excel» yoki «pdf» deb yozing."
+        )
+        return format_uzs_table(rows, title=f"{role_title} konfiguratsiya ({periph_label})", footer=footer)
 
     lines: List[str] = []
     if build.change_notes:
         lines.append(f"Assalomu alaykum! Konfiguratsiya yangilandi ({', '.join(build.change_notes)}):\n")
     else:
+        if mode == "uzs":
+            budget_uzs = round_to_thousand(build.budget_usd * usd_rate)
+            budget_lbl = f"{format_int(budget_uzs)} so'm"
+        else:
+            budget_lbl = _fmt_usd(build.budget_usd)
         lines.append(
-            f"Assalomu alaykum! {_fmt_usd(build.budget_usd)} budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
+            f"Assalomu alaykum! {budget_lbl} budjet uchun {role_title} konfiguratsiya ({periph_label}):\n"
         )
 
     for idx, (slot, part, qty) in enumerate(build.parts, 1):
@@ -1124,14 +1216,27 @@ def format_customer_build(build: PCBuildResult) -> str:
         usd_s = _fmt_usd(part.sell_usd * qty)
         uzs_s = f"{format_int(part.sell_uzs * qty)} so'm"
         lines.append(f"{idx}. {label}: {clean_name}")
-        lines.append(f"   💰 {usd_s} ({uzs_s})")
+        if mode == "uzs":
+            lines.append(f"   💰 {uzs_s}")
+        elif mode == "usd":
+            lines.append(f"   💰 {usd_s}")
+        else:
+            lines.append(f"   💰 {usd_s} ({uzs_s})")
 
     lines.append("\n━━━━━━━━━━━━━━")
-    lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
+    if mode == "uzs":
+        lines.append(f"🧮 Jami: {format_int(build.total_sell_uzs)} so'm")
+    elif mode == "usd":
+        lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)}")
+    else:
+        lines.append(f"🧮 Jami: {_fmt_usd(build.total_sell_usd)} ({format_int(build.total_sell_uzs)} so'm)")
     lines.append(f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}")
     lines.append("✅ Barcha qismlar mavjud")
 
-    lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «kuchliroq variant» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+    if mode == "uzs":
+        lines.append("\n💡 Xohlasangiz «1 mln arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «jadval», «excel», «pdf» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+    else:
+        lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «jadval», «excel», «pdf» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
     return "\n".join(lines)
 
 
