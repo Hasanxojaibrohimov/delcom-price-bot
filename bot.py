@@ -98,6 +98,13 @@ CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
+from miniapp_db import MiniAppStorage
+from miniapp_routes import MiniAppContext, register_miniapp_routes
+from v6 import __product_name__, __version__
+from v6.admin_routes import register_v6_routes
+from v6.engine import AIDelcomV6Engine
+from v6.price_monitor import parse_r23_price_file
+
 store = CatalogStore(state_path=os.path.join(DATA_DIR, "state.json"))
 cards_db = ProductCardsDB(
     db_path=os.path.join(DATA_DIR, "product_cards.db"),
@@ -112,6 +119,7 @@ card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 api_guard = APIGuard(store.cache_store)
 ai_router = SmartModelRouter(guard=api_guard)
+v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR)
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -614,18 +622,54 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
     await index_telegram_photos_via_telethon(client, cards_db, "delcomuz", limit=300)
     await index_telegram_photos_via_telethon(client, cards_db, "agecomputer", limit=500)
     sync_cards_incremental()
+    try:
+        v6_res = v6_engine.on_catalog_synced()
+        restocks = v6_res.get("restock_matches") or []
+        if restocks and client is not None and client.is_connected():
+            lines = ["🔔 SMART DEMAND — KUTILAYOTGAN MAHSULOTLAR BAZADA PAYDO BO'LDI:"]
+            for rm in restocks[:10]:
+                lines.append(
+                    f"• {rm['requested_query']} ({rm['request_count']}× so'ralgan) → {rm['matched_product']} — {rm['price_formatted']}"
+                )
+                for cust in rm.get("consenting_customers") or []:
+                    try:
+                        cid = int(cust["telegram_id"])
+                        await client.send_message(
+                            cid,
+                            f"Assalomu alaykum! Siz avval so'ragan mahsulot sotuvga keldi:\n\n"
+                            f"• {rm['matched_product']}\n"
+                            f"💰 Narxi: {rm['price_formatted']}\n\n"
+                            f"Buyurtma berish uchun yozishingiz mumkin.",
+                        )
+                    except Exception:
+                        pass
+                v6_engine.demand.mark_notified(rm["demand_id"])
+            try:
+                await client.send_message("me", "\n".join(lines))
+            except Exception:
+                pass
+    except Exception as exc:
+        logger.warning("V6 post-sync hook error: %s", exc)
     c = store.counts()
     logger.info("Full incremental sync complete: %s", c)
     return c
 
 
 async def periodic_sync_loop(client: TelegramClient) -> None:
+    cycles = 0
     while True:
         await asyncio.sleep(SYNC_INTERVAL_SECONDS)
+        cycles += 1
         try:
             await sync_all(client)
+            v6_engine.voice.maybe_unload_idle()
+            v6_engine.crm.purge_expired_customers()
+            # Automatic rotating backup every 6 sync cycles (~6 hours)
+            if cycles % 6 == 0:
+                v6_engine.healing.create_backup(note="scheduled_auto")
         except Exception as exc:
             logger.error("Periodic sync error: %s", exc)
+            await v6_engine.healing.notify_admin_error("periodic_sync", str(exc))
 
 
 async def daily_delcom_1900_loop() -> None:
@@ -850,9 +894,6 @@ def check_api_auth(request: web.Request) -> bool:
     return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
 
 
-from miniapp_db import MiniAppStorage
-from miniapp_routes import MiniAppContext, register_miniapp_routes
-
 miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
 
 
@@ -954,11 +995,13 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
             monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
         )
+        ai_stats = v6_engine.zero_token.get_usage_stats()
         return web.json_response(
             {
                 "ok": True,
                 "service": "delcom-price-bot",
-                "version": "5.0.0",
+                "product_name": __product_name__,
+                "version": __version__,
                 "telegram_connected": tg_connected,
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
@@ -975,6 +1018,20 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "freshness": store.freshness_report(),
                 "r23_report": store.r23_last_report,
                 "profit_today": store.get_profit_summary(),
+                "zero_token": {
+                    "today_requests": ai_stats["today_requests"],
+                    "today_zero_token_pct": ai_stats["today_zero_token_pct"],
+                    "today_tokens": ai_stats["today_tokens"],
+                    "today_cost_usd": ai_stats["today_cost_usd"],
+                    "avg_latency_ms": ai_stats["today_avg_latency_ms"],
+                    "rapidfuzz_enabled": ai_stats["rapidfuzz_enabled"],
+                },
+                "v6_health": v6_engine.healing.health_report(
+                    tg_connected=tg_connected,
+                    catalog_counts=store.counts(),
+                    ai_status=ai_stats["limits"],
+                ),
+                "voice_status": v6_engine.voice.status(),
                 "last_sync": store.last_sync,
                 "v5_monitoring": {
                     "daily_requests": mon["daily_requests"],
@@ -1065,6 +1122,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "budget_usd",
             "total_sell_usd",
             "total_sell_uzs",
+            "qty_multiplier",
+            "stock_check",
             "compatible",
             "candidates_evaluated",
             "chosen_vendor",
@@ -1445,6 +1504,28 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     )
     active_miniapp_ctx = miniapp_ctx
     register_miniapp_routes(app, miniapp_ctx)
+
+    async def _publish_channel(content: str, media_path: str = "") -> bool:
+        if client is None or not client.is_connected():
+            return False
+        target_ch = (os.environ.get("MARKETING_CHANNEL") or "me").strip()
+        try:
+            if media_path and os.path.exists(media_path):
+                await client.send_file(target_ch, media_path, caption=content[:1024])
+            else:
+                await client.send_message(target_ch, content)
+            return True
+        except Exception as exc:
+            logger.error("Marketing publish error: %s", exc)
+            return False
+
+    register_v6_routes(
+        app,
+        v6=v6_engine,
+        miniapp_ctx=miniapp_ctx,
+        is_tg_connected=lambda: tg_connected,
+        publish_channel_cb=_publish_channel if client is not None else None,
+    )
     return app
 
 
@@ -1506,10 +1587,14 @@ async def main() -> None:
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    logger.info("HTTP server listening on port %d", PORT)
+    logger.info("HTTP server listening on port %d (%s v%s)", PORT, __product_name__, __version__)
 
     # Initial incremental sync from @delcomuz, @agecomputer, FortPro & R23
     await sync_all(client)
+    try:
+        v6_engine.healing.create_backup(note="startup_v6")
+    except Exception as exc:
+        logger.warning("Startup backup warning: %s", exc)
 
     # Start background hourly incremental sync, daily 19:00 Tashkent Delcom sync, V5 card worker, and Bot API runner
     sync_task = asyncio.create_task(periodic_sync_loop(client))
@@ -1559,6 +1644,10 @@ async def main() -> None:
                 if fname.endswith(".csv"):
                     raw = await event.download_media(bytes)
                     if raw:
+                        dup = v6_engine.price_monitor.is_duplicate_file("FortPro", raw)
+                        if dup:
+                            await event.reply("ℹ️ Bu FortPro CSV avval yuklangan (hash bir xil) — qayta ishlanmadi.")
+                            return
                         os.makedirs(DATA_DIR, exist_ok=True)
                         parsed = parse_fortpro_csv(raw)
                         slot = "fortpro_2.csv" if any(p.currency == "UZS" for p in parsed) else "fortpro_1.csv"
@@ -1671,7 +1760,7 @@ async def main() -> None:
                     f"💰 Ustama: {store.margin_summary_str()}\n"
                     f"💵 USD kursi: {format_int(store.usd_rate)} so'm\n"
                     f"💱 Valyuta: {store.currency_display}\n"
-                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: ${format_int(prof['profit_usd'])})"
+                    f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)"
                 )
                 return
             if low == ".sync":
@@ -1780,7 +1869,61 @@ async def main() -> None:
         if not event.is_private:
             return
 
+        sender = await event.get_sender()
+        if not sender or getattr(sender, "bot", False) or getattr(sender, "is_self", False):
+            return
+
+        chat_id = event.chat_id
+        now = time.time()
+        if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
+            logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
+            return
+        if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
+            logger.info("Skipping chat %s (cooldown)", chat_id)
+            return
+
+        sid = str(chat_id)
+        cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
+        cust_username = str(getattr(sender, "username", "") or "")
         text = (event.raw_text or "").strip()
+
+        # === AIDelcom V6: Smart Voice (UZ/RU/mixed) ===
+        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+            try:
+                audio_bytes = await event.download_media(bytes)
+                if audio_bytes:
+                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
+                    if not tr.get("ok"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(tr.get("error")))
+                        return
+                    text = str(tr["text"]).strip()
+                    logger.info("V6 Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
+            except Exception as exc:
+                logger.error("V6 Voice error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
+                return
+
+        # === AIDelcom V6: Smart Document (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
+        elif (event.document or event.photo) and not text:
+            try:
+                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
+                raw_doc = await event.download_media(bytes)
+                if raw_doc:
+                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
+                    if doc_res.get("ok") and doc_res.get("reply"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(str(doc_res["reply"])[:4000])
+                        return
+                    elif doc_res.get("error"):
+                        last_bot_reply[chat_id] = time.time()
+                        await event.reply(f"📄 {doc_res['error']}")
+                        return
+            except Exception as exc:
+                logger.error("V6 Document error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
+                return
+
         if len(text) < 1:
             return
 
@@ -1789,23 +1932,32 @@ async def main() -> None:
             logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
             return
 
-        sender = await event.get_sender()
-        if not sender or getattr(sender, "bot", False) or getattr(sender, "is_self", False):
-            return
+        # Touch Mini CRM profile (saves phone only if provided by customer)
+        try:
+            from v6.crm import extract_phone_if_provided
+            v6_engine.crm.touch_customer(
+                sid, name=cust_name, username=cust_username, phone=extract_phone_if_provided(text), requested_product=text[:120]
+            )
+        except Exception:
+            pass
 
-        chat_id = event.chat_id
-        now = time.time()
-
-        if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
-            logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
-            return
-
-        if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
-            logger.info("Skipping chat %s (cooldown)", chat_id)
-            return
-
-        sid = str(chat_id)
-        cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
+        # === AIDelcom V6: Smart Profit Discount Floor & Smart Memory Targeted Edits (0 tokens) ===
+        try:
+            from v6.smart_memory import DISCOUNT_ASK_RE
+            if DISCOUNT_ASK_RE.search(text):
+                cust_obj = v6_engine.crm.get_customer(sid) or {}
+                d_res = v6_engine._handle_discount_request(text, sid, cust_obj.get("category", "yangi"))
+                if d_res and d_res.get("should_reply"):
+                    last_bot_reply[chat_id] = time.time()
+                    await event.reply(str(d_res["reply"])[:4096])
+                    return
+            m_res = v6_engine.memory.handle_advanced_followup(store, sid, text)
+            if m_res and m_res.get("should_reply"):
+                last_bot_reply[chat_id] = time.time()
+                await event.reply(str(m_res["reply"])[:4096])
+                return
+        except Exception as exc:
+            logger.debug("V6 pre-router skip: %s", exc)
 
         # === AIDelcom V5: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
         zt = zero_search.process_message(
@@ -1937,7 +2089,7 @@ async def main() -> None:
         if store.admin_notify_enabled and res.get("admin_reply"):
             try:
                 header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
-                await client.send_message(me.id, header + str(res["admin_reply"]))
+                await client.send_message(me.id, (header + str(res["admin_reply"]))[:4096])
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 

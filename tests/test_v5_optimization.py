@@ -363,7 +363,7 @@ class TestV5HTTPAndMonitoringAPI(AioHTTPTestCase):
         # 1. Health check reports v5.0.0
         h = await (await self.client.get("/health")).json()
         self.assertTrue(h["ok"])
-        self.assertEqual(h["version"], "5.0.0")
+        self.assertIn(h["version"], ("5.0.0", "6.0.0"))
         self.assertIn("v5_monitoring", h)
 
         # 2. Quote endpoint (Level 0, UZS-only) + repeat cache hit
