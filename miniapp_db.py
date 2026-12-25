@@ -17,7 +17,16 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from catalog import CatalogStore, Product, normalize_key, round_to_thousand, strip_supplier_artifacts
+from catalog import (
+    CatalogStore,
+    Product,
+    SUPPLIER_PRIORITY,
+    is_delcom_priority_case_cooler,
+    is_in_stock,
+    normalize_key,
+    round_to_thousand,
+    strip_supplier_artifacts,
+)
 
 
 CATEGORIES: List[Dict[str, Any]] = [
@@ -63,47 +72,47 @@ _SYSTEM_LAPTOP_RE = re.compile(
     re.I,
 )
 _SYSTEM_AIO_DESKTOP_RE = re.compile(
-    r"(моноблок|\baio\b|\ball[- ]in[- ]one\b|\bmini\s*pc\b|\bmini\s*tower\s*desktop\b|"
+    r"(моноблок|\bmonoblok\b|\baio\b|\ball[- ]in[- ]one\b|\bmini\s*pc\b|\bmini\s*netbook\b|\bmini\s*tower\s*desktop\b|"
     r"\bdesktop\b.*(core|ryzen)|\bideacentre\b|\bexpertcenter\b|\boptiplex\b|\bproone\b|"
-    r"\bimac\b|\bmac\s+mini\b|\bmac\s+studio\b|\/.*ddr\d.*\/.*ssd)",
+    r"\bimac\b|\bmac\s+mini\b|\bmac\s+studio\b|\/.*ddr\d.*\/.*ssd|готовый\s+pc)",
     re.I,
 )
 _MB_RE = re.compile(
     r"(^\s*mb\b|\bmb\s+(asus|msi|gigabyte|asrock|maxsun|biostar|colorful|huananzhi|esonic|arktek)\b|"
     r"материнск|мат\.\s*плат|\bmotherboard\b|\bmainboard\b|"
-    r"\b(h610|b660|b760|b860|z690|z790|z890|h510|h410|h310|h81|h61|a520|b450|b550|a620|b650|b850|x670|x870)[a-z0-9\-]*\b.*(ddr|lga|am[45]|wifi|atx|m-atx|micro|pro|gaming|prime|tuf|aorus|tomahawk|challenger))",
+    r"\b(h610|h670|h770|b660|b760|b860|z690|z790|z890|h510|h410|h310|h81|h61|a520|b450|b550|a620|b650|b850|x670|x870e?)[a-z0-9\-]*\b.*(ddr|d[45]|lga|am[45]|wifi|atx|m-atx|micro|pro|gaming|prime|tuf|aorus|tomahawk|challenger))",
     re.I,
 )
 _CPU_RE = re.compile(
-    r"(\bintel[- ]?core\b|\bcore\s+ultra\b|\bamd\s+ryzen\b|\bryzen\s+[3579]\b|"
+    r"(^\s*cpu\b(?!\s+cooler)|\bintel[- ]?core\b|\bcore\s+ultra\b|\bultra\s+[579]\s+\d{3}|\bamd\s+ryzen\b|\bryzen\s+[3579]\b|"
     r"\bi[3579]\s*-\s*\d{4,5}[a-z]*\b|\bpentium\s+gold\b|\bceleron\s+g\d{4}\b|\bxeon\b|\bathlon\s+\d{3,4}\b|процессор)",
     re.I,
 )
 _GPU_RE = re.compile(
-    r"(видеокарт|\bvideo\s*card\b|\bgeforce\b|\brtx\s*\d{4}\b|\bgtx\s*\d{4}\b|"
+    r"(^\s*vga\b|видеокарт|\bvideo\s*card\b|\bgeforce\b|\brtx\s*(?:\w+\s+){0,2}\d{4}\b|\bgtx\s*(?:\w+\s+){0,2}\d{4}\b|"
     r"\bradeon\s+rx\s*\d{3,4}\b|\brx\s*[5679]\d{3}\b|\bgt\s*(730|1030)\b|\bgddr[567]x?\b|\bintel\s+arc\s+[ab]\d{3}\b)",
     re.I,
 )
 _CASE_RE = re.compile(
-    r"(^\s*корпус\b|\bкорпус\b|mid[- ]?tower|full[- ]?tower|mini[- ]?tower|\bpc\s*case\b|"
-    r"\b(cortex|apex|lian\s*li|montech|jonsbo|deepcool|cougar|zalman|aerocool|1stplayer|gamemax|darkflash|msi\s+mag\s+forge|thermaltake\s+view)\b.*(\bcase\b|корпус|tg\b|mesh|\batx\b|\bpsu\b))",
+    r"(^\s*корпус\b|\bкорпус\b|^\s*case\b|mid[- ]?tower|full[- ]?tower|mini[- ]?tower|\bpc\s*case\b|apex\s+p1|"
+    r"\b(cortex|apex|lian\s*li|montech|jonsbo|deepcool|cougar|zalman|aerocool|1stplayer|gamemax|darkflash|msi\s+mag\s+forge|thermaltake\s+view|huntkey|avtech|fp\s*max)\b.*(\bcase\b|корпус|tg\b|mesh|\batx\b|\bpsu\b|gaming))",
     re.I,
 )
 _CASE_FALSE_RE = re.compile(
-    r"(^\s*(водян|кулер|блок\s*питан|вентилятор)|принтер|экран|штатив|чехол|сумк|рюкзак|кейс\s+для|наушник|кабел|картридж|микрофон|аксессуар|подставк|переходник|адаптер|хаб|hub|держател|веб-камер|роутер|router|свитч|switch|ибп|ups|водяной\s+кулер)",
+    r"(^\s*(водян|кулер|cpu\s+cooler|блок\s*питан|power\s+supp?ll?y|вентилятор|mouse|keyboard|headset)|принтер|экран|штатив|чехол|сумк|рюкзак|кейс\s+для|наушник|кабел|картридж|микрофон|аксессуар|подставк|переходник|адаптер|хаб|hub|держател|веб-камер|роутер|router|свитч|switch|ибп|ups|водяной\s+кулер)",
     re.I,
 )
 _PSU_RE = re.compile(
-    r"(блок\s*питан|\bpower\s*supply\b|\bpsu\b|80\s*\+|80\s*plus|\b(pf|pk|pl|pn|pq|px|dq)\d{3,4}[a-z]?\b|"
+    r"(блок\s*питан|\bpower\s*supp?ll?y\b|\bpsu\b|80\s*\+|80\s*plus|\b(pf|pk|pl|pn|pq|px|dq)\d{3,4}[a-z]?\b|"
     r"\b(litepower|smart\s+bx|toughpower|hydro|hyper\s+k|mwe\s+\d{3}|mag\s+a\d{3}|mpg\s+a\d{3}|rm\d{3,4}|cx\d{3}|cv\d{3})\b)",
     re.I,
 )
-_PSU_FALSE_RE = re.compile(r"(ибп|\bups\b|стабилизатор|сетев\w*\s+фильтр|удлинител|зарядн|адаптер\s+питан|кабель\s+питан|корпус)", re.I)
+_PSU_FALSE_RE = re.compile(r"(ибп|\bups\b|стабилизатор|сетев\w*\s+фильтр|удлинител|зарядн|адаптер\s+питан|кабель\s+питан|корпус|^\s*case\b)", re.I)
 _COOLER_RE = re.compile(
     r"(кулер|\bcooler\b|водян\w*\s+охлажд|охлажден|сво\b|\bliquid\s+cool|\baio\s+(120|240|280|360|420)\b|"
     r"\bdeepcool\s+(ag|ak|le|ls|lt|lq|lm|gammaxx|ice|alta|theta|assassin|mystique)\b|"
     r"\bid[- ]?cooling\s+(se|frozn|zoomflow|frostflow|dashflow|fx|sl|dx|is)\b|"
-    r"\btryx\b|\bthermalright\b|\bpc\s*cooler\b|вентилятор\s+для\s+корп|case\s+fan)",
+    r"\btryx\b|\bthermalright\b|\bpc\s*cooler\b|\bpccooler\b|вентилятор\s+для\s+корп|case\s+fan)",
     re.I,
 )
 _COOLER_FALSE_RE = re.compile(r"(подставк\w*\s+для\s+ноут|cooling\s+pad|ноутбук|термопаст|thermal\s+paste)", re.I)
@@ -111,17 +120,17 @@ _RAM_RE = re.compile(
     r"(\bddr[345]\b|оперативн\w*\s+памят|\bdimm\b|\bsodimm\b|\bso-dimm\b|\budimm\b)",
     re.I,
 )
-_RAM_FALSE_RE = re.compile(r"(\bmb\b|материн|видеокарт|\brtx\b|\bgtx\b|\bssd\b|ноутбук|моноблок|\baio\b)", re.I)
+_RAM_FALSE_RE = re.compile(r"(\bmb\b|motherboard|материн|видеокарт|\brtx\b|\bgtx\b|\bssd\b|ноутбук|моноблок|monoblok|\baio\b)", re.I)
 _SSD_RE = re.compile(
-    r"(\bssd\b|\bnvme\b|\bm\.2\s*(2280|2242|2230|nvme|pcie|sata)?\b|\bhdd\b|жестк\w*\s+диск|накопител)",
+    r"(\bssd\b|\bnvme\b|\bm\.?2\s*(2280|2242|2230|nvme|pcie|sata)?\b|\bhdd\b|жестк\w*\s+диск|накопител)",
     re.I,
 )
 _SSD_FALSE_RE = re.compile(r"(бокс\s+для|карман\s+для|enclosure|переходник|адаптер|радиатор\s+для\s+ssd|кабел)", re.I)
 _MONITOR_RE = re.compile(
-    r"(^\s*монитор\b|\bмонитор\b|\bmonitor\b|\b(21\.5|22|23\.8|24|24\.5|27|28|29|31\.5|32|34|38|49)[\"”]\s*(fhd|qhd|wqhd|uhd|4k|ips|va|oled|curved|gaming|\d{2,3}\s*hz))",
+    r"(^\s*монитор\b|\bмонитор\b|\bmonitors?\b|\b(21\.5|22|23\.8|24|24\.5|27|28|29|31\.5|32|34|38|49)[\"”]\s*(fhd|qhd|wqhd|uhd|4k|ips|va|oled|curved|gaming|\d{2,3}\s*hz))",
     re.I,
 )
-_MONITOR_FALSE_RE = re.compile(r"(кронштейн|подставк|кабел|переходник|креплени|держател|матриц|стекло|пленк|салфетк|чистящ|моноблок|\baio\b|\bmb\b)", re.I)
+_MONITOR_FALSE_RE = re.compile(r"(portable\s+monitor|кронштейн|подставк|кабел|переходник|креплени|держател|матриц|стекло|пленк|салфетк|чистящ|моноблок|monoblok|\baio\b|\bmb\b)", re.I)
 _CHAIR_RE = re.compile(r"(кресл|\bchair\b|\bdxracer\b|\bcougar\s+(armor|hotrod|defensor|fusion|terminator)\b|\bandaseat\b|\b2e\s+gaming\s+(bushido|ogre|hebi|cha)\b)", re.I)
 _HEADSET_RE = re.compile(r"(наушник|гарнитур|\bheadset\b|\bhedaset\b|\bheadphone|\bearphone|\bearbuds|\bairpods\b|tws\b)", re.I)
 _KEYBOARD_RE = re.compile(r"(клавиатур|\bклав\.|\bклв\b|\bkeyboard\b)", re.I)
@@ -201,13 +210,13 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
 
     # Socket detection
     socket = ""
-    if re.search(r"lga\s*1851|core\s+ultra|[bhz]860|z890", low):
+    if re.search(r"lga\s*1851|core\s+ultra|\bultra\s+[579]\s+\d{3}|[bhz]860|z890", low):
         socket = "LGA1851"
-    elif re.search(r"lga\s*1700|alder\s+lake|raptor\s+lake|\bi[3579]\s*-\s*1[234]\d{3}|[bhz][67][1679]0|h610|b660|b760|z690|z790", low):
+    elif re.search(r"lga\s*1700|alder\s+lake|raptor\s+lake|\bi[3579]\s*[-]?\s*1[234]\d{3}|[bhz][67][1679]0|h610|h670|h770|b660|b760|z690|z790", low):
         socket = "LGA1700"
-    elif re.search(r"lga\s*1200|\bi[3579]\s*-\s*1[01]\d{3}|h410|h510|b460|b560|z490|z590", low):
+    elif re.search(r"lga\s*1200|\bi[3579]\s*[-]?\s*1[01]\d{3}|h410|h510|b460|b560|z490|z590", low):
         socket = "LGA1200"
-    elif re.search(r"\bam5\b|ryzen\s+[579]\s*[- ]?[789]\d{3}|a620|b650|b850|x670|x870", low):
+    elif re.search(r"\bam5\b|ryzen\s+[579]\s*[- ]?[789]\d{3}|a620|b650|b850|x670|x870e?", low):
         socket = "AM5"
     elif re.search(r"\bam4\b|ryzen\s+[3579]\s*[- ]?[12345]\d{3}|a320|a520|b450|b550|x570", low):
         socket = "AM4"
@@ -240,7 +249,7 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
     # Category-specific specs
     if category == "cpu":
         has_igpu = True
-        if re.search(r"\b\d{4,5}k?f\b", low):
+        if re.search(r"\b\d{4,5}k?f\b|\b2\d{2}kf\b", low):
             has_igpu = False
         elif "ryzen" in low and re.search(r"ryzen\s+[3579]\s*[- ]?[12345]\d{3}(?!g)", low):
             has_igpu = False
@@ -253,7 +262,7 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
             tdp, score = 150, 98
         elif re.search(r"i7|ultra\s*7|9700|7700|5800|5700", low):
             tdp, score = 125, 86
-        elif re.search(r"14600|13600|12600|245k|9600|7600|7500f", low):
+        elif re.search(r"14600|13600|12600|245k|250k|9600|7600|7500f", low):
             tdp, score = 105, 78
         elif re.search(r"i5|ultra\s*5|ryzen\s*5|5600|5500", low):
             tdp, score = 65, 68
@@ -301,7 +310,7 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
             specs["speed_mhz"] = int(m_mhz.group(1))
 
     elif category == "ssd":
-        is_ext = bool(re.search(r"\bext\b|external|внешн|usb\s*3|type-c|portable", low))
+        is_ext = bool(re.search(r"\bext\b|external|внешн|\busb\b|type-c|portable", low))
         is_hdd = bool(re.search(r"\bhdd\b|жестк|rpm|5400|5700|7200", low)) and "ssd" not in low
         specs["external"] = is_ext
         specs["storage_type"] = "HDD" if is_hdd else ("NVMe M.2" if re.search(r"nvme|m\.?2|pcie", low) else "SATA SSD")
@@ -313,9 +322,9 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
             specs["capacity_gb"] = int(m_gb.group(1))
 
     elif category == "psu":
-        m_w = re.search(r"(\d{3,4})\s*(?:w|вт)\b", low)
+        m_w = re.search(r"\b(350|400|450|500|550|600|650|700|750|800|850|1000|1200|1300|1600)\s*(?:w|вт)?\b", low)
         if not m_w:
-            m_w = re.search(r"\b(?:pf|pk|pl|pn|pq|px|dq|mwe|a|rm|cx|cv|vx|vp|sp)(\d{3,4})\b", low)
+            m_w = re.search(r"\b(?:pf|pk|pl|pn|pq|px|dq|mwe|a|rm|cx|cv|vx|vp|sp|sc|gx|eco|p)(\d{3,4})\b", low)
         if m_w:
             w = int(m_w.group(1))
             if 300 <= w <= 2000:
@@ -330,7 +339,7 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
             specs["efficiency"] = "80+ Standard"
 
     elif category == "cooler":
-        is_liquid = bool(re.search(r"водян|liquid|aio|240|280|360|420|mystique|le\d{3}|ls\d{3}|lt\d{3}|lq\d{3}|zoomflow|frostflow", low))
+        is_liquid = bool(re.search(r"водян|liquid|aio|240|280|360|420|mystique|le\d{3}|ls\d{3}|lt\d{3}|lq\d{3}|zoomflow|frostflow|poseidon", low))
         is_case_fan = bool(re.search(r"вентилятор\s+для\s+корп|case\s+fan|корпусн\w*\s+вентилятор|\bfan\s+pack\b|\b3\s*in\s*1\b", low))
         specs["cooler_type"] = "Case Fan" if is_case_fan else ("Liquid AIO" if is_liquid else "Air Tower")
 
@@ -347,7 +356,7 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
                 break
 
     elif category == "case":
-        specs["includes_psu"] = bool(re.search(r"\+\s*\d{3}w|с\s+блок\w*\s+питан|with\s+psu|\d{3}w\s+psu", low))
+        specs["includes_psu"] = bool(re.search(r"\+\s*\d{3}w|с\s+блок\w*\s+питан|with\s+psu|\d{3}w\s+psu|\b450w\b", low))
 
     return specs
 
@@ -861,11 +870,25 @@ def build_catalog_items(
         items.append(item)
         seen_ids.add(c["id"])
 
-    # 2. Live CatalogStore products (deduplicated by clean name, prioritizing Delcom > Age > FortPro)
+    # 2. Live CatalogStore products (model-based dedup for customers: Delcom FP MAX/PCCooler -> Delcom -> cheapest in-stock across Age/FortPro/R23)
+    raw_products = [p for p in store.all_products() if p.price > 0]
+    if not include_admin_fields:
+        def _customer_sort_key(p: Product) -> Tuple[int, int, float]:
+            avail = 0 if is_in_stock(p.stock) else 1
+            if is_delcom_priority_case_cooler(p):
+                prio = 0
+            elif SUPPLIER_PRIORITY.get(p.source.lower(), 5) == 1:
+                prio = 1
+            else:
+                prio = 2
+            cost_usd = p.price / store.usd_rate if p.currency.upper() == "UZS" else p.price
+            return (avail, prio, cost_usd)
+
+        raw_products.sort(key=_customer_sort_key)
+
     seen_names = set()
-    for p in store.all_products():
-        if p.price <= 0:
-            continue
+    seen_models = set()
+    for p in raw_products:
         pid = stable_product_id(p)
         if pid in seen_ids:
             continue
@@ -873,9 +896,11 @@ def build_catalog_items(
         if not clean_name:
             continue
         nkey = normalize_key(clean_name)
-        if nkey in seen_names and not include_admin_fields:
+        mkey = p.model_key or nkey
+        if not include_admin_fields and (nkey in seen_names or mkey in seen_models):
             continue
         seen_names.add(nkey)
+        seen_models.add(mkey)
         seen_ids.add(pid)
 
         ov = overrides.get(pid) or {}
@@ -890,12 +915,12 @@ def build_catalog_items(
             final_usd = float(ov["custom_price_usd"])
             final_uzs = round_to_thousand(final_usd * store.usd_rate)
         else:
-            final_usd, final_uzs = store.compute_unit_prices(p.price, p.currency)
+            final_usd, final_uzs = store.compute_unit_prices(p.price, p.currency, product=p, category=category)
 
         in_stock = (
             bool(ov["in_stock"])
             if ov.get("in_stock") is not None
-            else (p.stock.lower() not in ("yo'q", "yoq", "нет", "out", "0"))
+            else is_in_stock(p.stock)
         )
 
         item = {
@@ -914,12 +939,17 @@ def build_catalog_items(
             "builder_eligible": is_builder_eligible(category, specs, clean_name),
             "is_custom": False,
         }
+        if is_delcom_priority_case_cooler(p, category_hint=category):
+            item["_delcom_priority"] = True
         if include_admin_fields:
             item["hidden"] = hidden
             item["source"] = p.source
             item["base_price"] = p.price
             item["base_currency"] = p.currency
             item["sku"] = p.sku
+            item["model"] = p.model
+            item["model_key"] = p.model_key
+            item["stock"] = p.stock
             item["date"] = p.date
         items.append(item)
 
@@ -930,12 +960,18 @@ def _pick_closest(
     candidates: List[Dict[str, Any]],
     target_usd: float,
     predicate=None,
+    prefer_delcom_priority: bool = False,
 ) -> Optional[Dict[str, Any]]:
     pool = [c for c in candidates if c["in_stock"] and (predicate(c) if predicate else True)]
     if not pool:
         pool = [c for c in candidates if (predicate(c) if predicate else True)]
     if not pool:
         return None
+    if prefer_delcom_priority:
+        prio_pool = [c for c in pool if c.get("_delcom_priority") and c["price_usd"] <= max(target_usd * 2.2, 220.0)]
+        if prio_pool:
+            prio_pool.sort(key=lambda x: abs(x["price_usd"] - target_usd))
+            return prio_pool[0]
     pool.sort(key=lambda x: abs(x["price_usd"] - target_usd))
     return pool[0]
 
@@ -1050,13 +1086,13 @@ def build_auto_presets(all_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             )
         ssd = _pick_closest(by_slot["ssd"], cfg["ssd_usd"])
         gpu = _pick_closest(by_slot["gpu"], cfg["gpu_usd"]) if cfg["need_gpu"] else None
-        cooler = _pick_closest(by_slot["cooler"], cfg["cooler_usd"])
+        cooler = _pick_closest(by_slot["cooler"], cfg["cooler_usd"], prefer_delcom_priority=True)
         psu = _pick_closest(
             by_slot["psu"],
             cfg["psu_usd"],
             predicate=lambda p: int(p["specs"].get("wattage") or 0) >= cfg["min_psu_w"],
         )
-        case = _pick_closest(by_slot["case"], cfg["case_usd"])
+        case = _pick_closest(by_slot["case"], cfg["case_usd"], prefer_delcom_priority=True)
 
         chosen = {
             "cpu": cpu,
@@ -1080,4 +1116,7 @@ def build_auto_presets(all_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 "total_usd": total_usd,
             }
         )
+    # Strip internal priority helper key from public items so supplier hints never leak!
+    for it in all_items:
+        it.pop("_delcom_priority", None)
     return presets

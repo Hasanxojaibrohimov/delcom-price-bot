@@ -98,7 +98,11 @@
       <section id="tab-products" class="panel">
         <div class="panel-head">
           <h1 id="productsHeading">Mahsulotlar</h1>
-          <button id="addProductBtn" class="btn-primary" type="button">+ Yangi mahsulot</button>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="r23FileInput" type="file" accept=".xls,.xlsx" class="hidden" />
+            <button id="uploadR23Btn" class="btn-outline" type="button">📥 R23 (.xls) yuklash</button>
+            <button id="addProductBtn" class="btn-primary" type="button">+ Yangi mahsulot</button>
+          </div>
         </div>
 
         <div id="productsKpi" class="kpi-grid five"></div>
