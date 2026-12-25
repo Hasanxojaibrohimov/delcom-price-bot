@@ -77,6 +77,9 @@ KNOWN_BRANDS = [
     "Oscoo", "Txrui", "Bambu Lab", "Byintek", "Fifine", "Maono", "PXN", "Arzopa",
     "Redmi", "Alienware", "Netis", "Tenda", "PCCooler", "Peladn", "Axle", "Puluz",
     "LDNIO", "Artel", "Vesta", "FP MAX", "ADATA",
+    "Onten", "Huawei eKit", "Mercusys", "Dark Project", "Formula V Line", "Ajazz", "Marsriva",
+    "Brateck", "Bloody", "ZTE", "Zonch", "IEASUN", "Zidli", "Moradi", "Broadsis", "Fanvil",
+    "Coteci", "GreatWall", "Marshall", "SteelSeries", "Plantronics", "SHIP", "Tomtoc", "Hello",
 ]
 
 HARDWARE_SYNONYMS: Dict[str, List[str]] = {
@@ -295,16 +298,16 @@ def is_in_stock(stock: object) -> bool:
 
 
 def is_delcom_priority_case_cooler(product: Product, category_hint: Optional[str] = None) -> bool:
-    """True if product is a Delcom channel FP MAX or PCCooler Case/Cooler (strict top priority)."""
+    """True if product is a Delcom channel FP MAX or PCCooler Case/Cooler/PSU (strict top priority)."""
     if product.source.lower() != "delcom":
         return False
     hay = f"{product.name} {product.brand} {product.model} {product.params}"
     if not DELCOM_CASE_COOLER_PRIORITY_RE.search(hay):
         return False
-    if category_hint in ("case", "cooler"):
+    if category_hint in ("case", "cooler", "psu"):
         return True
     low = hay.lower()
-    return bool(re.search(r"(корпус|\bcase\b|кейс|apex\s+p1|кулер|cooler|fp\s*max|pc\s*cooler|pccooler)", low))
+    return bool(re.search(r"(корпус|\bcase\b|кейс|apex\s+p1|кулер|cooler|блок\s+питан|quvvat\s+blok|fp\s*max|pc\s*cooler|pccooler)", low))
 
 
 _MODEL_CATEGORY_PREFIX_RE = re.compile(
@@ -426,12 +429,30 @@ def extract_brand(name: str) -> str:
     return ""
 
 
+_BRAND_WORDS = {
+    w
+    for b in KNOWN_BRANDS
+    for w in re.findall(r"[a-z0-9]+", b.lower())
+    if len(w) >= 4
+} | {re.sub(r"[^a-z0-9]", "", b.lower()) for b in KNOWN_BRANDS if len(re.sub(r"[^a-z0-9]", "", b.lower())) >= 4} | {
+    "diamond", "windshell", "windcore", "aircube", "battleship", "ideahub", "superlight", "novusse", "fuji", "bushido",
+}
+
+
 def is_hardware_keyword(tok: str) -> bool:
     if tok in HARDWARE_SYNONYMS:
         return True
     if re.match(r"^(ssd|hdd|nvme|ddr\d|ram|cpu|gpu|psu|ups|rtx|gtx|rx|oled|ips|wifi|usb|hub|case|fan|aio|mac|macbook|iphone|ipad|mb)$", tok):
         return True
-    return any(re.sub(r"[^a-z0-9]", "", b.lower()) == tok for b in KNOWN_BRANDS)
+    t_lat = CatalogStore._translit(tok) if hasattr(CatalogStore, "_translit") else tok.lower()
+    t_clean = re.sub(r"[^a-z0-9]", "", t_lat)
+    if t_clean in _BRAND_WORDS:
+        return True
+    if len(t_clean) >= 5:
+        for bw in _BRAND_WORDS:
+            if abs(len(bw) - len(t_clean)) <= 1 and CatalogStore._damerau_le(t_clean, bw, 1):
+                return True
+    return False
 
 
 def format_int(n: float) -> str:
@@ -1191,6 +1212,166 @@ def tashkent_today_str() -> str:
     return datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
 
 
+def parse_delcom_products_json(raw_data: object) -> List[Product]:
+    """
+    Parse Delcom_Products.json (dict, JSON string, or UTF-8 bytes) into Product items.
+    Preserves Telegram post URLs, avoids duplicates, and retains verified retail/wholesale pricing.
+    """
+    if isinstance(raw_data, (bytes, bytearray)):
+        payload = json.loads(raw_data.decode("utf-8"))
+    elif isinstance(raw_data, str):
+        payload = json.loads(raw_data)
+    elif isinstance(raw_data, dict):
+        payload = raw_data
+    elif isinstance(raw_data, list):
+        payload = {"products": raw_data}
+    else:
+        return []
+
+    rows = payload.get("products", []) if isinstance(payload, dict) else []
+    products: List[Product] = []
+    seen = set()
+
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        name = sanitize_title(str(row.get("name") or ""))
+        model = str(row.get("model") or "").strip()
+        brand = str(row.get("brand") or "").strip() or extract_brand(name)
+        if not name:
+            continue
+
+        orig_cur = str(row.get("currency_original") or "").upper()
+        ret_usd = row.get("retail_usd")
+        wh_usd = row.get("wholesale_usd")
+        ret_uzs = row.get("retail_uzs")
+        wh_uzs = row.get("wholesale_uzs")
+
+        price = 0.0
+        currency = "USD"
+        price_type = "Kanal"
+
+        if orig_cur == "UZS" and (ret_uzs or wh_uzs):
+            price = float(wh_uzs if (wh_uzs and not ret_uzs) else ret_uzs)
+            currency = "UZS"
+            price_type = "So'm"
+        elif wh_usd and float(wh_usd) > 0:
+            price = float(wh_usd)
+            currency = "USD"
+            price_type = "Opt"
+        elif ret_usd and float(ret_usd) > 0:
+            price = float(ret_usd)
+            currency = "USD"
+            price_type = "Kanal"
+        elif ret_uzs and float(ret_uzs) > 0:
+            price = float(ret_uzs)
+            currency = "UZS"
+            price_type = "So'm"
+
+        if price <= 0:
+            continue
+
+        dkey = normalize_key(f"{brand}|{(model or name).replace('+', 'plus')}")
+        if dkey in seen:
+            continue
+        seen.add(dkey)
+
+        sku = str(row.get("id") or model or f"DEL-{row.get('post_id', len(products)+1)}")
+        specs = str(row.get("specs") or "").strip()
+        dims = str(row.get("dimensions") or "").strip()
+        color = str(row.get("color") or "").strip()
+        cat = str(row.get("category") or "").strip()
+        param_parts = [p for p in [cat, specs, f"O'lcham: {dims}" if dims and dims != "Tasdiqlanmagan" else "", f"Rang: {color}" if color else ""] if p]
+        params = " | ".join(param_parts)[:260]
+
+        stock_raw = str(row.get("stock") or "Tekshirish kerak").strip()
+        stock = stock_raw if stock_raw else "Bor"
+        tg_url = str(row.get("telegram_url") or "").strip()
+        date_str = str(row.get("updated_date") or row.get("post_date") or "").strip()
+
+        products.append(
+            Product(
+                sku=sku,
+                name=name,
+                brand=brand,
+                model=model or name,
+                params=params,
+                price=price,
+                currency=currency,
+                stock=stock,
+                source="Delcom",
+                price_type=price_type,
+                date=date_str,
+                source_url=tg_url,
+            )
+        )
+
+    return products
+
+
+def merge_delcom_products(live_items: List[Product], json_items: List[Product]) -> List[Product]:
+    """
+    Merge live Telegram @delcomuz items with Delcom_Products.json without creating duplicates.
+    Matches by normalized name, brand+model, and order-independent token signature.
+    """
+    merged: List[Product] = []
+    seen_keys = set()
+
+    def _keys_for(p: Product) -> List[str]:
+        clean = strip_supplier_artifacts(p.name)
+        no_paren = re.sub(r"\([^)]*\)", " ", clean)
+        tokens = sorted(set(re.findall(r"[a-z0-9а-яё]+", no_paren.lower())))
+        keys = [normalize_key(clean.replace("+", "plus"))[:44]]
+        if p.model:
+            keys.append(normalize_key(f"{p.brand}{p.model}".replace("+", "plus"))[:44])
+            mod_toks = sorted(set(re.findall(r"[a-z0-9а-яё]+", f"{p.brand} {p.model}".lower())))
+            if len(mod_toks) >= 2:
+                keys.append("tok:" + "_".join(mod_toks))
+        if len(tokens) >= 2:
+            keys.append("tok:" + "_".join(tokens))
+        return [k for k in keys if k]
+
+    json_by_key: Dict[str, int] = {}
+    for p in json_items:
+        ks = _keys_for(p)
+        if any(k in seen_keys for k in ks):
+            continue
+        idx = len(merged)
+        merged.append(p)
+        for k in ks:
+            seen_keys.add(k)
+            json_by_key[k] = idx
+
+    for p in live_items:
+        ks = _keys_for(p)
+        matched_idx = next((json_by_key[k] for k in ks if k in json_by_key), None)
+        if matched_idx is not None:
+            cur = merged[matched_idx]
+            if (p.date or "") > (cur.date or "") and p.price > 0:
+                merged[matched_idx] = Product(
+                    sku=cur.sku,
+                    name=cur.name,
+                    brand=cur.brand or p.brand,
+                    model=cur.model or p.model,
+                    params=cur.params or p.params,
+                    price=p.price,
+                    currency=p.currency,
+                    stock=p.stock or cur.stock,
+                    source="Delcom",
+                    price_type=p.price_type,
+                    date=p.date,
+                    source_url=p.source_url or cur.source_url,
+                )
+            continue
+        if any(k in seen_keys for k in ks):
+            continue
+        merged.append(p)
+        for k in ks:
+            seen_keys.add(k)
+
+    return merged
+
+
 class CatalogStore:
     def __init__(self, state_path: str = "data/state.json") -> None:
         self.state_path = state_path
@@ -1215,6 +1396,7 @@ class CatalogStore:
         self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
         self.stale_max_days: int = int(os.environ.get("STALE_MAX_DAYS", "60"))
+        self.delcom_catalog_max_days: int = int(os.environ.get("DELCOM_CATALOG_MAX_DAYS", "185"))
         self.min_score: float = 0.55
         self.max_results: int = 5
         # Stateful per-chat / per-session memory (stores PCBuildResult or custom config items)
@@ -1298,7 +1480,7 @@ class CatalogStore:
             return None
 
     def fresh_products(self) -> List[Product]:
-        """Return only in-stock products whose price list date is within stale_max_days (Requirement #7)."""
+        """Return only in-stock products within freshness window (Delcom 6-month catalog supported)."""
         now = datetime.now(TASHKENT_TZ)
         out: List[Product] = []
         for p in self.all_products():
@@ -1309,7 +1491,8 @@ class CatalogStore:
             dt = self._parse_date(p.date)
             if dt is not None:
                 age_days = (now - dt).days
-                if age_days > self.stale_max_days:
+                max_days = max(self.stale_max_days, self.delcom_catalog_max_days) if p.source.lower() == "delcom" else self.stale_max_days
+                if age_days > max_days:
                     continue
             out.append(p)
         return out
@@ -1802,6 +1985,75 @@ class CatalogStore:
         parts = [w for w in s.split() if w and w not in FILLER_WORDS]
         return " ".join(parts).strip()
 
+    _CYR_MAP = str.maketrans({
+        "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+        "ж": "j", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+        "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+        "ф": "f", "х": "x", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sh",
+        "ы": "i", "э": "e", "ю": "yu", "я": "ya", "ъ": "", "ь": "",
+    })
+
+    @classmethod
+    def _translit(cls, s: str) -> str:
+        return s.lower().replace("кс", "x").replace("юс", "us").translate(cls._CYR_MAP)
+
+    @staticmethod
+    def _damerau_le(a: str, b: str, max_d: int) -> bool:
+        if abs(len(a) - len(b)) > max_d:
+            return False
+        if a == b:
+            return True
+        la, lb = len(a), len(b)
+        prev2 = list(range(lb + 1))
+        prev1 = [1] + [0] * lb
+        for j in range(1, lb + 1):
+            cost = 0 if a[0] == b[j - 1] else 1
+            prev1[j] = min(prev1[j - 1] + 1, prev2[j] + 1, prev2[j - 1] + cost)
+        for i in range(2, la + 1):
+            curr = [i] + [0] * lb
+            row_min = i
+            for j in range(1, lb + 1):
+                cost = 0 if a[i - 1] == b[j - 1] else 1
+                d = min(curr[j - 1] + 1, prev1[j] + 1, prev1[j - 1] + cost)
+                if a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1] and j > 1:
+                    d = min(d, prev2[j - 2] + 1)
+                curr[j] = d
+                if d < row_min:
+                    row_min = d
+            if row_min > max_d:
+                return False
+            prev2, prev1 = prev1, curr
+        return prev1[lb] <= max_d
+
+    def _fuzzy_token_matches(self, tok: str, haystack: str, compact_hay: str) -> bool:
+        """Smart Search typo-tolerant match: handles misspellings & Cyrillic/Latin while preserving exact digits."""
+        t_clean = re.sub(r"[^a-z0-9]", "", self._translit(tok))
+        if len(t_clean) < 4:
+            return False
+        if t_clean in compact_hay:
+            return True
+
+        t_digits = re.sub(r"[^0-9]", "", t_clean)
+        t_alpha = re.sub(r"[0-9]", "", t_clean)
+        max_d = 1 if len(t_clean) <= 6 else 2
+
+        words = re.findall(r"[a-z0-9]+", self._translit(haystack))
+        for w in words:
+            if len(w) < 3:
+                continue
+            if t_digits:
+                w_digits = re.sub(r"[^0-9]", "", w)
+                if w_digits != t_digits:
+                    continue
+                if t_alpha and len(t_alpha) >= 2:
+                    w_alpha = re.sub(r"[0-9]", "", w)
+                    if self._damerau_le(t_alpha, w_alpha, 1):
+                        return True
+                continue
+            if self._damerau_le(t_clean, w, max_d):
+                return True
+        return False
+
     def _token_matches(self, tok: str, haystack: str, compact_hay: str) -> bool:
         if re.search(r"\d", tok):
             esc = re.escape(tok)
@@ -1816,8 +2068,20 @@ class CatalogStore:
                 suf_c = r"(?:$|[^0-9])" if re.search(r"\d$", clean_tok) else ""
                 if re.search(pre_c + esc_c + suf_c, compact_hay, re.I):
                     return True
+            t_lat = self._translit(clean_tok)
+            if t_lat and t_lat != clean_tok and len(t_lat) >= 2:
+                esc_l = re.escape(t_lat)
+                pre_l = r"(?:^|[^0-9])" if re.match(r"^\d", t_lat) else r"(?:^|[^a-zа-яё0-9])"
+                suf_l = r"(?:$|[^0-9])" if re.search(r"\d$", t_lat) else r"(?:$|[^a-zа-яё0-9])"
+                if re.search(pre_l + esc_l + suf_l, haystack, re.I) or (len(t_lat) >= 3 and re.search(esc_l, compact_hay, re.I)):
+                    return True
             return False
-        return tok in haystack
+        if tok in haystack:
+            return True
+        t_lat = self._translit(tok)
+        if len(t_lat) >= 3 and (t_lat in haystack or t_lat in compact_hay):
+            return True
+        return False
 
     def _category_adjustment(
         self,
@@ -1861,20 +2125,20 @@ class CatalogStore:
                 return 1.12
             return 0.45
         elif category_hint == "psu":
-            if re.search(r"(блок\s+питан|power\s+supp?ll?y|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro)", txt):
+            if re.search(r"(блок\s+питан|power\s+supp?ll?y|\bpsu\b|80\s*\+|80\s*plus|litepower|hydro|fp\s*max.*(?:cf|cs|fox|fx))", txt):
                 return 1.15
             if re.search(r"\b(ups|ибп|корпус|case)\b", txt):
                 return 0.40
         elif category_hint == "case":
             if ACCESSORY_CASE_RE.search(txt):
                 return 0.25
-            if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh|apex\s+p1|fp\s*max)", txt):
+            if re.search(r"(корпус|\bcase\b|кейс|atx|tg\b|mesh|apex\s+p1|fp\s*max|diamond\s*r|wind\s*(?:shell|core)|air\s*cube)", txt):
                 return 1.12
             return 0.45
         elif category_hint == "cooler":
             if ("корпус" in txt or re.match(r"^case\b", txt)) and ("кулер" in txt or "cooler" in txt):
                 return 0.45
-            if re.search(r"(кулер|cooler|aio\s+liquid|fan)", txt):
+            if re.search(r"(кулер|cooler|aio\s+liquid|fan|pccooler|rt500|dx360|dv360)", txt):
                 return 1.12
         elif category_hint == "monitor":
             if re.search(r"(монитор|monitor|display)", txt):
@@ -1893,7 +2157,8 @@ class CatalogStore:
         cleaned_query: str = "",
         is_desktop_build: bool = False,
     ) -> float:
-        if len(compact_query) >= 4 and p.compact_model and p.compact_model == compact_query:
+        compact_lat = re.sub(r"[^a-z0-9]", "", self._translit(compact_query))
+        if len(compact_query) >= 4 and p.compact_model and (p.compact_model == compact_query or (compact_lat and p.compact_model == compact_lat)):
             adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)
             return min(1.0, 1.0 * adj)
 
@@ -1908,20 +2173,25 @@ class CatalogStore:
                 syns = HARDWARE_SYNONYMS.get(tok)
                 if syns and any(s in p.search_text for s in syns):
                     matched_w += w * 0.85
+                elif self._fuzzy_token_matches(tok, p.search_text, p.compact_text):
+                    matched_w += w * 0.84
 
         if total_w == 0:
             return 0.0
         score = matched_w / total_w
 
-        if len(compact_query) >= 4 and compact_query in p.compact_text:
+        if len(compact_query) >= 4 and (compact_query in p.compact_text or (len(compact_lat) >= 4 and compact_lat in p.compact_text)):
             score = min(1.0, score + 0.25)
 
         if requested_brands:
-            if not any(b in p.search_text for b in requested_brands):
+            if not any(b in p.search_text or re.sub(r"[^a-z0-9]", "", b) in p.compact_text for b in requested_brands):
                 score *= 0.25
 
         numeric_tokens = [t for t in tokens if re.search(r"\d", t)]
-        if numeric_tokens and not any(self._token_matches(t, p.search_text, p.compact_text) for t in numeric_tokens):
+        if numeric_tokens and not any(
+            self._token_matches(t, p.search_text, p.compact_text) or self._fuzzy_token_matches(t, p.search_text, p.compact_text)
+            for t in numeric_tokens
+        ):
             score *= 0.30
 
         adj = self._category_adjustment(p, category_hint, cleaned_query, is_desktop_build)

@@ -400,41 +400,61 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             pools["gpu"].append(make("gpu", tdp_w=tdp, min_psu_w=min_psu, tier=tier, perf=perf))
             continue
 
-        # 6) PSUs (handles R23 "POWER SUPLLY" typo and Huntkey/Cougar models)
-        if re.search(r"(блок\s+питан|power\s+supp?ll?y|litepower|hydro\s+pro|hv\s+pro|\bapx\d{3}\b|\bpf\d{3}\b|\bpl\d{3}\b|\bpq\d{3}\b|\bdk-\d{3}\b)", low) and not re.search(
-            r"(корпус|^case\b|ups|ибп|кабель|5v|12v|0\.6a|адаптер)", low
+        # 6) PSUs (handles R23 "POWER SUPLLY" typo, Huntkey/Cougar, and FP MAX CF/CS/FOX/FX series)
+        full_low = f"{low} {(p.params or '').lower()}"
+        if re.search(
+            r"(блок\s+питан|power\s+supp?ll?y|quvvat\s+blok|litepower|hydro\s+pro|hv\s+pro|"
+            r"\bapx\d{3}\b|\bpf\d{3}\b|\bpl\d{3}\b|\bpq\d{3}\b|\bdk-\d{3}\b|"
+            r"fp\s*max.*(?:cf|cs|fx|fox)|(?:cf|cs|fx-)\d{3,4})",
+            full_low,
+        ) and not re.search(
+            r"(корпус|korpus|^case\b|ups|ибп|кабель|5v|12v|0\.6a|адаптер)", low
         ):
-            m_w = re.search(r"\b(350|400|450|500|550|600|650|700|750|800|850|1000|1200|1300|1600)\s*(?:w|watt|вт)?\b", low)
+            m_w = re.search(r"\b(350|400|450|500|550|600|650|700|750|800|850|1000|1200|1300|1600)\s*(?:w|watt|вт)?\b", full_low)
             if not m_w:
-                m_w = re.search(r"\b(?:pf|pl|pq|pk|gp|apx|dk-|a|sc|gx|eco|p)(\d{3,4})\b", low)
+                m_w = re.search(r"\b(?:pf|pl|pq|pk|gp|apx|dk-|cf|cs|fx-|fox|a|sc|gx|eco|p)(\d{3,4})\b", full_low)
             if not m_w or cost_usd < 18 or cost_usd > 600:
                 continue
             watts = int(m_w.group(1))
             if watts < 350 or watts > 1600:
                 continue
-            eff = 1.5 if "platinum" in low else (1.35 if "gold" in low else (1.2 if "silver" in low else (1.1 if "bronze" in low else 1.0)))
+            eff = 1.5 if "platinum" in full_low else (1.35 if "gold" in full_low else (1.2 if "silver" in full_low else (1.1 if "bronze" in full_low else 1.0)))
             pools["psu"].append(make("psu", watts=watts, tier=(watts / 100.0) * eff, perf=watts / 25.0))
             continue
 
-        # 7) COOLERS
-        if re.search(r"(кулер|cooler)", low) and not re.search(
-            r"(корпус|^case\b|подставка|ноутбук|термопаста|вентилятор\s+для\s+корпуса|case\s+fan|рамка|брикет)", low
+        # 7) COOLERS (including PCCooler RT500/DX360/DV360/H4/X4 and R23 coolers)
+        if re.search(r"(кулер|cooler|pccooler|rt500|dx360|dv360|cr1400|greatwall\s*200|hf-662|le520|ls520)", full_low) and not re.search(
+            r"(корпус|korpus|^case\b|подставка|ноутбук|термопаста|вентилятор\s+для\s+корпуса|korpus\s+ventilyatori|case\s+fan|рамка|брикет|mini\s+fan)",
+            low,
         ):
-            if cost_usd < 6 or cost_usd > 450:
+            if cost_usd < 4 or cost_usd > 450:
                 continue
-            is_aio = bool(re.search(r"(водян|liquid|aio|240|360|lt\d{3}|ls\d{3}|lq\d{3}|panorama|poseidon)", low))
-            max_tdp = 280 if is_aio else (220 if cost_usd >= 22 else (160 if cost_usd >= 14 else 95))
+            is_aio = bool(re.search(r"(водян|liquid|aio|suyuqlik|240|360|lt\d{3}|ls\d{3}|le\d{3}|lq\d{3}|dx360|dv360|panorama|poseidon)", full_low))
+            m_tdp = re.search(r"tdp[:\s]*(\d{2,3})\s*w", full_low)
+            if m_tdp:
+                max_tdp = int(m_tdp.group(1))
+            else:
+                max_tdp = 320 if (is_aio and "360" in full_low) else (280 if is_aio else (220 if cost_usd >= 22 else (160 if cost_usd >= 11 else 95)))
             tier = (3.5 if is_aio else 1.5) + min(2.0, cost_usd / 60.0)
             pools["cooler"].append(make("cooler", is_aio=is_aio, max_tdp_w=max_tdp, tier=tier, perf=max_tdp / 10.0))
             continue
 
-        # 8) PC CASES (supports R23 "CASE ..." while excluding bundled-PSU office cases)
-        if re.search(r"(корпус|^case\b|computer\s+case|apex\s+p1|midtower|mid\s+tower)", low) and not re.search(
-            r"(модуля|пластиковый|bracket|sleeve|сумка|рюкзак|чехол|водяным\s+кулером|hdd|ssd|2\.5|3\.5|\+\s*\d+\s*w|\b\d{3}w\b|\bpsu\b|с\s+бп|блок\s+пит)", low
+        # 8) PC CASES (supports R23 "CASE ..." & FP MAX cases while excluding bundled-PSU office cases)
+        if re.search(
+            r"(корпус|korpuslar|^case\b|computer\s+case|gaming\s+case|midtower|mid\s+tower|"
+            r"fp\s*max.*(?:apex|diamond|wind\s*shell|wind\s*core|air\s*cube|g2\s*airmesh|g3\s*aircube|g5\s*(?:h\d+|ex)|z6|z9|ghost|battle)|"
+            r"deepcool\s+(?:ch|ck)\d{3}|apex\s+p1)",
+            full_low,
+        ) and not re.search(
+            r"(модуля|пластиковый|bracket|sleeve|сумка|рюкзак|чехол|водяным\s+кулером|hdd|ssd|2\.5|3\.5|\+\s*\d+\s*w|\b\d{3}w\b|\bpsu\b|с\s+бп|блок\s+пит|quvvat\s+blok)",
+            low,
         ):
             if cost_usd < 15 or cost_usd > 600:
                 continue
-            is_matx_only = bool(re.search(r"(m-atx|micro[\s\-]?atx|микро\s*атх|matx)", low))
+            has_full_atx = bool(re.search(r"(?<![m\-])(?<!micro[\s\-])(?<!mini[\s\-])\batx\b", full_low))
+            is_matx_only = (not has_full_atx) and bool(
+                re.search(r"(m-atx|micro[\s\-]?atx|микро\s*атх|matx|r2m|r4m|z6\s*mini|g2\s*air|g3\s*air|h712|wind\s*shell\s*g2\b)", full_low)
+            )
             tier = 1.0 + min(4.0, cost_usd / 45.0)
             pools["case"].append(make("case", supports_atx=not is_matx_only, tier=tier, perf=tier * 5.0))
             continue
@@ -690,9 +710,13 @@ def build_pc_for_budget(
                 psu_fits = [p for p in psus_sorted if p.watts >= req_w]
                 if not psu_fits:
                     continue
-                # Prefer reliable PSU close to required wattage (not wildly oversized)
-                psu_ideal = [p for p in psu_fits if p.watts <= req_w + 150 and p.sell_usd <= max(tower_budget * 0.08, 55.0)] or psu_fits
-                psu = min(psu_ideal, key=lambda x: (x.supplier_prio if x.sell_usd <= psu_ideal[0].sell_usd * 1.15 else 9, x.sell_usd))
+                # Prefer FP MAX / Delcom reliable PSU close to required wattage
+                psu_ideal = [p for p in psu_fits if p.watts <= req_w + 200 and p.sell_usd <= max(tower_budget * 0.10, 75.0)] or psu_fits
+                delcom_prio_psus = [p for p in psu_ideal if is_delcom_priority_case_cooler(p.product, "psu")]
+                if delcom_prio_psus:
+                    psu = min(delcom_prio_psus, key=lambda x: x.sell_usd)
+                else:
+                    psu = min(psu_ideal, key=lambda x: (x.supplier_prio if x.sell_usd <= psu_ideal[0].sell_usd * 1.15 else 9, x.sell_usd))
 
                 need_tdp = 160 if cpu.tdp_w >= 125 else 95
                 cooler_fits = [c for c in coolers_sorted if c.max_tdp_w >= need_tdp] or coolers_sorted

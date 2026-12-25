@@ -1,0 +1,43 @@
+name: Daily Delcom Channel Sync (19:00 Tashkent)
+
+on:
+  schedule:
+    # 14:00 UTC == 19:00 Asia/Tashkent (UTC+5) every day
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-delcom:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install beautifulsoup4 lxml openpyxl pillow requests
+
+      - name: Run incremental Delcom channel sync (new & edited posts only)
+        env:
+          DATA_DIR: data
+          EXCEL_OUT_DIR: data
+        run: python3 delcom_sync.py
+
+      - name: Commit updated catalog if changed
+        run: |
+          git config user.name "AIDelcom Sync Bot"
+          git config user.email "bot@delcom.uz"
+          git add data/Delcom_Products.json data/delcom_sync_state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(sync): auto-update Delcom catalog (19:00 Tashkent)"
+            git push
+          else
+            echo "No new or edited Delcom posts today."
+          fi

@@ -45,13 +45,16 @@ from catalog import (
     format_freshness_lines,
     format_int,
     format_profit_report,
+    merge_delcom_products,
     normalize_key,
     parse_age_xlsx,
+    parse_delcom_products_json,
     parse_fortpro_csv,
     parse_r23_xls_with_report,
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
+from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
 from pc_builder import (
     MAX_BUDGET_USD,
     MIN_BUDGET_USD,
@@ -243,6 +246,28 @@ def load_r23_from_disk() -> int:
         return 0
 
 
+def load_delcom_json_from_disk() -> List[Product]:
+    """Load full 6-month Delcom_Products.json catalog (DATA_DIR first, bundled_data fallback)."""
+    candidates = [
+        os.path.join(DATA_DIR, "Delcom_Products.json"),
+        os.path.join(BUNDLED_DATA_DIR, "Delcom_Products.json"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                with open(path, "rb") as f:
+                    items = parse_delcom_products_json(f.read())
+                if items:
+                    existing = store.by_source.get("delcom", [])
+                    merged = merge_delcom_products(existing, items)
+                    store.set_source_products("delcom", merged, utc_now_str())
+                    logger.info("Loaded %d Delcom products from %s (merged total: %d)", len(items), path, len(merged))
+                    return items
+            except Exception as exc:
+                logger.error("Failed parsing Delcom_Products.json %s: %s", path, exc)
+    return []
+
+
 async def sync_telegram_channel_posts(
     client: TelegramClient,
     channel: str,
@@ -266,6 +291,9 @@ async def sync_telegram_channel_posts(
                 continue
             seen.add(k)
             items.append(prod)
+        if store_key == "delcom":
+            json_items = load_delcom_json_from_disk()
+            items = merge_delcom_products(items, json_items)
         store.set_source_products(store_key, items, utc_now_str())
         logger.info("Synced %d priced products from @%s", len(items), channel)
     except Exception as exc:
@@ -334,6 +362,7 @@ async def sync_r23_remote() -> int:
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
+    load_delcom_json_from_disk()
     await sync_r23_remote()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
@@ -350,6 +379,26 @@ async def periodic_sync_loop(client: TelegramClient) -> None:
             await sync_all(client)
         except Exception as exc:
             logger.error("Periodic sync error: %s", exc)
+
+
+async def daily_delcom_1900_loop() -> None:
+    """Every day at 19:00 Asia/Tashkent (UTC+5), incrementally sync new/edited @delcomuz posts & Excel/JSON."""
+    while True:
+        wait_sec = seconds_until_next_1900_tashkent()
+        logger.info("Daily 19:00 Tashkent Delcom sync scheduled in %.0f seconds", wait_sec)
+        await asyncio.sleep(wait_sec)
+        try:
+            await asyncio.to_thread(
+                run_incremental_delcom_sync,
+                data_dir=DATA_DIR,
+                excel_out_dir=DATA_DIR,
+                store=store,
+                regenerate_excels=True,
+            )
+            if active_miniapp_ctx is not None:
+                active_miniapp_ctx.bump_version()
+        except Exception as exc:
+            logger.error("Daily 19:00 Delcom sync error: %s", exc)
 
 
 PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/")
@@ -772,6 +821,18 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         counts = await sync_all(client)
         return web.json_response({"ok": True, "counts": counts, "freshness": store.freshness_report()})
 
+    async def api_sync_delcom(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
+        res = await asyncio.to_thread(
+            run_incremental_delcom_sync,
+            data_dir=DATA_DIR,
+            excel_out_dir=DATA_DIR,
+            store=store,
+            regenerate_excels=True,
+        )
+        return web.json_response(res)
+
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
     app.router.add_get("/api/v1/products", api_v1_products)
@@ -784,6 +845,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app.router.add_post("/api/r23", api_upload_r23)
     app.router.add_get("/api/compare", api_compare)
     app.router.add_post("/api/sync", api_sync)
+    app.router.add_post("/api/sync-delcom", api_sync_delcom)
 
     miniapp_ctx = MiniAppContext(
         store=store,
@@ -809,6 +871,7 @@ async def main() -> None:
         raise SystemExit("ERROR: TG_API_ID, TG_API_HASH, and TG_SESSION must be set.")
 
     # Pre-load local baseline data immediately
+    load_delcom_json_from_disk()
     load_fortpro_from_disk()
     load_age_fallback_from_disk()
     load_r23_from_disk()
@@ -835,8 +898,9 @@ async def main() -> None:
     # Initial live sync from @delcomuz, @agecomputer, FortPro & R23
     await sync_all(client)
 
-    # Start background hourly sync
+    # Start background hourly sync & daily 19:00 Asia/Tashkent Delcom incremental sync
     sync_task = asyncio.create_task(periodic_sync_loop(client))
+    daily_1900_task = asyncio.create_task(daily_delcom_1900_loop())
 
     # --- Saved Messages Admin Commands & Manual Takeover Tracker ---
     @client.on(events.NewMessage(outgoing=True))
@@ -1073,6 +1137,7 @@ async def main() -> None:
         await client.run_until_disconnected()
     finally:
         sync_task.cancel()
+        daily_1900_task.cancel()
         await runner.cleanup()
 
 

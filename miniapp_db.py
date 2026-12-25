@@ -951,6 +951,7 @@ def build_catalog_items(
             item["model_key"] = p.model_key
             item["stock"] = p.stock
             item["date"] = p.date
+            item["telegram_url"] = p.source_url if p.source_url.startswith("http") else ""
         items.append(item)
 
     return items
