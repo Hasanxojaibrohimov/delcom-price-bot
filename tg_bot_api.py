@@ -1,0 +1,437 @@
+"""
+AIDelcom V5 — Interactive Telegram Bot API Runner (Inline Buttons & Permanent File ID Cache).
+
+Runs automatically alongside the Telethon userbot whenever TG_BOT_TOKEN is configured
+(via Railway env var OR saved inside Admin Panel Settings).
+
+Features:
+  - Zero-token single product cards with real InlineKeyboard buttons:
+      * 🛒 Buyurtma berish
+      * 📋 To'liq parametrlar
+      * 🔄 Analoglari
+      * 📤 Ulashish
+  - Disambiguation inline buttons when multiple similar models match.
+  - Permanent Bot API file_id caching (zero re-upload bandwidth, zero card re-rendering, 0 AI tokens).
+  - On-demand live UZS priced card generation via Python Pillow.
+  - Media album delivery when customer requests photos of a PC kit.
+  - Real order creation saved into MiniAppStorage + instant Admin Telegram notification.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from typing import Any, Callable, Dict, List, Optional
+
+import aiohttp
+
+from card_renderer import stamp_price_on_existing_card
+from catalog import CatalogStore, format_int
+from miniapp_db import MiniAppStorage
+from product_cards_db import ProductCardsDB
+from zero_token_search import (
+    ZeroTokenSearchEngine,
+    format_analogs_message,
+    format_full_specs_message,
+    format_product_caption,
+    format_share_message,
+)
+
+logger = logging.getLogger("delcom-bot-api")
+
+
+def build_product_inline_keyboard(product_id: str, display_name: str) -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "🛒 Buyurtma berish", "callback_data": f"order:{product_id}"},
+                {"text": "📋 To‘liq parametrlar", "callback_data": f"specs:{product_id}"},
+            ],
+            [
+                {"text": "🔄 Analoglari", "callback_data": f"analog:{product_id}"},
+                {"text": "📤 Ulashish", "callback_data": f"share:{product_id}"},
+            ],
+        ]
+    }
+
+
+def build_disambiguation_keyboard(candidates: List[Dict[str, Any]]) -> Dict[str, Any]:
+    rows = []
+    for idx, c in enumerate(candidates[:6], 1):
+        label = f"{idx}. {c['display_name'][:38]} — {format_int(c['price_uzs'])} so'm"
+        rows.append([{"text": label, "callback_data": f"pick:{c['product_id']}"}])
+    return {"inline_keyboard": rows}
+
+
+class TelegramBotAPIRunner:
+    def __init__(
+        self,
+        store: CatalogStore,
+        storage: MiniAppStorage,
+        cards_db: ProductCardsDB,
+        search_engine: ZeroTokenSearchEngine,
+        notify_admin_cb: Optional[Callable[[str], Any]] = None,
+        public_base_url: str = "",
+    ) -> None:
+        self.store = store
+        self.storage = storage
+        self.cards_db = cards_db
+        self.search_engine = search_engine
+        self.notify_admin_cb = notify_admin_cb
+        self.public_base_url = public_base_url.rstrip("/")
+        self._task: Optional[asyncio.Task] = None
+        self._offset: int = 0
+        self._awaiting_phone: Dict[int, str] = {}  # chat_id -> product_id
+        self.active = False
+        self.bot_username = ""
+
+    def _get_token(self) -> str:
+        env_tok = (os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN") or "").strip()
+        if env_tok:
+            return env_tok
+        try:
+            s = self.storage.get_settings()
+            return str(s.get("tg_bot_token") or "").strip()
+        except Exception:
+            return ""
+
+    def start(self) -> None:
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._poll_loop())
+
+    def stop(self) -> None:
+        if self._task and not self._task.done():
+            self._task.cancel()
+
+    async def _api_call(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        method: str,
+        payload: Optional[Dict[str, Any]] = None,
+        form: Optional[aiohttp.FormData] = None,
+    ) -> Optional[Dict[str, Any]]:
+        url = f"https://api.telegram.org/bot{token}/{method}"
+        try:
+            if form is not None:
+                async with session.post(url, data=form, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    return await resp.json()
+            async with session.post(url, json=payload or {}, timeout=aiohttp.ClientTimeout(total=35)) as resp:
+                return await resp.json()
+        except Exception as exc:
+            logger.debug("Bot API %s error: %s", method, exc)
+            return None
+
+    async def send_product_card(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        chat_id: int,
+        product: Dict[str, Any],
+        caption: str,
+        include_price_in_image: bool = False,
+    ) -> bool:
+        pid = product["product_id"]
+        kb = build_product_inline_keyboard(pid, product.get("display_name") or "")
+        has_card = bool(product.get("is_ready_verified")) and bool(product.get("card_path")) and os.path.exists(product["card_path"])
+
+        if not has_card:
+            # Strict rule: NEVER send unverified/wrong image — send clean text-only reply with buttons!
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {"chat_id": chat_id, "text": caption, "reply_markup": kb},
+            )
+            return True
+
+        # On-demand priced card (dynamic Pillow UZS badge)
+        if include_price_in_image:
+            live_uzs = self.search_engine.get_live_price_uzs(product)
+            priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, product["card_path"], live_uzs)
+            form = aiohttp.FormData()
+            form.add_field("chat_id", str(chat_id))
+            form.add_field("caption", caption)
+            form.add_field("reply_markup", json.dumps(kb))
+            form.add_field("photo", priced_bytes, filename=f"{pid}_priced.jpg", content_type="image/jpeg")
+            await self._api_call(session, token, "sendPhoto", form=form)
+            return True
+
+        # 1. Try cached Bot API Telegram file_id (0 upload traffic, 0 re-render, 0 AI tokens!)
+        cached_fid = (product.get("telegram_file_id") or "").strip()
+        if cached_fid:
+            res = await self._api_call(
+                session,
+                token,
+                "sendPhoto",
+                {"chat_id": chat_id, "photo": cached_fid, "caption": caption, "reply_markup": kb},
+            )
+            if res and res.get("ok"):
+                self.cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
+                return True
+
+        # 2. First-time upload -> save returned file_id permanently in SQLite!
+        with open(product["card_path"], "rb") as f:
+            img_bytes = f.read()
+        form = aiohttp.FormData()
+        form.add_field("chat_id", str(chat_id))
+        form.add_field("caption", caption)
+        form.add_field("reply_markup", json.dumps(kb))
+        form.add_field("photo", img_bytes, filename=f"{pid}.jpg", content_type="image/jpeg")
+        res = await self._api_call(session, token, "sendPhoto", form=form)
+        if res and res.get("ok"):
+            photos = (res.get("result") or {}).get("photo") or []
+            if photos:
+                new_fid = photos[-1].get("file_id") or ""
+                if new_fid:
+                    self.cards_db.save_bot_file_id(pid, new_fid)
+            return True
+
+        # Fallback text if Telegram rejected photo
+        await self._api_call(
+            session,
+            token,
+            "sendMessage",
+            {"chat_id": chat_id, "text": caption, "reply_markup": kb},
+        )
+        return False
+
+    async def _handle_callback(self, session: aiohttp.ClientSession, token: str, cb: Dict[str, Any]) -> None:
+        cb_id = cb.get("id")
+        data = str(cb.get("data") or "")
+        msg = cb.get("message") or {}
+        chat_id = int((msg.get("chat") or {}).get("id") or 0)
+        user = cb.get("from") or {}
+        if not chat_id or ":" not in data:
+            return
+
+        action, pid = data.split(":", 1)
+        prod = self.cards_db.get_by_id(pid)
+        await self._api_call(session, token, "answerCallbackQuery", {"callback_query_id": cb_id})
+        if not prod:
+            await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": "⚠️ Mahsulot bazadan topilmadi."})
+            return
+
+        live_uzs = self.search_engine.get_live_price_uzs(prod)
+        if action == "pick":
+            caption = format_product_caption(prod, live_price_uzs=live_uzs)
+            self.search_engine.last_product[f"bot:{chat_id}"] = pid
+            await self.send_product_card(session, token, chat_id, prod, caption)
+        elif action == "specs":
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {"chat_id": chat_id, "text": format_full_specs_message(prod, live_uzs)},
+            )
+        elif action == "analog":
+            analogs = self.cards_db.get_analogs(pid, limit=5)
+            kb = build_disambiguation_keyboard(analogs) if analogs else None
+            payload: Dict[str, Any] = {"chat_id": chat_id, "text": format_analogs_message(prod, analogs)}
+            if kb:
+                payload["reply_markup"] = kb
+            await self._api_call(session, token, "sendMessage", payload)
+        elif action == "share":
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {"chat_id": chat_id, "text": format_share_message(prod, live_uzs, self.public_base_url)},
+            )
+        elif action == "order":
+            self._awaiting_phone[chat_id] = pid
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": (
+                        f"🛒 Buyurtma: {prod['display_name']}\n"
+                        f"💰 Narxi: {format_int(live_uzs)} so'm\n\n"
+                        "Buyurtmani rasmiylashtirish uchun telefon raqamingizni yuboring (masalan: +998 90 123 45 67):"
+                    ),
+                },
+            )
+
+    async def _handle_message(self, session: aiohttp.ClientSession, token: str, msg: Dict[str, Any]) -> None:
+        chat = msg.get("chat") or {}
+        if chat.get("type") != "private":
+            return
+        chat_id = int(chat.get("id") or 0)
+        text = str(msg.get("text") or "").strip()
+        user = msg.get("from") or {}
+        if not chat_id or not text:
+            return
+
+        if text.startswith("/start"):
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": (
+                        "Assalomu alaykum! DELCOM aqlli qidiruv botiga xush kelibsiz.\n\n"
+                        "Istalgan mahsulot modelini yozing (masalan: TP-Link Archer AX73 yoki RTX 5060) "
+                        "— sizga tasdiqlangan rasmli kartochka, parametrlar va so'mdagi amaldagi narxni yuboraman.\n\nDELCOM"
+                    ),
+                },
+            )
+            return
+
+        # Complete pending order when user sends phone number
+        if chat_id in self._awaiting_phone:
+            digits = "".join(ch for ch in text if ch.isdigit())
+            if len(digits) >= 9:
+                pid = self._awaiting_phone.pop(chat_id)
+                prod = self.cards_db.get_by_id(pid)
+                if prod:
+                    live_uzs = self.search_engine.get_live_price_uzs(prod)
+                    order = self.storage.create_order(
+                        {
+                            "customer_name": f"{user.get('first_name', '')} {user.get('last_name', '')}".strip() or "Telegram Mijoz",
+                            "tg_user_id": str(user.get("id") or chat_id),
+                            "tg_username": str(user.get("username") or ""),
+                            "phone": text[:40],
+                            "items": [
+                                {
+                                    "id": prod["product_id"],
+                                    "name": prod["display_name"],
+                                    "category": prod["category"],
+                                    "qty": 1,
+                                    "price_uzs": live_uzs,
+                                    "price_usd": float(prod.get("price_usd") or 0),
+                                }
+                            ],
+                            "total_uzs": live_uzs,
+                            "total_usd": float(prod.get("price_usd") or 0),
+                            "usd_rate": self.store.usd_rate,
+                            "markup_percent": self.store.markup_percent,
+                            "include_assembly": False,
+                        }
+                    )
+                    await self._api_call(
+                        session,
+                        token,
+                        "sendMessage",
+                        {
+                            "chat_id": chat_id,
+                            "text": (
+                                f"✅ Buyurtmangiz qabul qilindi! (#{order['order_no']})\n\n"
+                                f"• Mahsulot: {prod['display_name']}\n"
+                                f"• Narxi: {format_int(live_uzs)} so'm\n"
+                                f"• Telefon: {text[:40]}\n\n"
+                                "Menejerimiz tez orada bog'lanadi.\n\nDELCOM"
+                            ),
+                        },
+                    )
+                    if self.notify_admin_cb:
+                        await self.notify_admin_cb(
+                            f"🛒 YANGI BUYURTMA #{order['order_no']} (Bot API)\n"
+                            f"👤 {order['customer_name']} (@{order['tg_username']})\n"
+                            f"📞 {order['phone']}\n"
+                            f"📦 {prod['display_name']} — {format_int(live_uzs)} so'm"
+                        )
+                    return
+            else:
+                self._awaiting_phone.pop(chat_id, None)
+
+        sid = f"bot:{chat_id}"
+        zt = self.search_engine.process_message(text, session_id=sid, include_admin=False, is_bot_api=True)
+
+        if zt.mode in ("single_card", "priced_card") and zt.product:
+            await self.send_product_card(
+                session,
+                token,
+                chat_id,
+                zt.product,
+                zt.caption,
+                include_price_in_image=zt.include_price_in_image,
+            )
+            return
+
+        if zt.mode == "disambiguate" and zt.candidates:
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                {
+                    "chat_id": chat_id,
+                    "text": zt.text_reply,
+                    "reply_markup": build_disambiguation_keyboard(zt.candidates),
+                },
+            )
+            return
+
+        if zt.mode == "kit_album" and zt.album_products:
+            # Send media group using cached file_ids where available
+            media = []
+            form = aiohttp.FormData()
+            form.add_field("chat_id", str(chat_id))
+            for idx, p in enumerate(zt.album_products[:10]):
+                fid = (p.get("telegram_file_id") or "").strip()
+                item_meta: Dict[str, Any] = {"type": "photo"}
+                if idx == 0:
+                    item_meta["caption"] = zt.caption
+                if fid:
+                    item_meta["media"] = fid
+                else:
+                    attach_name = f"photo_{idx}"
+                    item_meta["media"] = f"attach://{attach_name}"
+                    with open(p["card_path"], "rb") as f:
+                        form.add_field(attach_name, f.read(), filename=f"{p['product_id']}.jpg", content_type="image/jpeg")
+                media.append(item_meta)
+            form.add_field("media", json.dumps(media))
+            await self._api_call(session, token, "sendMediaGroup", form=form)
+            return
+
+        if zt.mode == "action_reply" and zt.text_reply:
+            await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": zt.text_reply})
+            return
+
+        if zt.mode == "delegate_legacy":
+            res = self.store.handle_query(text, include_admin=False, session_id=sid, record_profit=True)
+            if res.get("should_reply") and res.get("reply"):
+                await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": str(res["reply"])})
+
+    async def _poll_loop(self) -> None:
+        async with aiohttp.ClientSession() as session:
+            while True:
+                token = self._get_token()
+                if not token:
+                    self.active = False
+                    await asyncio.sleep(30)
+                    continue
+                if not self.active:
+                    me = await self._api_call(session, token, "getMe")
+                    if me and me.get("ok"):
+                        self.active = True
+                        self.bot_username = (me.get("result") or {}).get("username") or ""
+                        logger.info("Interactive Telegram Bot API listener LIVE: @%s", self.bot_username)
+                    else:
+                        await asyncio.sleep(60)
+                        continue
+                try:
+                    updates = await self._api_call(
+                        session,
+                        token,
+                        "getUpdates",
+                        {"offset": self._offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]},
+                    )
+                    if updates and updates.get("ok"):
+                        for upd in updates.get("result") or []:
+                            self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+                            if "callback_query" in upd:
+                                await self._handle_callback(session, token, upd["callback_query"])
+                            elif "message" in upd:
+                                await self._handle_message(session, token, upd["message"])
+                    else:
+                        await asyncio.sleep(5)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    logger.debug("Bot API poll error: %s", exc)
+                    await asyncio.sleep(5)

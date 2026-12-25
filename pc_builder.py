@@ -1191,14 +1191,35 @@ def format_customer_build(
     build: PCBuildResult,
     currency_display: str = "UZS",
     usd_rate: float = 12250.0,
+    want_table: bool = False,
 ) -> str:
     """
     Customer-facing reply: strictly UZS-only selling prices by default (or configured mode),
-    compatibility check, ZERO supplier/cost/profit leaks.
+    optional Python table mode, compatibility check, ZERO supplier/cost/profit leaks.
     """
     role_title = ROLE_TITLES_UZ.get(build.role, ROLE_TITLES_UZ["universal"])
     periph_label = _peripherals_summary(build.with_monitor, build.with_keyboard, build.with_mouse)
     mode = str(currency_display or "UZS").strip().lower()
+
+    if want_table:
+        from exporters import format_uzs_table
+
+        rows = [
+            {
+                "slot": SLOT_LABELS_UZ.get(slot, slot.upper()),
+                "name": strip_supplier_artifacts(part.product.name),
+                "qty": qty,
+                "unit_uzs": part.sell_uzs,
+                "total_uzs": part.sell_uzs * qty,
+            }
+            for slot, part, qty in build.parts
+        ]
+        footer = (
+            f"✅ Moslik tekshirildi: {' • '.join(build.compatibility_notes)}\n"
+            "✅ Barcha qismlar mavjud\n"
+            "📄 Excel yoki PDF yuklab olish uchun «excel» yoki «pdf» deb yozing."
+        )
+        return format_uzs_table(rows, title=f"{role_title} konfiguratsiya ({periph_label})", footer=footer)
 
     lines: List[str] = []
     if build.change_notes:
@@ -1237,9 +1258,9 @@ def format_customer_build(
     lines.append("✅ Barcha qismlar mavjud")
 
     if mode == "uzs":
-        lines.append("\n💡 Xohlasangiz «1 mln arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «kuchliroq variant» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+        lines.append("\n💡 Xohlasangiz «1 mln arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «jadval», «excel», «pdf» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
     else:
-        lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «kuchliroq variant» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
+        lines.append("\n💡 Xohlasangiz «100$ arzonlashtir», «RAM 32GB qil», «RTX 5060 qo'y», «jadval», «excel», «pdf» yoki «narxsiz tashlab ber» deb yozishingiz mumkin.")
     return "\n".join(lines)
 
 

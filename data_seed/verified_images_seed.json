@@ -1,0 +1,902 @@
+{
+  "м_планка_для_плинтов150_парная_19_3u": {
+    "product_id": "card_2e3966c15240",
+    "display_name": "М Планка для плинтов150 парная 19\" 3U",
+    "image_url": "https://cdn4.telesco.pe/file/RGqrQfv9jXbXfqrTBqUbuovRBnILvkCuBDIQiERF3qsDFBIQ77RzBk0YmLxshIpPED5L6OvmhrgHzz5YMOEgDlbNaDZxLGr5GeRgJWzDNz7rPi9pvzfFiahIR5rjvIyiZ7-FdNvxEGNaPxkR4_R-JVb3iPt372rmiKqrtNMH3zhH8tsWCYIMWrcKZNzTCJpL6wH8BcpRfDk3wZtesK0C9gdHTZgrqrZMoNNdbUsX9Hhbi7Cnkyzq7duFThhlPP8DJmznucOfbm4j5tp2nS9ja0wGBt7CuiS61v1EIois2kFUCn5lH3-urHfZUhJs7SpANsK5AF5fbaPH-BqNR1ug9A.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28572,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "tp_archer_tx35u_plus": {
+    "product_id": "card_7ace7c80fdac",
+    "display_name": "TP Archer TX35U Plus",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/18109306/2a0000019e23a81baaa960082d39d92e97cc/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "tplink_tp_link_archer_tx30u_plus": {
+    "product_id": "card_478b1b95ed67",
+    "display_name": "TP-Link Archer TX30U PLUS",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/16445215/2a0000019c359bcc7cbc2ecd092344ce246b/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "tp_archer_t4u_plus": {
+    "product_id": "card_8b28cc2b3a4b",
+    "display_name": "TP Archer T4U Plus",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/1883514/2a000001919b7aa38fce4c138bdc8bfa17c5/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.86,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "hp_prelude_backpack_15_6": {
+    "product_id": "card_744f640544f4",
+    "display_name": "HP Prelude Backpack 15.6",
+    "image_url": "https://cdn4.telesco.pe/file/DGt_Dbefd6tTF0cJ-YYIAEpzmH46lnLtw-70kCX_XtDb7l2oXoCAbpS0smVTSPe4eQA6cIedLS2ggMYq-7yXHdOck3nhCHyTtkM9tIN7K-MtCVWAqBGtepHkIH3iFaUWLGlLXbIkPUwi1yto-qgG0a3SR6pkpKWOnH3L6p4_kl_uC0xlH7-gJaQyNl1d7ABuwzHdtARIbgWqG8Sr8GHdoltI2LivQINzfDz7xvvSPs7z5tL3T02oKL1mk4q8_q6bpREmpT5YGiQ7-4sIUpkfjQWhnKvUytBjauaBAdf79LXrFichYLETnGM8rKFZzQLgfpihBKaUThOfiIRSPbiNug.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28825,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "tp_archer_ax1500": {
+    "product_id": "card_b85f0a3d15a2",
+    "display_name": "TP Archer AX1500",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/15339463/img_id5522101361232244807.jpeg/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "tp_archer_ax72": {
+    "product_id": "card_c76a8071f4c3",
+    "display_name": "TP Archer AX72",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/12222123/2a0000018c2988e137f9ad40ef79399075bd/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "case_fsp_cut593p_white": {
+    "product_id": "card_96f7b2a40d46",
+    "display_name": "Case FSP CUT593P (White)",
+    "image_url": "https://cdn4.telesco.pe/file/hBD8098QzbbHkSSomfKN6aD0y1qX0bPLoD-f6u7224Um-PVFg6OPrFh1NZ24nxv1Y97iAhA9g2o98_izE6f0LaC8ZD0CkW87VLQL5HD7fO9zVq-H20FyzXP5gihMYo8Wu29aLwZ72dYvvNW_igGm4Rx0Sero97xKBj2wf-JDAtfMycTrN1Pancb45_zPfxWk90oryfPDi5n568FBsAzechDEF69uG7fd9IAUjpbNY5owfxjiy6JRqXScoo3TVAuJrSXWTdcmA9v2K3vwwymZ6Iir95z2K999Jt9oIoSySKO89s3xB8zhP2oG2PVIt9ogWPKKwMoSI5XkYB1WunaPpQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28796,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "samsung_24_lc24rg50fzi_curved_gaming_monitor_va_144hz_4mc_fhd_1920x1080_hdmi_dp_black": {
+    "product_id": "card_9056520d6abc",
+    "display_name": "Samsung - 24\" LC24RG50FZI Curved Gaming Monitor, VA, 144Hz, 4mc, FHD (1920x1080), HDMI, DP, Black",
+    "image_url": "https://cdn4.telesco.pe/file/GTNUhVtmY8phxUdsHqdiiCxiOtqbUUYwiWcN1Q7xpUfUkQRLslpdaR8xz_1a6U2yEss-pMzOYyodo6DIq9pAiTrLvSPuov45I5RAzb3sVYrQr4n49Z3wEowzzEq74RzYCPAifZHmHne0RyIGn5w3nWDiKuc2bZ_Y9C4h4N0ezrYKEFs3_RDpkzuroMd1iPRzjWoNqtY0atZaNzN93zPDF-KmecArFcGKZlCQLHoxXYuCgqWFcyO4JWqKkoMDxQHJyCLsYw34P2JlNz5Sbc2YjxEi6RAFhgOBUHKvRQMqcojKVb87965lfIpADXDhHZKq9sGWTkSigKeww-moWUNKXg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28677,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "view_380_tg_argb_snow": {
+    "product_id": "card_1adc45e35cdb",
+    "display_name": "View 380 TG ARGB Snow",
+    "image_url": "https://cdn4.telesco.pe/file/gOAqNuV81rgRlBWDArBrnoUSw88KcQX52-SNNViKrUA72DHJLmaJQPl9Ll_IPCy-gdNFH-Pl4w3gUDXnb8AXSWzY4iMkW0WW9cFMcIWHoCqQM6lt5C2cNbhD3cAfI09V_xxJNmd7G_bifRnk0W3ah3z6ogQi9Ggo8xERk9_Dy2CMbGNGp6DTiOq8tw4J4emo3gwYYr0csE2Gj4BiVlnGvvDTsklPRsEfWLHtpnCzwRYbuOFpuUs02adH_PM5gTP55zigc13aNOo97YUqIWU-xOBj0HBo6hVMdHBSL5ZSN8TIf_o-2WyayDo_9JmxGEYMsmdMTr5GFHxlzYUq8Yg_xw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29114,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "tplink_tp_link_archer_be450": {
+    "product_id": "card_78ce2b5bdf19",
+    "display_name": "TP-Link Archer BE450 %",
+    "image_url": "https://avatars.mds.yandex.net/get-mpic/14297415/2a0000019b781e27a80fe153107ae5e436da/orig",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:avatars.mds.yandex.net"
+  },
+  "asus_a32_plus_tg_argb_black_90dc00s0_b19000": {
+    "product_id": "card_b8cdb0727f22",
+    "display_name": "Корпус - ASUS A32 PLUS TG ARGB BLACK (90DC00S0-B19000)",
+    "image_url": "https://cdn4.telesco.pe/file/VchTSuXYMTmAHnlJIgFEs1jZFsI4dC37SHx3WqfZLEISq8lnDthbh0Dvf6LDLdWgGmTiiziAUQESUoce7yHSf9KQgZYpP1H8E5qktY7ayEc5j2nDBcYiFr24gJX37E1m9hsTkYLHVAZRq2YWJOwspV0UbTTBUuVOfkoGLHWvJxp25zaKVYBBWU8Fb54MP8BDw8zetyNO8EoQXaSBJnNtAPBjh_MZekkGkbAZ3kFO2WqbhAl5FJ_usCGJoo-k7BaOaUrKF0PBrF5Jrt38I_LeB2Chcp7exyuCo22RQ0f1v0t47W2946vqkLN4iOUEsjytFu2IUkKdtAF8LOQBn9BtFA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29299,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lg_27_27g411b_ultragear_monitor_ips_1mc_144hz_fhd_1920_x_1080_hdmi_display_port_nvidia_g_sync_am": {
+    "product_id": "card_375d851095e9",
+    "display_name": "LG - 27\" 27G411B UltraGear Monitor, IPS, 1mc, 144Hz, FHD (1920 x 1080), HDMI+Display Port, NVIDIA® G-SYNC®, AMD FreeSync™, Black (27G411B-B.ADG)",
+    "image_url": "https://cdn4.telesco.pe/file/lTgg8xz9VWNxFHKzU5Qd3pvG7FHmpAHLC90cb37VPQ9VXdOipALfTrqAE_XnRvlXu2_7_KtiJiQ5fq8FkM5buRRs-xAOMJMGf6qIzj9CB1zbtbT2O2EXV-bWyJCZ2T1FZbbZVCuEbQuJNwM5JLRAeUKq6KhIFzkteO43DofK9_RUzO-4W1vL6n7My6LTj0CsfZCMHYeN6sao74E6bfAB6H2fHEaMci6JN2B3Ihh7CgaKBmHBopJdW6rQVVqxqNXZ3DEaCJhlJ41hDtGvO6ENGozJ7CAJSVQnvm0jYaPsS87QajLPcY-zwfl3WLfsC6wLjk1652O7-ETcRRBzjtD2ig.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29056,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_25_g25f2a_gaming_monitor_ips_240hz_1mc_fhd_1920x1080_has_hdmi_displayport_speaker_black": {
+    "product_id": "card_bdaf265c2b5c",
+    "display_name": "Gigabyte - 25\" G25F2A Gaming Monitor, IPS, 240hz, 1mc, FHD (1920x1080), HAS, HDMI, DisplayPort, Speaker, Black",
+    "image_url": "https://cdn4.telesco.pe/file/E7D6mg5l2qTcN6lLO9oxEiZbIOS3XzUNcCv1sJkdwf2SHpjkL41wmsVbCNLTtR-rdK2gnPujzJqPJgqBaIhNLeu0LVXqDmmYaiYWCLy_wJv-ABSb3FLhBR_LS77_wiXnUP4PNvrK1AgRb2BQXtSN5Fdb_IvqNwXdyJyIc0cVdgiHnUEBLP6d5Z5dUQoEv5F1HYxuw19ieSf4m9JWl6SACCX33HDVA_zdmdxmKYWHowwQe3tADfO1pJ9elC38NWA_0B_QeXGFAUytt7UXZInXgg0DprTTj-vHRMCKmWk5x4nws8SIdcDBsfsDoDBwk_w5HDnkC8SezX2UPS1c1u5sUA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28634,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_prime_ap304_tg_argb_black_90dc0110_b19000": {
+    "product_id": "card_7112d04dfaae",
+    "display_name": "Корпус - ASUS PRIME AP304 TG ARGB BLACK (90DC0110-B19000)",
+    "image_url": "https://cdn4.telesco.pe/file/cr53IN1yj5YhlwJFE2OyBdtNWfQ22YKI9ipo7lB9g59UIc3kUl_mw-GrU9mtWIX6ZCLR487zeH3aaWJtoCXmoXMwlGcdh0xT2XQlhO397ZWmh2fSc7e0zd1hJT3C7-p3tODpZ2elTfGm0gfFd72KIXLdxa2WW1z6GnDsSaRXg5SLh2UYgd8bhAqr8SWJri9MPQQ5w5LiXfG1p4XKAW8qcTpiTNYFH9lgShYuA7zumo9Dl0d73q9Rw_Kh8_2mcVT2-TpIpV5RgcoVptKTaVIS2hDM3lFRaC0et6XoKKVCa4htHVolDMjhBXSBecX6ONJ6jW1jOAVqJF4jo3_oVqmzxQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29295,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "epson_l3210_a4_струйное_мфу_15стр_мин_5760x1440dpi_4краски_usb2_0_3_месяц_гарантия": {
+    "product_id": "card_f87618b9dfb0",
+    "display_name": "Epson L3210 (A4, струйное МФУ, 15стр/мин, 5760x1440dpi, 4краски, USB2.0) (3 месяц гарантия)",
+    "image_url": "https://cdn4.telesco.pe/file/Zwp4y96AqCp-85HJWmJidrb5thodqrSo3qIhcFmobuLJureOiEHdK13T9vwOMRRY-Iqpd0chE_LdzMeOyMroZqES32xpvKLUBtwj_zltu6rS5zXXVdBMJXUG9P7-nPWAP3CPzW5HXTdvUXUwRCOyS6fthVqbUIOvkqXgfzErYIFTiYvlxIDDcwjzDMFnnZaYIQlM3C6coe2fkS03bGN7I5ekN7AKK_bnEhKtD056ZbQiP3ntBjkNyrS50OOINTQmz0mEs8QYqh2rawJUxHzX5sjxjmlJe4pIhq0AWX06qn-RXMO9t7n-OSBw5inh3aq5Z4dwxdixFPNlNgJ0qsdowQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27823,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "samsung_24_ls24f430uaixci_s4_s43gc_led_monitor_ips_100hz_5mc_fhd_1920x1080_hdmi_type_c_black_мар": {
+    "product_id": "card_5ee1c1275007",
+    "display_name": "Samsung - 24\" LS24F430UAIXCI S4 S43GC LED Monitor, IPS, 100Hz, 5mc, FHD (1920x1080), HDMI, Type C, Black (маркировка)",
+    "image_url": "https://cdn4.telesco.pe/file/hgyPsPGoqtvvGWIPiUhqQRYRzyYb5cuwo2b3lQEKb51nUURFX2yxW7yPeupQJLIwCgA5ynQ3Eaq1E56WNDAVOrQpagNf-Ju6BVvRD37AtmFaluoFNLh1E6-SGMKtDdLOtqx9CnMkAIQVJm3qlAchg6z4aMgjuZ0y4cpzbNrqJ8q7z4z9QKwOjBJ3hOlpQaUtsNJECnvAp1-UYEIB-fF0riARWndFT4WC8vqMRFiTblfS6bjtuNTyqmhVsQidPVuWSw0NScbqq-pMHhRljW7A0WiAHBAvtrd3FayQouxtQOzUM4toxRizIp_AMx-DrEf0_QllZAC3ccqe2QCZ4I_uQg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28684,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_27_s2725hsm_gaming_monitor_ips_144hz_1mc_fhd_1920x1080_hdmi_dp_audio_pivot_white": {
+    "product_id": "card_6003d0764d7e",
+    "display_name": "Dell - 27\" S2725HSM Gaming Monitor, IPS, 144Hz, 1mc, FHD (1920x1080), HDMI, DP, Audio, Pivot, White",
+    "image_url": "https://cdn4.telesco.pe/file/Ey9DwSMFFtaYPYcRvUupfXLIspLe1IiTB39DjxFw7yWKPPj-F-CGjzXHoV5VQ81R6e-buJJ-uN5rYPT6BaB4ahIfOE5Grsof87Gaw_vg873aVxanc5h2_BzeOVa_T9m3LzBmJanpOQuDflm0i4KQ5vKoNyDxYDfbBJ10NIfyFl357fOeYZXZy5IoS3cKsl_RoNyvLPo-6Lx8RrmXjSbOo3AcMhi41X00y1tkNAJEJWiEQqKSwObBUw4leyKJJ9MrygJ8G_6wnc2jYunnBxsIAhf7zsCLjCq31p50wkq2tBZO_NswNLURTpktDo-S2quzAyWzUXzEWc4ozw9JDqikrQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29101,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_27_s2726hs_gaming_monitor_ips_165hz_1mc_fhd_1920x1080_hdmi_dp_audio_pivot_white": {
+    "product_id": "card_95b11649ba5b",
+    "display_name": "Dell - 27\" S2726HS Gaming Monitor, IPS, 165Hz, 1mc, FHD (1920x1080), HDMI, DP, Audio, Pivot, White",
+    "image_url": "https://cdn4.telesco.pe/file/ojHMDecpR5-KReRTVZEvGewE0e__xZ-FaPrqb3xamVF3lIHYAl8GLOwL1mzPl2pQYpn2fHC-73FZYMJSx_TPPLeX6XY2pZ-2fghBWBksiJr30GUlhC9zT2DMiJlpm3D4pDnfWbOFwiOICSOkGC0dYLDserKJoBSSSBWaIfSNmi85qxBGy6R8trwh7j76loqE4t2OcuJUJ3pUK9seLz5f37m3k1zfSM5WllRp3rwcpCIy17fb6oG_2opfUpBRkn7d3mbjWYk4uw8aIrJ-DQZWCAdQhl_y-ddWWhtVNzT_HPk8cgtD_9Qlu3vxLGxZXiaCVQRRo-rFagEXJCdhPo071A.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29102,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_laser_mfp_137fnw_4zb84a_a4_21стр_мин_128mb_lcd_лазерное_мфу_usb2_0_fax_wifi_ethernet": {
+    "product_id": "card_bc30e8bb1813",
+    "display_name": "HP - Laser MFP 137fnw <4ZB84A> (A4, 21стр/мин, 128Mb, LCD, лазерное МФУ, USB2.0,fax, WiFi, Ethernet)",
+    "image_url": "https://cdn4.telesco.pe/file/Dohyo0zKe7zr-sXPTEybzVIXldk8mvJdicuqEgCGyqjZTZOMRSnt0nugaripEXVQ5VSaSn0_VhfzCYoVRNYuj1DuH5kZQdvq5dfbabG0phn47y9CealGZcf9lAVVNzD99ArOim_yCzFGqs-SlNq6lzDmtNDdFWgodDHgXfGeRCc_LoC_sqkci6047TQQChB49WoDhLPBgMZ1e22JR5MBHmiDDSV6JqWAxTFiKgsKyE6FptVXZxRTS_rKHphySiQZQ3b8sKRvGc7xptWiIQ3DAHfI-1bHG_-Brl3DUBe6pHvLj2AUBj6BxC0JFfi6jMF4ITfuTZIjnb0WAgy-UWZRTA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29176,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_alienware_27_aw2726dl_gaming_monitor_ips_280hz_0_5mc_qhd_2560_x_1440_hdmi_dp_pivot_swivel_b": {
+    "product_id": "card_4906ca4207b9",
+    "display_name": "Dell Alienware - 27\" AW2726DL Gaming Monitor, IPS, 280Hz, 0,5mc, QHD (2560 x 1440), HDMI, DP, Pivot, Swivel, Black",
+    "image_url": "https://cdn4.telesco.pe/file/vlGNGyE9atQWkHQW7QvTAbDyGk0J4Za1Vkfg7YKjtU21-rcHpLXGZ3u4uHBuYP2yQXtIQwm1XZJUQR3EnpzBlacn4mWYsM7WjKTevxyog7vSicm1Rfm31A9FcPXwu3Op3aE_KsE8_9yrdUjHeM8j8XbOXvy5cz4Qbq9n2CgHf-ROgr_Dcef4NhUPTLZkTKliMptdDTGVQ8GY8-q8EXQBX12af82DuwbhEJ00UCQ0t16EendHuyoL9Mi69Jjq2soy1ChFexrDIsTGVrh8zJPRrbfN17-AeFZ_wNI6cTySPGCNQeXLr3wpHELbelOX7IMTQ7fdOHSvETWtTRM4XDE4vA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29030,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lg_25_25g550b_ultragear_gaming_monitor_ips_1mc_300hz_fhd_1920_1080_hdmi_display_port_nvidea_g_sy": {
+    "product_id": "card_2cae464ee406",
+    "display_name": "LG - 25\" 25G550B UltraGear Gaming Monitor, IPS, 1mc, 300Hz, FHD (1920×1080), HDMI+Display Port, Nvidea G-SYNC, AMD FreeSync, Pivot, HDR400, Black (25G550B-B.ADG)",
+    "image_url": "https://cdn4.telesco.pe/file/LpuhVSWA2OYfQK0UuEQ7T6TIK4U9yfu_rrRA-FBG80yatFhVItOgimD0aqGnk-kQpDHShocjJxiyo6Ua8XIvDba6hK2k5IqJn1yejbuFKR7wPDMfzTPSFGcOjU8hoNC3SRkFCmj9Q63DE5vJ5m50Rrn6NJ-inFqY-aG8s19Kdh5n82w5f1VkrimYNwNGlFe0ApsICglXOEyeb-uqkMLErcupUHXppHbd0w5hhuV4NioXsinT7dDijZZD41WI67vWLIkDnVCIhqgNZD50YDOHuju5x9KOeLiYdKCQvh0KXWLgFvP6LlFeEwS__6xJ7aoA9LwXOa0CC1f75TkF9y-7Qw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29057,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_alienware_25_aw2525hm_gaming_monitor_fast_ips_320hz_0_5mc_fhd_1920_x_1080_hdmi_dp_pivot_swi": {
+    "product_id": "card_005a87645ad6",
+    "display_name": "Dell Alienware - 25\" AW2525HM Gaming Monitor, Fast IPS, 320Hz, 0,5mc, FHD (1920 x 1080), HDMI, DP, Pivot, Swivel, Black",
+    "image_url": "https://cdn4.telesco.pe/file/Xq69gvBY4L3ucBgXHdJwJT3VxobGWOVabAPRwMyFuCiCDs2oIU4VduL0-nX295Gt-vNSRzh6N8XLlfKtg92N3ZRONZFwd3Kw2fXm3Fvl9U2cybK7Dhkipou5uREYi7-eqfR4H_QRdI9rFTgEnfU7VPlsGBYQgVZoLdL-4CDLsDYbt8PVd9AfHZzHdX9tIxI-AVEveJvA7qdBNXpJZ5DKqa3FhoopM52P10mWIWflYz74xU9SGRwoNJdzcaSb5IjpWDkDkVnZCuvGiSifmhaunS4rBqV37ORv1mi2Ed53Yte4mw-zBNxQT4Ok5rP8fpoFrHIgXvk-Bhny9yCSdFjfJQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28701,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "tp_archer_nx200": {
+    "product_id": "card_f19437f90709",
+    "display_name": "TP Archer NX200",
+    "image_url": "https://www.regard.ru/api/site/cacheimg/goods/6652896/1200",
+    "image_source": "supplier_catalog",
+    "tg_channel": "",
+    "tg_msg_id": null,
+    "score": 0.9,
+    "notes": "verified:supplier_catalog:regard.ru"
+  },
+  "gigabyte_34_g34wqc2_ek_curved_monitor_ips_200hz_1mc_uwqhd_3440x1440_hdmi_displayport_black": {
+    "product_id": "card_0e80c32f5fa9",
+    "display_name": "Gigabyte - 34\" G34WQC2 EK Curved Monitor, IPS, 200hz, 1mc, UWQHD(3440x1440), HDMI, DisplayPort, Black",
+    "image_url": "https://cdn4.telesco.pe/file/SWkGW74crtuKPSCZSY81HQV-aLAglPbaexfZoX979DLxWdC5Y4E-_F2oWXQOHrb7oZdJ-crnZwlRo5J8n81B4cFM8Os6jzsgToswa_Hc3DfeDIH4b38Dgq7IVzXlw6OgaO0UUg5_F-kHPZeZnP1iyEq5ltCNNH2wLC4Uwa87AIMi9Sbmw_0n16fF9vl4r2WB6_p0M5-qSZbbUi0XNwY-Qqwyn_wQmaakXnsjc7f1wxyu42--jx8iH8Hh8Hhd11YAO2NH9x67InUKgKT7kRerwatqea0Qzxb6uuOGd8z6h5evc1GpWc8R-c_0Cc2_cW-sdAcjQSpcvZabDRwZxfRH0A.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28640,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_27_s2725qs_plus_4k_monitor_ips_120hz_4mc_uhd_3840_x_2160_hdmi_dp_pivot_swivel_audio_silver": {
+    "product_id": "card_f3330f62c93e",
+    "display_name": "Dell - 27\" S2725QS PLUS 4K Monitor, IPS, 120Hz, 4mc, UHD(3840 x 2160), HDMI, DP, Pivot, Swivel, Audio, Silver",
+    "image_url": "https://cdn4.telesco.pe/file/oLYZufReN3PGrLpig0qhfg1OB_GmBlXjyRh3M4-_6WZ3GAGMSAu36_6XesJu_0iHA1yVNLcSbMEsaqTXBHmzyHArt1JIQJ0gbdSzRG0dCIhGbLx8mdR2wdwTK4yc4t1iNieIYJGWc5bVoa1V31ruJT32PL8zAbev3R33PLVh57c0zLpCkWiPgAANbP5976Zz9t7QsPdNHPpw4YhO5_DV-n-U-O2KvLY9IRjJ5HjoPGht3Ynt6vyyMznFjZitYh-dwE2zYIpbHQ1KXekq3l4tib1vJ6dV1njQ9Ps3VSp1jneeO6qEzwJ2cP0mJLk31qPph5pOz0gXcfNNiI0DyFbXPw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28705,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_color_laser_mfp_178nw_4zb96a_a4_18стр_мин_128mb_lcd_мфу_сетевой_usb2_0_wifi": {
+    "product_id": "card_81d6672973de",
+    "display_name": "HP - Color Laser MFP 178nw <4ZB96A> (A4, 18стр/мин, 128Mb, LCD, МФУ, сетевой, USB2.0, WiFi)",
+    "image_url": "https://cdn4.telesco.pe/file/lhshYU2pWDfjOlPXugvHqXI-NzciGuinkefkcMU0wW1X_Hz8X3S-KsYYdtH0KJI3UK2D-YETxqlRrBnC5njzgYgNUrfSDv7EVSXWjUQTdsYYBnJfvXQJD15H5orhVM8dxDjJr2XmgDjrVq2jq_CKA_TyBA46N_qbOIEeJfEwhbZ0buFYCjeMy6I_QPk4T39zXarAGzHq-sdD4D0dS1Z3F-d83cjeNPsHJp5IKnxYMD-co1RY873Rox1ku-nf1_UdDoJS1EHmy7rMtiQiagvCjAI4_JbHmt-vLyLURGJk27Op04He04kN3ltqx6gkUJPaIRcrfxGNZZ0Px07_XnzaEQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29181,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_aspire_lite_al15_36p_intel_core_i3_n350_ddr4_8gb_ssd_128gb_15_6_fhd_ips_intel_uhd_graphics_": {
+    "product_id": "card_3f3405efbc90",
+    "display_name": "Acer Aspire Lite AL15-36P (Intel Core i3-N350/ DDR4 8GB/ SSD 128GB/ 15.6\" FHD IPS/ Intel UHD Graphics/ Win11/ RU) Silver (NX.DE2AA.001)",
+    "image_url": "https://cdn4.telesco.pe/file/XfN4xa8p6yYUHQQ1Y4IOgAuBF7M7vGOltU3KXPz9CIc1dvsOylyahSBqIX-Z6uCBvbbIjKYu0hJfOheJh9HNBa_VJc8tvbHsovjMVWQkUwBUGsfmDFhvAo-EUVkCoLSDSEw2Yzbz8bebmDWCI4jZX1QpEurqoUa9G4aUzGrzHiWyja8f24n0swNMipqlneur-h-fWyNDk4kHpqS3xw0elmdtik9_0qrgoY0LVWavJU0jM7zLUZ6D2VDYD0K8omQ_AJY1WOHHyMRZ94tI-hejvOGQwkZVn2bWsZ543rQExanI5hwrsN8pYZzlPovqwaY1d3J0vTIs1FKwQD05xHkbig.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29119,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_v15_g4_amn_amd_atlon_silver_7120u_ddr5_8gb_ssd_256gb_15_6_fhd_integrated_amd_radeon_610m_": {
+    "product_id": "card_70c7dec2c0d5",
+    "display_name": "Lenovo V15 G4 AMN (AMD Atlon Silver-7120U/ DDR5 8GB/ SSD 256GB/ 15.6\" FHD/ Integrated AMD Radeon™ 610M Graphics/ NoOS/ RU) Black (82YU0044SA) (распродажа)",
+    "image_url": "https://cdn4.telesco.pe/file/I2zGEQ3pxlauK5vo1RAMj6Ywpx9_hLgUiPM2ReWm0e4kRgs4yY_3J2RJxBLEbpoqq8eyKVZjAcVawM5rZAWoHm8M7HKRYBjzeGfWLYl0IwVePN0q2Efwrh8Qjn3Xoq9VM9gTboWlslyED51dSguZcS1Bxow-DxvYriGaQkLdCVXlrQGx78oaZUEOmUCbQmD3w7711JtM8bUBNngFwHS50AUizT42xA8ZXUN8zXVO5q3Ic-zHp2ZQ1gjVS5Rmo7xdlDx2EngGjtdd8UZf5UTfkxuuN2o4rP8ht1f-CZwkhNAcp18FY0nwrGMOYMdJWMdIS8r_mFieuomx2B9l8znYdA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28801,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_omnibook_3_14_hy0028ca_amd_athlon_silver_10_ddr5_8gb_ssd_256gb_14_wuxga_2k_integrated_amd_rad": {
+    "product_id": "card_6ba0668e2a38",
+    "display_name": "HP Omnibook 3 14-hy0028ca (AMD Athlon Silver 10/ DDR5 8GB/ SSD 256GB/ 14 WUXGA 2K/ Integrated AMD Radeon™ 610M Graphics/ Win11H/ RU) Black (D8XS4UA)",
+    "image_url": "https://cdn4.telesco.pe/file/fK7qRIl_zh7R1ggty_k4oondmyAPg_1HCXdUTr7JYFEdCTaxl9PwdRNTLRgiXYmVLWpAYZx4H1E6JnQEmIty00qAB9n_WOHGxr5L0JglEJ5JcM3aKdODqXqkg9ztvJT00GZ4wKkohgk65-25QxfHJL0p-XqbT29h_ZvyFrqX4bE_U-1ir4y-WQN0DAu7IKSwXnAjxKRFRgE4F8BEPVAaq-y6OKlG1zlxwq8kxCsMH4kZlunkkbr5sJwkPEitDRGYjSmzNG3G2Lqrf9bHkXp_mVS0OsLAkLYP85rHDs_gNvQLFXddLZthltL6_eRlVPUurFj1sid3RktveXptJLUNnA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28814,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "canon_i_sensys_mf463dw_ii_a4_1gb_40_стр_мин_лаз_мфу_lcd_dadf_двуст_печать_usb_2_0_сетевой_wifi": {
+    "product_id": "card_b75ac948b64e",
+    "display_name": "Canon i-SENSYS MF463dw II (A4, 1Gb, 40 стр/мин, лаз.МФУ, LCD, DADF, двуст. печать, USB 2.0, сетевой, WiFi)",
+    "image_url": "https://cdn4.telesco.pe/file/LkAaGszsMbhLHUzU3Nu49XA58Vbbl9fySO4fMJG2TkJlvPMPXPKldB4gYr82-a_4XoubxNji4oz2IaDprCLpIbmmnktGA8K60QM2PoYsLUQTCXABk6P-7K7xGwQjA6-lznXyEBXZ6ZntZvDbwicjP8nhaBslAmV2ljIBX52I4YTQjKE0vX1QHckgrF-oFhAWgWwdz0ybvSmdRl3hxsuW8s-X8OZWVuE3QEOW5J-HUEn4HATeg-8xPZ1Qi0oSrZhGXUMUOI58mPvLsLtjEJFKIIoapu3GO7Hj6eU3kWcA5S7FKvlXdk3_yzRoMsIkuG9ODldyoBQhPy5q3LrshfWv9w.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28203,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_27_go27q24a_ek_gaming_monitor_qd_oled_240hz_0_03mc_qhd_2560х1440_hdmi_displayport_black": {
+    "product_id": "card_525564c5367c",
+    "display_name": "Gigabyte - 27\" GO27Q24A EK Gaming Monitor, QD-OLED, 240hz, 0,03mc, QHD (2560х1440), HDMI, DisplayPort, Black",
+    "image_url": "https://cdn4.telesco.pe/file/t12ySUG4weIVhPLVlGSf1RW8aBXGFaaDOI6Yt4vMz_7Wmv58pfM_2pQCNpcylobzFt9WMSoU4GPEghB6JphJ4vqObMc6NWo_WFANSYuQ_VIAEQ2jDmGJP_ZI2dFx65LGOersPdd-jh6rditKnJ1-b1JS_CdE_AmHTIzygh04EqkRCm7h_ltqjX0_VKJvpbuizoq1N16ypYVHgnF-YYLULb3usEnU7DsF55gmMsxy1iuk-KNHSlt7CEK3l0ALomsvmRL6hTZegpyJ-McJy8oEyttGvgQZYvMo_Mymt-80ffyH4llSr_v-34DXwnecaOKatCHKmBzpnGMkpZt6CS2Jsg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28643,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_15_fc0198nia_1r4_amd_atlon_silver_7120u_ddr5_8gb_ssd_512gb_15_6_fhd_integrated_amd_radeon_610": {
+    "product_id": "card_c4ac69a68885",
+    "display_name": "HP 15-fc0198nia (1R4) (AMD Atlon Silver-7120U/ DDR5 8GB/ SSD 512GB/ 15.6\" FHD/ Integrated AMD Radeon™ 610M Graphics/ NoOS/ RU) Silver (D01R4EA)",
+    "image_url": "https://cdn4.telesco.pe/file/J0BUarcryK_5IuBtpt8omSWLscLFUhO6MoiIuhogWMQvl4ufGzJEzaBLUdxcautw8i51FwN6zGR65YEuO_wzKratocqPS5NRKB52rgMXsBfH9P0tH-u6fbtO7eqJlCI9SyA1KrwhR3OzwCDMFKxyiQp97DbbYiohCwA1C4uszbu7wkKk41XXwzFsT51eHfi9nbFYIkppH2uYtn1rB0xinkLM_75APNMlcFsvAYTHtGXJZ49ItCal70eGNVzIr1QCSMFtFYrZbsdnZ5eqCZMgj_ylm-xMwGIUBv0P-j13GWJR9YJZcRrwCjOjWzgV5Rg5fpku5l-dkiVm6ybdbcQCPw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28415,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_v100_intel_n100_ddr4_8gb_ssd_256gb_23_8_fhd_intel_uhd_graphics_no_dvd_key_mouse_noos_ru_c": {
+    "product_id": "card_7c597619027a",
+    "display_name": "Lenovo V100 (Intel N100/ DDR4 8GB/ SSD 256GB/ 23,8\" FHD/ Intel UHD Graphics/ No DVD/ key + mouse/ NoOS/ RU) Cloud Grey (13BE0016GP)",
+    "image_url": "https://cdn4.telesco.pe/file/uP1KpKH4J5hEzlQHuFot_QcraFKtIy2OWSPh9cDUOWn_Nwa-JcYa_2lXNwSf6G8Fg2RvedVKz1Ho00t9JtGfycpw1pRkv7PxUz4KgVmiu6joo6C1S5odo817X95IELA6pPgpl5RrkR79F1zZaZpygQeGep1eppKfLDIkbWZKTb8e3yV1K4wWZC0hatMPgi6Tn4KY-7zG55_R8Z1lyZm4t_k4Wmnk53CR2mVaVhsKVD1S0Gh_5NpA4DWu_fEyUoQEdMGKLd2tBq3123JIza94GFdmOUZrTrxEaT8war7UO9gKjkJYlR4M_A7F6dJ_dW9X6aBGLdwNg21cWWIKnVJdsA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28992,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "palit_12gb_geforce_rtx3060_infinity_2_gddr7_128bit_3_dp_hdmi_ne63060u19k9_pg190l": {
+    "product_id": "card_69af3d66465a",
+    "display_name": "Palit - 12GB GeForce RTX3060 INFINITY 2 GDDR7 128bit 3-DP HDMI (NE63060U19K9-PG190L)",
+    "image_url": "https://cdn4.telesco.pe/file/HiNqI0cbhRuyIBEYYTlLu4hQGv6PVpQP5_1vQuPaMAkPI6QezukVyZ_t_xiyj-QNfv94Ztd2mNVmtGazzNMF5iQttgfwsSrUwR1B2oAuJX_X5MjnEMtNp1IDOHAP1jWzaMw8gNl2zxvrYxQMQGg7plc3UnH14wsyIAYaKsIXB9FwF35ahrlXXW-eGcyI8muN4UI5HZoUz7NNVm9Ia8IP46qh2w5dIyRmmB8VREuSlc-WkLEY6MxqrmKibto-tIFUKRxANovXGs4lUz9peHyNLnS1IKX5F2YFz9P01ByONIyqi-0wnMMD8nBTUiK2cNhwEcMpremswxKwdaSv88NQVw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29002,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_omnibook_3_16_by0299nr_7e9_amd_ryzen_3_30_ddr5_8gb_ssd_512gb_16_wuxga_ips_touch_integrated_am": {
+    "product_id": "card_3b5c96d3d047",
+    "display_name": "HP OmniBook 3 16-by0299nr (7E9) (AMD Ryzen 3-30/ DDR5 8GB/ SSD 512GB/ 16\" WUXGA IPS Touch/ Integrated AMD Radeon 610M/ Win11/ Eng) Glacier Silver (D57E9UA)",
+    "image_url": "https://cdn4.telesco.pe/file/sD1kccRqpNXIDRHylKTfgM5finjda_sJ_7nBAD7uMb1-3xPa3KIRsRaG_D2hjCPndmNdVrINixyITVi7K9KLt6-7msphnakqZFQiziegy8KppPjHjhst88s2kDwNZzkJUaLeUEAwALFhlfKjYKxyFtRsJ-O9YcD19K6f4mM_Rr8JfP5N8gOYlNg1q768Cb7XkJeGYEiWTZxp_F7NWiuPyO7jcaGwy_aYN4yygJE7ftDsbdesC6vDyMnChy_11pEI02RLhU_IIijGb3Oy1wIduVupQx1X0pkw9B9q7kAONeT5JsPmpKl-qEV7XJILw8Sx0AsUMjFNQRZu7UaGnquoiQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29047,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_a100_intel_n100_ddr4_8gb_ssd_512gb_23_8_fhd_intel_uhd_graphics_no_dvd_key_mouse_noos_ru_c": {
+    "product_id": "card_705429ad71f5",
+    "display_name": "Lenovo A100 (Intel N100/ DDR4 8GB/ SSD 512GB/ 23,8\" FHD/ Intel UHD Graphics/ No DVD/ key + mouse/ NoOS/ RU) Cloud Grey (F0J60071LK)",
+    "image_url": "https://cdn4.telesco.pe/file/gCZ-O7jbEbNe6YY8XZpeSQI-bYKK9wkDSKPFQofqknzcWZM09WFbiWdHjsUass4CUO2F45du-lc4PvlN0yGj5Ydzlhotje_4ua8hl6vT6kuQjSzvkAF4wQrl6U3xzPisUM2ms7ECxEPvUKIR7PEN1CNlMYvQxzfBDKCNb_QbsMCJ2zMbvbQv6EJ7gPbkwRxroD5odVXJxlFQIBFF1EUDk1d88UH9Ewupl0QvJzFtsCCWzAotuOkwkmckvZwAHuyrvFYPrF9JBk-2jqjrDrYnUKJ9Gq81GMeyIMhPfPk262zvfU7TafCjcPCTO8n59AZs3red4mNT_XmeXOOqgfcjtw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28081,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_aspire_lite_al16_54p_intel_core_i3_1305u_ddr5_8gb_ssd_512gb_16_wuxga_ips_intel_uhd_graphics": {
+    "product_id": "card_9d256676f923",
+    "display_name": "Acer Aspire Lite AL16-54P (Intel Core i3-1305U/ DDR5 8GB/ SSD 512GB/ 16\" WUXGA IPS/ Intel UHD Graphics/ NoOS/ RU) Silver (NX.D75EM.004)",
+    "image_url": "https://cdn4.telesco.pe/file/RxTXnsbqYCZhAzslZuRxKponPJiNiDV5yasNAAp93NlK7pml9W8ONAM5CigaBM5qLpyrSFQiojUSIKXc13veJ-4ZeAuVPlPzQAZ0Kp73z-r6FP7MIQ-A4B5uAkw9-hp2RP24Da821vEL7GDz8ImJTKgRrEww2YTV9VGYBusTbbsqPz0wWSwwBiOdQfwQvO_FVWvtZ0XoDj2PeyeGMBePf_rIVCPq-L3TD9enOVGVghkYbC2LrdFrurlVI3PZSjSgW-ihpYAVMQl6tfCb9IevJyurYdCKnyLeuNAd8OprrYxPVmbTf8-YxaFuS4jOQz1PU1qYhuf9BG5QkzHZjdjmlA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28408,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_ideapad_slim_3_intel_core_i3_1315u_ddr5_8gb_ssd_512gb_15_6_fhd_integrated_intel_uhd_graph": {
+    "product_id": "card_1f4b4523cb21",
+    "display_name": "Lenovo IdeaPad Slim 3 (Intel Core i3-1315U/ DDR5 8GB/ SSD 512GB/ 15,6\" FHD/ Integrated Intel UHD Graphics/ Backlit/ NoOS/ RU) Arctic Grey (82X700LQIN)",
+    "image_url": "https://cdn4.telesco.pe/file/CcdLlTxqyLTzc_fauXSajObmhPW3Cwi6nLsCuZFWop05G0A_Pq6Ed0tL4j67-kY6pCwKVbOcWhFV8vzQKo_YlbAZWrz7CpX2vjBp3YNL841EJP0DHavIm_y85WdD3SJCORL8Wiyo0FAUXw7Gwuo0B9ayk1Fl71EVbP3FVR9yoUD-zgomZx6s7ZXCu4fBfHl-FbQmdBvB07uyHLDajZbEsyt1W56TcuPrSB3hMpRIhN7bjaKVbbMHV_Yd66f9DahmEQ28hKSihXtxD4qfcUEvvpw4qIhjEVt0cK5dPGzMqCX4E_vNz5g5l7CY9dT0_8NIeDDDPtJ6ouCGq1GlWmtY7w.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28797,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_34_s3425dw_plus_curved_monitor_va_120hz_4mc_wqhd_3440x1440_hdmi_dp_type_c_usb_hub_audio_sil": {
+    "product_id": "card_d2727e951ab7",
+    "display_name": "Dell - 34\" S3425DW PLUS Curved Monitor, VA, 120Hz, 4mc, WQHD(3440x1440), HDMI, DP, Type-C, USB-HUB, Audio, Silver",
+    "image_url": "https://cdn4.telesco.pe/file/BnBtvubYf6Os996OQjIN5IV40W2GYiRX5IaxqKURmcyaZgzZb17XKF0NhjiAoF-8ARVmQUdZbSj-sYwxX7nRRD9oG5AxQ0acz1sJkv_8eOgrBX_LQigJURPu7df-y_7C-qzcsKQNlbTA5jZY-d6r4W1wx5cZpg1mdxYuSE801WF9gwzjPcXgBln7ax3iUaoaMg-uie6q2QRypGeLDxln4iuoY1Gj5OX_PNkwUgMlyOubTmSUr8uCA2zHIaIZliPo3oATq9YEDQXnHFauMQ8v2XRrTc_25D9VClxfRkNxVNAfX5QzG143lOfFXXpiHHVIZWtiwj3o9Ejj9zK8iUFVKg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29032,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_200_g2i_5l0_intel_core_3_100u_ddr5_8gb_ssd_512gb_16_wuxga_ips_intel_uhd_graphics_noos_en_iron": {
+    "product_id": "card_02403a05fba4",
+    "display_name": "HP 200 G2i (5L0) (Intel Core 3-100U/ DDR5 8GB/ SSD 512GB/ 16\" WUXGA IPS/ Intel UHD Graphics/ NoOS/ EN) Iron Gray (DV5L0AT)",
+    "image_url": "https://cdn4.telesco.pe/file/lIYSOc6M8_LKjds_tRn8D1LTnQmOCTe2bEbe042-4NUWmW8hngR7gASCItmBE5htsVd0l4g46Zvt1MvFNYvvfQn2d4iEC7F1_OP57oqAkdy-i_aWtDitsT-kpx3LiGG2oyVgVYxffHkIqdVwtiindt9HvAiv2KNtvPzWgpIcXWOgImbz7bPRcNDbwSOgt-LA8jzvUm7UeIdPoWSllp4zL1uhaR91JGNrpqRa-1912kNgTuqJbC1SlOZFS6fCJ099uA58l2F2vjSOjL38dfYHi49BMyprls-vD3Dd8AX2gzk6xvTozeBoC4iCfbNBF6dcuk7yGNe5jKtEMFx6KWNoKw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29083,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_v15_g4_abp_amd_ryzen_5_5625u_ddr4_8gb_ssd_256gb_15_6_fhd_ips_integrated_amd_radeon_graphi": {
+    "product_id": "card_a95eed2bf593",
+    "display_name": "Lenovo V15 G4 ABP (AMD Ryzen 5-5625U/ DDR4 8GB/ SSD 256GB/ 15.6 FHD IPS/ Integrated AMD Radeon Graphics/ NoOS/ RU) Black (82YY006KRU)",
+    "image_url": "https://cdn4.telesco.pe/file/OTIRyVOKTT9GqUqA6wZjWxfbTeiKHUO1dN8UwNqJtEIe489x1QDHIqI7FW-bocvqfof6A0a9XazpSWb9W82BJPdPm1fwHGOiCSsW1ACo1V8a966KdYNATvW0lTmIOnbcZdC_kF1btXlr7UOW50PEbcQ61UXfj1HpH3d_aaMcWxcRK3DCB6lCx3QCnBEykcjQNw3fkA2py6nWPPsfRXvdyhTa--EzbltpGuxIsIGjO7TeNa-8n69xRApC7GrIkrxn8W6X8l34xrgYAiLI4CRN_wSGPUYxT70Irow0x1C2NIAgcOhIXm6qX9qnkQJYZ5kj-bXnYGWcbky4BA9CvIxL4w.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28189,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_extensa_15_intel_core_i3_1315u_ddr5_16gb_ssd_256gb_15_6_fhd_ips_intel_uhd_graphics_noos_ru_": {
+    "product_id": "card_94a755767b42",
+    "display_name": "Acer Extensa 15 (Intel Core i3-1315U/ DDR5 16GB/ SSD 256GB/ 15,6\" FHD IPS/ Intel UHD Graphics/ NoOS/ RU) Silver (NX.EJCEP.007)",
+    "image_url": "https://cdn4.telesco.pe/file/jLO-iJcjd7qKF6NcUIyzoi2Z-ROqK6NpTfKFuMo5edMA9MVxRhRWxbu74qq3IoQzRqAHprg1wAoadSR7a7FP-qYs8ttgpmdhKVeN7kmRvplBbWhvmNJY5HCg9e6AIRh4cTkM52LRGxnDD1OGmqH7dpwt06PezNZ3ggdUcjBZ6vEFkp8kD3c9ECqUyaEWHGxF9A_dO8i1qz2xC5WNb9pms0LD_Ck9nuULwFO9XbS_DrP5vCfdj6AILOkNbbgAU1UgtvGcwWczBgFtVkUBJocDsgphkgSkgogFo5pAtKDnVpSzJfaESuxKBWUBuxT3BgwygIWpFIMem6sGmgqBdnK-Pg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29122,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_color_laserjet_pro_3303sdw_499m6a_a4_25_стр_мин_512mb_lcd_usb2_0_сетевой_двусторонняя_печать": {
+    "product_id": "card_cb395dbdc24a",
+    "display_name": "HP - Color LaserJet Pro 3303sdw <499M6A> (A4, 25 стр/мин, 512Mb, LCD, USB2.0, сетевой, двусторонняя печать)",
+    "image_url": "https://cdn4.telesco.pe/file/jWNjTPz7tTjEtpM42_TEjJCxeyYwXi_oyEKxFiTJ_l3n7PvQ5lkZ17cAdMdTQew8WGHsXbqdSB2vGwuTb98_IHXVLARFCT4M3jeWTt7UDYJ0VY9KrLmu-ACvGEwh9b5plnw3Mru5zcSRmTLDq4-umkeqkNdADo01adNRrnQVB_GRghzPCGKqyHMhxAdy62RxNXYQAH8NJp_1JWHzQiDbUPL3SjBCJWthxc-Lk2osnSvzjpFH6uCIYs9ppgHy0SX_TrdnJIILgH6rDbFBavApBVQjq-pACuJ-D4nhglJpO4CAhDIYeRVyk55vqHM5AqNhCgS-mqsptZ8xl_Nr2AYI8g.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29183,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "palit_8gb_geforce_rtx5060_infinity_2_oc_gddr7_128bit_3_dp_hdmi_ne75060v19p1_gb2051l": {
+    "product_id": "card_7a72d7f5aeb6",
+    "display_name": "Palit - 8GB GeForce RTX5060 INFINITY 2 OC GDDR7 128bit 3-DP HDMI (NE75060V19P1-GB2051L)",
+    "image_url": "https://cdn4.telesco.pe/file/ExREjHQLLnFXi9C7EYttTcRhYUV4_DPZ-Gq9yOpcvuzlBwppfSZ9beq5vwTo_cCY28UkHnwyF2n65fPOrg1_6kkZptoCuvHQsGWAGGYKOn7x0vgS2giyaM1lvSGqw1vXRcTL1gYygviBZxhwOPQtDGPJpWF-WefA5AlMmvgYX9vxRne9dg3SBIA7Yqhvqp1iY_nBv_rrFDHUGevqaA75OiUr4uoY6ZYlhbKt8ldFfdwyeEbXBmWQ8DSzqqj4zL_i7C9EPaSB3-sIZzusOTMN47A8XOTDEJ44iG14o5pHTYpe0QH5XBIsHs4lWfix6XVHRSFsb6YFpTVkwANDbjVenQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29005,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_aspire_lite_al15_49p_amd_ryzen_5_7430u_ddr4_8gb_ssd_512gb_15_6_fhd_ips_integrated_amd_radeo": {
+    "product_id": "card_23d335c6f116",
+    "display_name": "Acer Aspire Lite AL15-49P (AMD Ryzen 5-7430U/ DDR4 8GB/ SSD 512GB/ 15.6 FHD IPS/ Integrated AMD Radeon Graphics/ NoOS/ RU) Silver (NX.DT8ER.001)",
+    "image_url": "https://cdn4.telesco.pe/file/JoTWPg8JqREo3yj8FvXAdU2JUlXYLrmhaBPKFncoil0Y4TOHAEQmoj93ADJxExoobkB9nyK2JG345R1PE9EQK1hFqnVWYFVn5vybLwy7M0BBvbmRjM45op-L57ldDFJiNB5dHSVZ3QDIKW-IB-1LVWzGbKZITVjl_n6ar7ZylZJEX88GF4U1VGm0UX3bKZL_CK0I6zqoc7Ic_o93aMft8w4xhj33z4dNYv0GoXgxA9tE1BShzSoPqzb76aogDsbeI59vmat3-fr7z0-ipkbpvcvJm6v0wEWDQbE-SBjlV7PoW5ohHb0SYga_QR8a5M2AQMh2Fv3c9_h4DpC1B2Uefw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29126,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_go_15_amd_ryzen_5_40_ddr5_8gb_ssd_512gb_15_6_fhd_ips_amd_radeon_610m_noos_ru_black": {
+    "product_id": "card_008650d86698",
+    "display_name": "ASUS Vivobook Go 15 (AMD Ryzen 5-40/ DDR5 8GB/ SSD 512GB/ 15.6\" FHD IPS/ AMD Radeon 610M/ NoOS/ RU) Black (90NB0ZR2-M06XE0 / E1504FA-BQ2783)",
+    "image_url": "https://cdn4.telesco.pe/file/hLM5SwEJilbevyI85XeDqogYH-oG9GkzNEp888iulCzd5TcZQHOIEfEkyJEflr7hQNlDc3iKxqvaX4gGMTqA5zIpqhP6aGOkZ9iXG8MKB7zOvROvkb8S_pjXN_16j2_O6nbNXbpHdL954r_Mcfb8SzDYzCMEPRNhK552hik06Vr9xlHElkKPslRuJAosMG8DbslN6mZ9mIqL-6nqLz7I_VlfpoxkZviwotuSzk6ixRAjFa8EFyNAsmtSg3wN2EU9kyUGO9izmWxrxrr1U2ryDYMu7NmZIjO0ABHV3co4xwDdItO9JcI88Ev8oXyXIKTzlG8oEZE2HeUhdhzDuorxxQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27739,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_ideapad_slim_3_amd_ryzen_5_40_ddr5_8gb_ssd_512gb_15_6_fhd_ips_integrated_amd_radeon_graph": {
+    "product_id": "card_9d5c52ac45e5",
+    "display_name": "Lenovo IdeaPad Slim 3 (AMD Ryzen 5-40/ DDR5 8GB/ SSD 512GB/ 15.6 FHD IPS/ Integrated AMD Radeon Graphics/ Win11H/ RU) Arctic Grey (82XQ01SJRK)",
+    "image_url": "https://cdn4.telesco.pe/file/OfAtu14r8CNdYz3R_-EEn2iPRUVoaamm5bukpjTOVFB9zWf94LGapJ96l2wA7K9IaPb-BRSZlWfp7yko3M8xyrEP1GZxEwUOtnQnTLmNJ41iLDfEiM1NNPHz5KktvLyg-hksSxiZprwC_9jfWITofLBazo7_OHLCrtQpAs7KKwz70P7yFn-AS4l6IyurGbl-I2UyrZftmcJzSboyLllCZwWEzLbg1iRQZBw2_v7Pi8-WshAaFsv6C3y5c8gWLCGKDNbAqSj2vi3gnuV93pPYDBWSQYltJoluIuvUfqjvLgSO9qj_yEdSOy7jHt3ovPwLMIUMnC9GJMsleB7rAuL8hw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28326,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_rog_cronox_gr801_curve_tg_argb_black_90dc00t0_b09030": {
+    "product_id": "card_f2460f798a57",
+    "display_name": "Корпус - ASUS ROG CRONOX GR801 CURVE TG ARGB BLACK (90DC00T0-B09030)",
+    "image_url": "https://cdn4.telesco.pe/file/GXDauYEcmncigq0Opqozn8GThPFzz1c8qlzZzG6aCr9Lu5IEiUqi-P0ZhUrPslJs6dbyAwKR4LcYGtJeQsNlx-aJ5yfSFV5CPdxVZuLPANXbu-I7JarkvJqE8q9gLTmrr31GGHyl_1OC40uQVRxntdlrdTl3gVK31lT7l9J5Ld2mFhiPlPqqnbAUqK98YnROwCI7hXiiFkI6MyUQUUuvDgOm9Qaxi8m6iQV8X7ZJtu_9u2vzYDxeE_7RpBwe-0ZpEF1DXTIpGH1G8HyuLe3yUkFoBH-HUNKxUhyb0VzaqQB6Q6re_AJVd_T10diunstwplbqEP3sFgDXE0d6cOClow.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29292,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_27_aorus_elite_fo27q24g_ek_gaming_monitor_woled_240hz_0_03mc_qhd_2560_х_1440_hdmi_displ": {
+    "product_id": "card_d09522b2a903",
+    "display_name": "Gigabyte - 27\" AORUS Elite FO27Q24G EK Gaming Monitor, WOLED, 240hz, 0,03mc, QHD (2560 х 1440), HDMI, DisplayPort, Type C, USB, Black",
+    "image_url": "https://cdn4.telesco.pe/file/LOqOylUVOStzAlzeCa5t6ATCD8gSiVgBMEjFleWQyFWJ9zCuQPA9kA-I6MK842JyzQe7wUBaSri5TmScv6R3kMRBzfpXaGzQU1y_rPftBgcQ6Hoa8nRym-nRKhVyj4fL2W3U_2HI15A42-n4I4yVwiukMcU4p-veJAE6rKdgRq4fSvuXmJQsHKMf-AOC-3mqQUr_LKnKnfPJ600fIgTVgexMNSfg1EyQ9DddQqa2CMacVbETr6lhRRI0HIajuxFjKSBdFtzu1aOn9SZgUemcEvae6PRgAWPEhUrZ7Er98kfsf8k0SHotl8ZdtFRxQcruk7On9YS5l4PAvMFOSbo-5g.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28649,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_15_fd1023nq_76l_intel_core_5_120u_ddr4_8gb_ssd_512gb_15_6_fhd_intel_uhd_graphics_noos_ru_silv": {
+    "product_id": "card_8eca61757158",
+    "display_name": "HP 15-fd1023nq (76L) (Intel Core 5-120U/ DDR4 8GB/ SSD 512GB/ 15.6\" FHD/ Intel UHD Graphics/ NoOS/ RU) Silver (D76L0EA)",
+    "image_url": "https://cdn4.telesco.pe/file/rjI09uef4ZOs1XtaQXju6CWpZ6thagu5KV1WIfD0CFwcpjMdZZIkEWsMrSJunvcNANzfQnJOvO1zaIVymN20MxNobdy_Zw__uVGsqph0vAgl0_lDNgRhXgMa1tZ-P2x7w6WbzlJvnDYNdFBjl5MafGgd-EHXRSia18iTX99lFd12gXuIVKtuzGH58Q2_DMFm-1BUk8lGX00Pp8Tue-RuVmsjH95-88azCH7rPpSiRQyNcCjzEHYaBV3XV34vev-yzqmylUb4PWDbhj_wE33qGUX9UIOOf2xn7pG-S42Q_FNFOQzYE2l-P6YLBi_JupKkPd00EDdWp3MiGM05ONTw-Q.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28817,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_color_laserjet_pro_mfp_4303dw_5hh65a_a4_33стр_мин_512mb_lcd_лазерное_мфу_usb2_0_сетевой_двуст": {
+    "product_id": "card_b8ea7ac88a48",
+    "display_name": "HP - Color LaserJet Pro MFP 4303dw <5HH65A> (A4, 33стр/мин, 512Mb, LCD, лазерное МФУ, USB2.0, сетевой, двуст.печать)",
+    "image_url": "https://cdn4.telesco.pe/file/eAyx-0rA-hzFRJNeeWZHTgnH0XxLFpdtOD5ZrOQGjRVbIvB2LfxczoXU8tYyjHyT3pjZ5rthG73TQge1sLygii70cE5aaQ8j3zdlNeaqxVtUb_g5Xx1RBaIEXx-bfjvomk2VsLpnC1wO-U69bIYUnl_eKieAeXBVgSbOaSbeCphz3FLGjwyDwgT4eKrLFQdsCezKxIVcha3OCt0sLcmerulgN6oak5VN8uUYws2Cqjy53E0Z8hbPO14mSpluQDOMcjep1OkUzaXZ5H3sOcJ4kfk3XTWxCK9egmH4njeSnnrKtDgiBIZ5vx4ZpN3o-h3ZJqmdrD5QDbl9qsQJQgo8ag.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29184,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_extensa_15_amd_ryzen_5_7430u_ddr4_16gb_ssd_512gb_15_6_fhd_ips_integrated_amd_radeon_graphic": {
+    "product_id": "card_a6b2769438d4",
+    "display_name": "Acer Extensa 15 (AMD Ryzen 5-7430U/ DDR4 16GB/ SSD 512GB/ 15.6 FHD IPS/ Integrated AMD Radeon Graphics/ NoOS/ RU) Silver (NX.EL5EP.001)",
+    "image_url": "https://cdn4.telesco.pe/file/mHRbT7B_-necj7O2MUlw-iWrBoWehrHbVh1M9ez6DbwxrfMZy-9RPkWeu-gask1c4PVCI_6fwjhUpm0gAn6rVDr2QixICi1A-qTx0QedOGBcwvEFepoIhvr2OfZ7sI7g6X6VM5_YhAx9aqAb0KpJabp_ErY2lbaGxDwG9G_dTYXDyqUop8DT3R8LHvgfLg4DJaX51rknEQmkWCAOWI91bD2BOgyoV1y4sAe2cuw16-EvfHq2qwm93X9HL-hjSA7C6btqu6IIjlPbOoBbE0xnNNLR7Czv6JB0G0zNnaS2RSlHEGegAf4pdnBR_BdNX99d86-7M8T8KuHFdV9rBuWu-Q.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29127,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_aspire_lite_al15_54p_intel_core_ultra_5_115u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_intel_uhd_grap": {
+    "product_id": "card_b224f142fa71",
+    "display_name": "Acer Aspire Lite AL15-54P (Intel Core Ultra 5-115U/ DDR5 8GB/ SSD 512GB/ 15,6\" FHD IPS/ Intel UHD Graphics/ NoOS/ RU) Silver (NX.DTGEM.001)",
+    "image_url": "https://cdn4.telesco.pe/file/OWvhfMrv0TavTssIrE7EwQytwvVAOqjinf0zuw3hb5llehtVWc76sf3ivsiDfe3t17vFUnWKJuX28f45KKscMEktDFT4Ha2hrRgNqSFlss-q844uPlF9_6jIUACF_CtoIcai2l__hLsjECsyQBFCJu4LWazgCdfhY8Odot-qmvHz5mXpNOYV0KBD69YQzPJ_o07HOb9dqVhjssTOh5xP0y8LtGV8H-Ueg2n_rjZjrebWfmmSEkvbBXI2_gjmwH7c6VsbdL3MofaTetoQyna83yCqK1WyPQfkGbrp80SJTK3Rdi_vRQb4KuNQliVoRI3cUKTILsF2RtXy2PEb2lS7nA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29123,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "dell_alienware_25_aw2524hf_gaming_monitor_fast_ips_500hz_1mc_fhd_1920x1080_hdmi_dp_usb_hub_pivot": {
+    "product_id": "card_85992123bd63",
+    "display_name": "Dell Alienware - 25\" AW2524HF Gaming Monitor, Fast IPS, 500Hz, 1mc, FHD (1920x1080), HDMI, DP, USB Hub, Pivot, Black",
+    "image_url": "https://cdn4.telesco.pe/file/TREQog1uobKpaL1cC9gDNkOCGZCqhFvrNLDNepSs3Pnj59I1lbVl2dwNO2wXqHhqZroFgiIUTGaOsQyMbBetcaOWnZYJZDKaec3n2bp5zdf7qn7YdGeaHULdSjD6gEEZHpWkjwGV2KPv6YpqoaX3GU_n6g5haT3zB70VtdKQPJVOFcA7GQv1UZ0UF72Ekaw-1d8OJqGgMGZSs-3OYFKKxMIBXsPx7xrydptpLN6D0Nc2z12idqDTkK-D4S-eRAvZifvLaHeKxWymDAsWEMDw6bDjk65JKcqyFjqOh0GlzggG9ZHO1_IY3sSfKpvGJgnAU4MFG68RYqlDukla0sJEDQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29105,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_x1504ma_intel_core_5_320_ddr5_8gb_ssd_256gb_15_6_fhd_ips_intel_iris_xe_graphics_wi": {
+    "product_id": "card_130f3d696cbc",
+    "display_name": "ASUS Vivobook X1504MA (Intel Core 5-320/ DDR5 8GB/ SSD 256GB/ 15,6\" FHD IPS/ Intel Iris Xe graphics/ Win11H/ RU) Quiet Blue (90NB17I1-M014A0 / F1504MA-BQ642)",
+    "image_url": "https://cdn4.telesco.pe/file/O5EWsd1e7N-x7matexuTOa5alnCtYj5DoPuH6tDnEAOuOMZqAGw_K-mJlSSknedBtbfYaJ2wAB3fjpnsHYQCFM716-yb4ggaap_RCbiTwgrzFs7QZzT3Stu_SyyvfJj8nIoTNKkE3UWnUck29H6_cJXPscifqJXCs4Z3rD4xxLRHlUOyuXKd5oCdFD7ywpit9Emyf5oTUKV80ecqmjrftScrRcO2Wea0PA9tMrZ7vBKQPqOVraPSNnUNToEALjhKC6p5fYyNOWu7dtUXXYidibw2NeeENMlNlu7dvG9X5WkAUHJUGxRfX9eMeuUwYOFHToT58oHaCpFstBKd5X8xrQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28237,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_ai_15_fd2104tu_mg6_intel_core_ultra_5_225u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_intel_integrated_g": {
+    "product_id": "card_07f59e71c9a9",
+    "display_name": "HP AI 15-fd2104tu (MG6) (Intel Core Ultra 5-225U/ DDR5 8GB/ SSD 512GB/ 15.6\" FHD IPS/ Intel Integrated Graphics/ NoOS/ RU) Silver (D2MG6PA)",
+    "image_url": "https://cdn4.telesco.pe/file/B3ZuzaK4LaDJPyr3MrYJomgZRfINrHnZAyUyB-mCcvaZZwEqwTxEw3uhNrn5Nqwg2CfgNAAByGZavFd8z2zpAsjWUAa6UZyw2jGbNL3t3tA6pS0DfpoqvBzA_uFwXS4x8vkdsP4nXRduZvwCJ3REzZH7DzMQPGkbVJ3ugdAMNw8EZm92T2XqP1o1lPOhkE5ZOKpFIJ1PaF7wRDc-R65cu6LvEO4piVrr4KHZ7ryr6YSRJzzBS7hOgsQiyMovpnje6kn1hxYS1Xshy6KddD2o6ZLbDt2EItxKoOX8UjPl3BduzKwgMe7Ngblq-l26z0c3qcaTKSdXqolhe7Lt62268Q.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28946,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_15_fc0074nia_1qy_amd_ryzen_7_7730u_ddr4_8gb_ssd_512gb_15_6_fhd_ips_integrated_amd_radeon_grap": {
+    "product_id": "card_032c7a990c39",
+    "display_name": "HP 15-fc0074nia (1QY) (AMD Ryzen 7-7730U/ DDR4 8GB/ SSD 512GB/ 15.6 FHD IPS/ Integrated AMD Radeon Graphics/ Backlit/ NoOS/ RU) Silver (D01QYEA)",
+    "image_url": "https://cdn4.telesco.pe/file/Aeu5cOY1ycXfCz0CMJ5Gc6Uk6zDdoUl2ELCRHqCK6f6sECnAu2PRqq3y3UMPb3Sp-lge3YCkMRKVPmEoTuSwVBadKdUAPNrl5yM4BpK1z8boThg1Dn83gPf4AsP5o0y4VuK6t6eQ-P0FHyiZh48p9E4L2fstY3KbVfUMjsV5VT2Rs2u2rYWY_HylJGBe70X-YDMBOrgeNP0Mn8VdGo5ls0PPcoBQevto-LpynuHwSht_CE9r1e5fJf9wC13Kqx1CMvDEZow8Oo2187Xe9nMD7mAZhYWgjZMSxdwQX73zBYdurDTAQNyDsPaOrJwjJEcZwq3dpWys-mWoEa1z5WPruA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28820,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_gadget_e10_intel_core_i5_1235u_ddr4_16gb_ssd_512gb_16_fhd_ips_intel_uhd_graphics_no_os_ru_g": {
+    "product_id": "card_5ae3f297333b",
+    "display_name": "Acer Gadget E10 (Intel Core i5-1235U/ DDR4 16GB/ SSD 512GB/ 16” FHD IPS/ Intel UHD Graphics/ No OS/ RU) Grey (ZL.OTH11.04N)",
+    "image_url": "https://cdn4.telesco.pe/file/ovXLNHVzJsGwcUyn4HJnRqB0TDs2CbYJcIHppqIsMnu4go3Sj5UMsroDatJNoRN6bnoWOYhU6KpOmJiWgt1b7wIuRD0RQ3TqZ878O-NhpSfcE7Hq4eFTmuu4exl0CRNZx2WXk4TZrTknQIh8wvUe15hnZ1tB4c5yKI_nBs-lqKIf7KbQHsHEJm0ntir11NsiSnD28-h3QPTwfoW9XyFkcGIqf8CHma64rCbG7Rpawq8lzaBVIXEyTw0xb4uvPGSojIPRo6DWnKw9qWaLid6iR0_Y-IgKrhdI1rkpcB4JrBXRBZacO_YXXhndp9HFdWU9TUGtpZq8zx3B7eUiiA-iIg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29124,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_color_laserjet_pro_mfp_4303fdw_5hh67a_a4_33стр_мин_512mb_lcd_лазерное_мфу_usb2_0_сетевой_двус": {
+    "product_id": "card_2fe315cc23a7",
+    "display_name": "HP - Color LaserJet Pro MFP 4303fdw <5HH67A> (A4, 33стр/мин, 512Mb, LCD, лазерное МФУ, USB2.0, сетевой, двуст.печать, fax)",
+    "image_url": "https://cdn4.telesco.pe/file/dKMjmdPypL_i3orhV-S_sxCk-JZoq6k0fAigQpD1Ka7atVahA8gDVlo2V6AHgD7EK-NdrsxiKZydnqamA-YcZgEd4B2tekvVYeIFME5fKItNqppmbcRJ8pe2Q6ucvAI48gi0tVZk9dmhQSzKDKbkiiOQ9YvIrXnypV7bsc1vVBK5H_DozJDAKqMH-v-I82Ps9qoKaLgRp3o8rz5qMKDXeNu6kt_HLPhEs8C4Z2fb99OhXxCC3hq-dJDDnNvJo_5MKmxXxyGVOZXl-kPyfX3YLTb6pPsqtn6Cgfjf3z3OJ8mBmqlPD8ABRi_emvhFMyza_n75gK5HDB5SbIyHZadqKg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29185,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_15_fd1022nq_6kx_intel_core_5_120u_ddr4_16gb_ssd_256gb_15_6_fhd_intel_uhd_graphics_backlit_noo": {
+    "product_id": "card_f54552b69074",
+    "display_name": "HP 15-fd1022nq (6KX) (Intel Core 5-120U/ DDR4 16GB/ SSD 256GB/ 15.6\" FHD/ Intel UHD Graphics/ Backlit/ NoOS/ RU) Silver (D76KXEA)",
+    "image_url": "https://cdn4.telesco.pe/file/ZqWIXNC91q7Rb-u8xFURH6VLRqHTj--Hi7_HQEY9Tpz2QxQPtRtcHUmTYBrh_63TeJfNfxdlH0AEYBb0iLL-O1ojjpeTDkNUWYIDbRz92sAqMfdCZVfgf8c8QRwc7QULGUjKSyFboQjJroveNaLr6qDL5LrL27MlGBM8MiQ0qLbrtCEVEbTyZ5eoHxrMIV1FeNrBT5roXPV23yf0hqqoSlc25n2SGASgDGHmeRS3McZyW5ZhfeFuS1e5c4kQoPIWBrDYK8ssi8knpnKsfpUUKdcKAs2AkVPnME9BqOLfeXOZGHeFhnnADBp-duldwj6mmk-lvqOHKHYIoHXnxBgtqA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28821,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_omnibook_3_17_dg0099n_av2_intel_core_ultra_5_225u_ddr5_8gb_ssd_512gb_17_3_fhd_ips_integrated_": {
+    "product_id": "card_e8df88bed6fc",
+    "display_name": "HP Omnibook 3 17-dg0099n (AV2) (Intel Core Ultra 5-225U/ DDR5 8GB/ SSD 512GB/ 17,3\" FHD IPS/ Integrated Intel® Graphics/ Backlit/ Win11H/ RU) Silver (D5AV2UA)",
+    "image_url": "https://cdn4.telesco.pe/file/fiqqITGI7n5Kogab_VVVje40GPwSvAgPkPUYjfjolnJVmk_T-KNUbRgTAgXy_ujS9g4idkD0bZHIiapG7zmgwqq75xugrcbFoKXX-xECuSsB8OU7oN7Jx97HMbSrkkx0Hdx2f3dh6s9a9W7sldq50wG5NNt9v0tycuJHBKClTWKlOes0wYYPEsmFSNbZZHu76URau9enhn3ikPF4JjEAiGXyg0oIMXKvjacrj9fytr7u9uBaWpYOXi6YgnitF0xUlXTEfgYcz1dW3ZHu1bV1B6tWdDpijuWrtyzJO-i5dH-u_BLGq9ORpsTHNs1EXeSNhOzY-yvUBPledwJYWgUEGw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29046,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_x1504va_intel_core_5_120u_ddr5_8gb_ssd_256gb_15_6_fhd_intel_iris_xe_graphics_win11": {
+    "product_id": "card_ebb291dc2254",
+    "display_name": "ASUS Vivobook X1504VA (Intel Core 5-120U/ DDR5 8GB/ SSD 256GB/ 15,6\" FHD/ Intel Iris Xe graphics/ Win11H/ RU) Silver (90NB13Y2-M03TX0 / X1504VA-BQ5893W) (перечисление)",
+    "image_url": "https://cdn4.telesco.pe/file/UtttBUP3_LTOxuamKFmxIWI8vJ5Fag_xFz5_OQbSSE7Xb_yqfORwfeLpJ0jbozZjJxcN_7wm2KO1vEtNkYdAD-NCc5_7Mzh9FcRw_vG8LAMPqfagSoMBFZ3Q7mkDXrjoYDPvyQc-we7BGOpCthyOqL9dAkWTxuFaDoirn42KMf57nVo-yIFCEj4DpR6lPgYl6beaUgBkvEVCxnwu1PqdPnVXMgBNhwtmuEAMkb5hcQBG7iPLFIqWie-cuD45dtL7Hvq5vHkfAYU8280SfRBqDA-XJYUIuYjznj33Us_fdsaJyB1r55RYS9mIVNA8NHcwAhOwgklzcNPHqcUW5i6IaA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27743,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "acer_aspire_go_15_amd_ryzen_7_7730u_ddr4_16gb_ssd_512gb_15_6_fhd_integrated_amd_radeon_graphics_": {
+    "product_id": "card_f5536db0de60",
+    "display_name": "Acer Aspire Go 15 (AMD Ryzen 7-7730U/ DDR4 16GB/ SSD 512GB/ 15.6 FHD/ Integrated AMD Radeon Graphics/ Win11H/ RU) Silver (NX.JJHAA.003)",
+    "image_url": "https://cdn4.telesco.pe/file/D2FNtXivqLN6c3EowjVQOT8r20lz3o8Am-ymq3q3SD9twpOV4UIPRjhYYy-xRUwAl_EydK5Sa0CLUFTGaAi4KLwLLtz-YhtjsEuseY6p0y5CIUKSv8FHwTMp5Gf6xWG7VrbEsuWBjeYAqqWIeQrs2KJh1Sy2Mr6TEqTBT71eN2SvhOThpTGt58cLcnCMuE5q-SIjHlW0veQlU6fjI7rA1Rt4g4ibwNkvbYXnXkZ0mZKDf23kaF5Jgk5bFvjkckkh2FKOInUqUkhLWo8uL4EBsX5_PeJnPkAX4J5sSRbr5vs0e5cEyI91gv5s-X5qMq8-ZYMW4nvZQd88x6AOVKXvOA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29085,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_x1504ma_intel_core_5_320u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_integrated_intel_graphic": {
+    "product_id": "card_b1bda40d7641",
+    "display_name": "ASUS Vivobook X1504MA (Intel Core 5-320U/ DDR5 8GB/ SSD 512GB/ 15.6 FHD IPS/ Integrated Intel Graphics/ NoOS/ RU) Silver (X1504MA-BQ014W / 90NB17I2-M01M40)",
+    "image_url": "https://cdn4.telesco.pe/file/CHzvN0nprY06tJe8tdXiFjnqkfo-HHL4yKJ27UvyuP5c-jHoGJcGw2Fx5zxtPxxUf4i8nQeCow2sXRXkdz26lOAukeZLL9TWRfzTW-9lZDP5cG1X4JPKEkbm04Rjr4CprJY11frsruCULpKuvH5Vza4Q8mIqT_OYK1tTVqzVmbPTsx4_6EfDeA_2uG2I_HFVCiAPIbwrkDrgXtNsKiZuReN1MatDfEKf6FV_5f-tgDqtuBMudBgowlD375PE7FKA_q9ueforpXpGDqkKQpdgHAxXXlVafsl9tsMkrusfBKULR8w-x8ULZodeN3m6pXOcKHOpk22ekz_XqIp7qDFv1g.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28234,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_expertbook_b1_intel_core_5_120u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_intel_uhd_graphics_noos_ru_": {
+    "product_id": "card_5c27cf1bb000",
+    "display_name": "ASUS Expertbook B1 (Intel Core 5-120U/ DDR5 8GB/ SSD 512GB/ 15.6'' FHD IPS/ Intel UHD Graphics/ NoOS/ RU) Gentle Grey (90NX0801-M05UR0 / B1503CVA-I58512B0D)",
+    "image_url": "https://cdn4.telesco.pe/file/L6XrtQBq7i8aw951zhLvF7sb6lBVZn9V1Zpec-DBauHvObUwM6GXvIMFC12UiClOExinml7RbJ-9T835MyFa2t_u-Vm6DEi7znmwcNcRg6Ag70Hl35AEhgiKpo9hwfRdVO5RW1PYG64OwIdj9MIDIgy0orn4c2pRtMGQ5Jx4Rozs_V-6ZslvdWYth76bLmMe_21-_5PKon_EGYyNYzNffyrJ6hWSiTxfRz19lxdb8YPVJbrZtWDQdVOldK_Qzt2_GuJzxQ2lLWmAtZ4vkujtATmGF2Dv4hB6WDbj77G60Vr1eXkOJOzaRI4aA_WsjxPNnhBVcerOFeJr-FRgvCHlmw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27940,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_250r_g9_ag2_intel_core_5_120u_ddr4_16gb_ssd_512gb_15_6_fhd_intel_uhd_graphics_noos_ru_black_b": {
+    "product_id": "card_a2ab0a29d395",
+    "display_name": "HP 250R G9 (AG2) (Intel Core 5-120U/ DDR4 16GB/ SSD 512GB/ 15.6\" FHD/ Intel UHD Graphics/ NoOS/ RU) Black (B3AG2AT)",
+    "image_url": "https://cdn4.telesco.pe/file/n-tmm3cVRhOkyVWoiaok_jRLRJBKyNFiLuyt25Na_HfiDQM4opiDZrrSGN5k6MAsgRhnSzR82IAbnokJPu4UQNVyp6rCbCaSKbYmm-2hbhwm34h8NttnrDwFjaW-Vsds4cB2U-pV63di3xPqtwPu_CJoXsnMbWM1XZNeeFyBGkDeMqwMk-Y7w8XkMlZkufpMeNZ5mqUqqSsnoShQxsmessVNIKhpHMMhFo8u-EkWUyvyv_XMjGhJ2QwHAPhdvCmZ5zgKP9VulN7p5nQ1RIKUSyCbqAZ_92g-i_jmBIoRUkFHpTdb37qMX3JkumeV4flvwaPmpAWrwB0eYaZkO3ETlg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28822,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_250r_g10_6w3_intel_core_5_120u_ddr5_16gb_ssd_512gb_15_6_fhd_intel_uhd_graphics_noos_ru_silver": {
+    "product_id": "card_bb84200478c7",
+    "display_name": "HP 250R G10 (6W3) (Intel Core 5-120U/ DDR5 16GB/ SSD 512GB/ 15.6\" FHD/ Intel UHD Graphics/ NoOS/ RU) Silver (DN6W3ET)",
+    "image_url": "https://cdn4.telesco.pe/file/kS2jFp0UcDDCMYf5Vgt-GMkbBjzRyNQv2SOqoSVzfz57MM27Rw_mLG0u-OXt_gAio0NmIuLX6ZQ6eXqSO5Wnxpi7uomU4PeOpFvRrc81UhDaulaXLhgLzSzbP7nb6NTFtOvOyME176JUzHBQefECz5uyOaOBBAqAzeha0zay3V6JxNbk1OifOZ_QWilWcFO5Pg9FEpeShc9l4KzueJnEgCqZmhcND2A5iEWSyiO5zjgvi5QZmFJLIRJ2HzqeZb8NOqL2an9c_9tdtxOql1indiTh4c3vDPEv1_7tV2pKGZ5Dtwg6f7KomD0B9s1fabxLbORtjaWK8ScowDTqE9Wrug.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28948,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_go_15_amd_ryzen_5_40_ddr5_16gb_ssd_512gb_15_6_fhd_ips_amd_radeon_610m_win11_ru_sil": {
+    "product_id": "card_150606573109",
+    "display_name": "ASUS Vivobook Go 15 (AMD Ryzen 5-40/ DDR5 16GB/ SSD 512GB/ 15.6\" FHD IPS/ AMD Radeon 610M/ Win11/ RU) Silver (90NB0ZR1-M082K0 / E1504FA-BQ5843W)",
+    "image_url": "https://cdn4.telesco.pe/file/NEAcQG_VB_7Kk_DenHeZf3RnpdDGfa9-IS0LOKDxI_bPrko5zdfwNDqRI5s-R1_4Hgp4IW5LGBWirw8U1prCIsk6wcAvvucrPngp93eMCtrhFdOVg1PZ9BRFGjziFd4-9bxs2FPlzY83Z56ey9joKr5hoQXKWcC52IegWLgfgcz29pzfO6NOG0AdHE4_B-qcLFslunVP5ZYbvSXrn-_3_TSVWXP8bwlCPd3N0AuCrxZpJ4UM2wCKKckRp-8BOnD956i-1zKX_iXXRciD9tqN4rMq6-e6XGjHg1dqvub52bYlAHzMx2NHnm34g0kso9SmS4lO70bluF1M-cAaVQKP0Q.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29082,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_x1504va_intel_core_7_150u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_intel_uhd_graphics_noos_": {
+    "product_id": "card_93f4c46f8564",
+    "display_name": "ASUS Vivobook X1504VA (Intel Core 7-150U/ DDR5 8GB/ SSD 512GB/ 15.6\" FHD IPS/ Intel UHD Graphics/ NoOS/ RU) Silver (90NB13Y2-M01TW0 / X1504VA-BQ4173)",
+    "image_url": "https://cdn4.telesco.pe/file/Ge44EeaQ5KCpHdXCa-Ylmy40wWAZHNvnQev4j8r1lkB6DRwPB7qKAbcIgaJ1Q0sr8OTxtxuVZyVwSUaUs3EHIsfb07x9IHFLliz1XleNSMLbopC83P3RYV9esW41tef3m0XlCNvdIWihJhZR9S2ycr1MbfEeZTRYIcSZPvZvYZ7ELlu4VP9YMs_b9ZymZBzbzw9elWxl6kBCl9PuCWNX1jGH9wiNvN0EwLYWoAz4uDUtmSrIEIORZviXx0VgvD-5BuKzU8laLlXTwMCgNcJ24o2z_xvUOxUaWcD5k3bGFAA0xP0VvvXVxXYyQb8tSofOxmeU-9NA65OAOS5nEHZnFA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28236,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_250r_g9_8z0_intel_core_5_120u_ddr4_16gb_ssd_1tb_15_6_fhd_ips_intel_uhd_graphics_noos_ru_dark_": {
+    "product_id": "card_ebd440de6b01",
+    "display_name": "HP 250R G9 (8Z0) (Intel Core 5-120U/ DDR4 16GB/ SSD 1TB/ 15,6\" FHD IPS/ Intel UHD Graphics/ NoOS/ RU) Dark Ash Silver (C68Z0AT)",
+    "image_url": "https://cdn4.telesco.pe/file/DzgI8N2REeSbQYfBz0Zqsz7EkStgMvHSc_Uo7CtbxSgfFCLfdSWeCCCwQ1-2mlrxbKQhRfwR65ruWRLnS6NwV5bdOSSdsHDcyfHNDTsv2jQSFG80ywIql_k0EcfCv62ECNzL8tKuyVHVNO9TVPfdlr_U9XZumpR0JyehI-d9DDDl5z4ijP7Uxe6J4KSAHoqgZUdfj-hqtN1AbpTVQAcA6jcHsXLoUgCGkMXo7oSYTXsN72ZW4Prndtkb8ZO0bFb7rbSuQ5Tf4jUEjXI7Gcg2qpb698BS04tq1oBrhw41SQd1j_DGJcPKU10dbutBT-hK_z7R91Y44Z7g4RJSu8qiaQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28430,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_omnibook_3_16_bu0065nia_8mq_intel_core_5_120u_ddr5_16gb_ssd_512gb_16_2k_ips_integrated_intel_": {
+    "product_id": "card_4ae6ec98614a",
+    "display_name": "HP OmniBook 3 16-bu0065nia (8MQ) (Intel Core 5-120U/ DDR5 16GB/ SSD 512GB/ 16\" 2K IPS/ Integrated Intel® Graphics/ Backlit/ NoOS/ RU) Silver (D78MQEA) (распродажа)",
+    "image_url": "https://cdn4.telesco.pe/file/JGZpU87O-_2FLLFAsqa0ZzI-QZMqS1fYj42BaObc67A6vvj-WiqY-Pm653YkbqLKpe38yLm8BRY1gsi89V0FIbFpgW5Xkm04rTDsxVa688mu_8UKz4-rCSIBtkkiuHhXiYGZQ_UWYwS2Y8SNDnOMX982Dsa5-bFr6YSghMTnOCbHYAvBTokPVcOLA1TbQwy7cGioIrbruDp4gX3cyexuBDUoLYnAm1-_GTaDp724CyLKlV91-VOluXKk981DzEQ0CMAj4JivdEx_623Q4LZqHn4yEmc7qR0qnHejvKzQNtDdkKWEfTFP5laOAb6FSAlXBBLIQAlDeQ9eWpdHzp3GSQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28952,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_a105_amd_ryzen_5_40_ddr5_8gb_ssd_512gb_23_8_fhd_ips_integrated_amd_radeon_610m_keyboard_m": {
+    "product_id": "card_a319a9015902",
+    "display_name": "Lenovo A105 (AMD Ryzen 5-40/ DDR5 8GB/ SSD 512GB/ 23.8\" FHD IPS/ Integrated AMD Radeon™ 610M/ Keyboard+mouse Wireless/ NoOS/ RU) Cloud Grey (F0JS002NAK)",
+    "image_url": "https://cdn4.telesco.pe/file/jw5ieRqZnMn1CJ4-jQgiElHDvAq5qbvlS3CmD2455qLyCly06WjGcXBHPbMCEY3W8RnvhMQQLN11MHeOmjUYkgNdfqJsW6RDWtq7a3lt9kI3WnfeQdeEB5mSOdgHrswmyIxzaXWx4GeJ6o5EI1Dq9FvF3hQ6rtAhb62eQpnYIVjh8uW2QNC1i-ZmcU4maAHJ8LRGUIwczUDoNKBmUuloZbZU6cBG4a3UYMbdNxriTzO7H-8-8ejZUpL_TvZ6JBEMSJiC-qPTIpOP8jzV4AO0nw-Cak-jbSdJ-AWu5E9VnJNUjcgxWRri8Nnc8ZX5Youi_IxRqL2SEEEqST4UGcstHQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28994,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_ai_15_fd2102tu_mg5_intel_core_ultra_7_255u_ddr5_8gb_ssd_512gb_15_6_fhd_ips_intel_integrated_g": {
+    "product_id": "card_1e05ecdc5357",
+    "display_name": "HP AI 15-fd2102tu (MG5) (Intel Core Ultra 7-255U/ DDR5 8GB/ SSD 512GB/ 15.6\" FHD IPS/ Intel Integrated Graphics/ NoOS/ RU) Silver (D2MG5PA)",
+    "image_url": "https://cdn4.telesco.pe/file/gtaaxVmLojBAK_5-sdAIn2FRpAXciwiox9L9epP1X5-0ojPP9mw-j4lJXFL4t5uOBdrJQWpHxFn2-HpWxvohBKzNKInL9fQXPNTXJk3cP2qHXtsjnibiZKBtiYVvfG15ZMQXL0ZlBHwC7LILHhlTKIT3OShFpvdK61umfkqq62G4cVv7hTykTA83HEqyoAe_sAj3JtcvE5oZmrzH1oGDeCnfP-KYHlq6SFKYvSEs-xX6Hn09y3LLmqUheTNetd2NZfu6QaGdz5adeZGrpfiNzyCP1-bmCQurJ7whf-vDx_qKzwW4KiE6SOfMLTEKikMvUD3ZPmHpRmhttPq8X1ofSA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28950,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_probook_460_g11_6l0_intel_core_ultra_5_125u_ddr5_8gb_ssd_512gb_16_wuxga_ips_intel_uhd_graphic": {
+    "product_id": "card_d4b569cab112",
+    "display_name": "HP ProBook 460 G11 (6L0) (Intel Core Ultra 5-125U/ DDR5 8GB/ SSD 512GB/ 16\" WUXGA IPS/ Intel UHD Graphics/ Backlit/ NoOS/ RU) Pike Silver (B26L0PT) + сумка",
+    "image_url": "https://cdn4.telesco.pe/file/hXKH_LHS90tleEgmHA8NPs607kluZ86NJpXwgVJW1SgMQS_hYFfzEzdCscMI59Fv7pMsn3xyHm4y0rL6x1TalknqdEzKjjEUjJ8n_gHPQPNWBhTRcfWTiB1Ot-B3oh2JwEGUkix51J7SHgN-8MVN1bLhiCdRIiW_AjmFyvhM9UqCh1mQ7QvtLPlI8vfwPHARYI9CMw8tZVhFDVyFZIcu5w2JAWgJxxno1nPwKz2M_VjsAlQRmL1LAQ7dp1zGbIwxzrg4z_v71zRgXDb92vhtG9eFqaG8TgfxGokECoMOq_bLN33o3WuZRZWQ-ru4EuUgsNokodnf8pcshxUKa634nw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28827,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_vivobook_16_intel_core_i7_1355u_ddr4_16gb_ssd_512gb_16_wuxga_ips_intel_iris_xe_graphics_noo": {
+    "product_id": "card_348ed629479d",
+    "display_name": "ASUS Vivobook 16 (Intel Core i7-1355U/ DDR4 16GB/ SSD 512GB/ 16\" WUXGA IPS/ Intel Iris Xe Graphics/ NoOS/ RU) Black (90NB10N3-M01850 / R1605VA-MB999)",
+    "image_url": "https://cdn4.telesco.pe/file/Bsgw1WBNq6lCH3SF4nDdNpHGk4I00Gq_Ex5BwEoEhZJ2ps9TkUSgK_n4zv_8giUkLiy5l633eskxGcG3UpLPVJ85uJoS8Mox-4HA2LQqbh8suvNWz3E1SfiKsyHetVDPRL8lA3MQHhvNHuwT93gzPXNXZBFoqJM6s2tp8TJ2IJBkcmnKc1dtt6EiHuTYgzKrxpKrz68juHBO9hiPGJFmWe91QSHdRlmJIKxAzXpiRl9lREIAs2X1BkoLcs87XSNPFoUY-b3bgtER2qYoNBN02ihOPUiESYVBxI6VU0Ixq4DDJ-MuN3buN_R0o91tNo6UdixXc7Tqi3Mw_yiSBDgAAA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28803,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_laserjet_enterprise_m528dn_1pv64a_a4_43стр_мин_1gb_сетевой_usb2_0_lcd_двусторонняя_печать": {
+    "product_id": "card_35d0b8a6736e",
+    "display_name": "HP - LaserJet Enterprise M528dn <1PV64A> (A4, 43стр/мин, 1Gb, сетевой, USB2.0, LCD, двусторонняя печать)",
+    "image_url": "https://cdn4.telesco.pe/file/SQohtUVoh0xViVfuQRsRlepipDAgRCfNhjcacsQogtbfyPbB7ZmXPUPqhNbUyVH75gMfpzU0eb3DvtWOC8coLhq1x-8vWPL1JAm3e8Kn9lJfRhImtmitgYmwKfGDB_10_cvCCU9saIYO7S9kypL3Cmp3AxSNuvZOspYGkxNFEYQby1wNkygEkzYvTeliQZne8dscWWGb-EGJQCetQwi3IBXeqVnQKQk551u9_eJ6RVOvqL5p6reG7Idkq8nmbVPRG-GobCLOGSyD-jKDKQZ1R9pICCtOgm326wWLbZ7LvhVGQPNvyLaC2j3RpvyCSSieIetqpL4A3sBpLnpatqmojQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29186,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_victus_15_fa2013dx_5wh_intel_core_i5_13420h_ddr4_8gb_ssd_512gb_15_6_fhd_144hz_6gb_gf_rtx3050_": {
+    "product_id": "card_448136db95a0",
+    "display_name": "HP Victus 15-fa2013dx (5WH) (Intel Core i5-13420H/ DDR4 8GB/ SSD 512GB/ 15,6\" FHD 144Hz/ 6GB GF RTX3050/ Backlit/ Win11/ RU) Black (B95WHUA)",
+    "image_url": "https://cdn4.telesco.pe/file/aWUYcS2bXdpxaW-FT_gkJuMPoCXF_mX3sF-WFcUR0pRtk5TjICW4_nt_bu4Y5qKvmIGlb1VcOLOKs-1w4CHM2moG5mU2EfCNIh5FPAyHwleWhSI_LEvIjrjfv5ovhIx2dnaVBDeOM8yu_MlutVtLTcS0i7TCPoKl23sA9Q8NL-FUQOrWhsf3lBEsOVyyks2I6CB7ynAuirjbLF7FqAX1WL0owDhyKyQsoRekJu74wBW2dVxQaSB-pVnln4oqPIcBXAwhB-roOYU_3sWlfLeI6y74lD1Jf_RU4LDhBBnkMxLfI99nMy2DjpPEUnsJbELwn9B7t0DVrBL8LtybNiEAVQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28807,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_loq_15arp10e_amd_ryzen_5_150_ddr5_16gb_ssd_512gb_15_6_fhd_ips_144hz_6gb_rtx3050_noos_ru_l": {
+    "product_id": "card_980102189dc0",
+    "display_name": "Lenovo LOQ 15ARP10E (AMD Ryzen™ 5-150/ DDR5 16GB/ SSD 512GB/ 15.6\" FHD IPS 144Hz/ 6GB RTX3050/NoOS/ RU) Luna Grey (83S000BCRM)",
+    "image_url": "https://cdn4.telesco.pe/file/W4n3Zr3lgFCNb22yzhdj8q6HYbrz8x9a4jPyX5Dn2Zh5D6LVYY1p-hMuSMutor_M2yK0SefHXDItTgISMcSosRyl8sIEYhqCMX-djiUdQfOIDkIj_I6jJeoY6WLXpsMNNZmLimTWWQybx-dkWTklS2cmOPISDblYF3W61ZrMOo_QB_8a_r1gZkIxTiaQyvNYIBOy2Ufx58al5CmWSAk_WfNsIh_6Efut24xqAeJPLtHPPiNrF5UWo9H2wxCQaEGiQ2zAIc0roHYPup4GDY0zf0ERm-INBmgczs9t1BiwB8Dd8PeOx-Lo8Vp9IBZ03MfUNVo8V56BLuQihGv2TuJ_tQ.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27942,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_ideacentre_aio_27ill11_intel_core_ultra_7_256v_lpddr5x_16gb_ssd_512gb_27_fhd_intel_iris_x": {
+    "product_id": "card_19b1ed8f499d",
+    "display_name": "Lenovo IdeaCentre AIO 27ILL11 (Intel Core Ultra 7-256V/ LPDDR5X 16GB/ SSD 512GB/ 27\" FHD/ Intel Iris Xe Graph/ wireless keyboard + mouse/ Win11H/ RU) Cloud Grey (F0JW005KRU) (Официальный)",
+    "image_url": "https://cdn4.telesco.pe/file/LSY2EI4R60EAH4flTwCdIvfPbpWMxj6P3SVKlmOCAa4fqBRkxj7fbiVUGZ9LPr0eBOMgXwgbs4mey7YzBfkPrKSgtCsSn5zl3VwKMePGAqUbfNEq0pIijpWIKgln-jnP35HeQMow5T2HEElcpiTiEBNmkcL7MB_zxIU7jdqWn5Y5P9szQYmqHiJm_MYyDhFYTescNOcTyUmS5D9njh2IGsyQx3uUlxaYsQY1kKXJdT1G9ahjsw4aiTqbIhYsGGxLHAMwS4ZCbzCul6-yflqGAjCv1vGce3j8rCQqYzVBoS5a9MeicV28G-baE7bcANXS2YdDi3LLGXtGTO-IDNw5Zg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28997,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lenovo_thinkpad_e14_g7_amd_ryzen_7_250_ddr5_16gb_ssd_512gb_14_wuxga_ips_integrated_amd_radeon_78": {
+    "product_id": "card_d7fc8b65f622",
+    "display_name": "Lenovo ThinkPad E14 G7 (AMD Ryzen 7-250/ DDR5 16GB/ SSD 512GB/ 14\" WUXGA IPS/ Integrated AMD Radeon™ 780M/ NoOS/ RU) Black (21T00037FW)",
+    "image_url": "https://cdn4.telesco.pe/file/v5xNK6te5uwHs9Q8ModouwGaB-sEQ7hlF2n1dEc3thav0s-7U-X175llHCu7xznf-WvyIi9wkv4tIqNYyJ1bzs5qZqyZXPcgw5U2Gz76lv9snmAu6MrKqMRRX1ApWnFjQr0H6QVXV60LCLI_KLoDw1kHuh8wvTWlxvQJqKdjUunBOwY97OPaTXrGoADk_ubOv3uuQDYGIJXdJjnJgHTSR0Kd2tl4ezCowcw3ooh5el5WBW9zUE-wiNL-dX1MO3N2JNicVGbdKQH61BGO0A1rYhJVMdOd8Pj_zzGrz6eNg0Y_Es9zbSLtitU2aZlUJSnZLxUuyv6kvL5qT2zfM0wjWw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 27945,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "lg_25_25g590b_ultragear_gaming_monitor_ips_1mc_1000hz_fhd_1920_1080_hdmi_display_port_nvidea_g_s": {
+    "product_id": "card_0e73dd25f075",
+    "display_name": "LG - 25\" 25G590B UltraGear Gaming Monitor, IPS, 1mc, 1000Hz, FHD (1920×1080), HDMI+Display Port, Nvidea G-SYNC, AMD FreeSync, Pivot, HDR400, Black (25G590B-B.ADG)",
+    "image_url": "https://cdn4.telesco.pe/file/IKoiCjimQjuT6at3EuUfroNfPQySIJ3iG50Nogzy396yfPbHzCDmvrk-5dBrQOtaAo2Mcol3vnkEx51f4O5JNxkH9VVVxaXNV1CnWF7QZiK3lQP2V6GBFUBR0Y2DEUlx52OvrZhz0k3inhuTUuGDOyS8enDoxcxSkNuX_JJm2stURy5Z9DiC2WLlnLFcNs0nYuDaXG6Eafb8gAMzQAIItaZ6ITqD-JBXYzL0ByiJlqt5DGZycv41AHD7-Q_pCxtcf_woU9mVqSXOiSen4y8SAbPEkskmGoWqZ0WtBxJXOhXhTRzVSna73xJPt_Vh_4uZ1H-2GCwo2Zubz_Jxws2rkA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29054,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_aero_x16_amd_ryzen_ai_7_350_ddr5_16gb_ssd_1tb_16_0_qhd_ips_165hz_8gb_rtx_5050_backlit_n": {
+    "product_id": "card_b97efb2a3d0d",
+    "display_name": "GIGABYTE AERO X16 (AMD Ryzen AI 7-350/ DDR5 16GB/ SSD 1TB/ 16.0\" QHD IPS 165Hz/ 8GB RTX 5050/ Backlit/ NoOS/ RU) Space Gray (1TH93KZC94AD)",
+    "image_url": "https://cdn4.telesco.pe/file/oGY7bH-zi4GtgG8eVT5xnCJsB8hIfQmfHtgPyK0h6WDFFeyxuOnsABNNJHhJypZvOBRK-Ehy66k8f63NISXNboyeWrMbcrJtQwXV88UBmKpW0_YAuF2TfdMl8ellYBaLUkQoob84ctvuz0Jl74ZVSNrSWLd40WrODjPqrOcxvRCBlzmcz4jZWahj3AY2h7EsGa2hYHVpPDQ6fI_7WYzopqa_KY9jT_63DbXPtCvGDOCIVQ5YrvBMw1wKsrheUop5r3Fe3Nc_IzCs39A8n8t2nWpJSCRhx3W2ci01KBA4E7cZTaX671ksw-OizG3vCiu4JUm7opUwF1Eq1GUXDegnVw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28905,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_zenbook_s_16_oled_amd_ryzen_ai_7_445_ddr5_16gb_ssd_512gb_16_wqxga_oled_intergreted_amd_rade": {
+    "product_id": "card_29bd6c9abc67",
+    "display_name": "ASUS Zenbook S 16 OLED (AMD Ryzen AI 7-445/ DDR5 16GB/ SSD 512GB/ 16\" WQXGA+ OLED/ Intergreted AMD Radeon Graphics/ Backlit/ Win11H/ RU) Antrim Gray (90NB17H5-M00XD0 / UM5606GA-SS661W)",
+    "image_url": "https://cdn4.telesco.pe/file/gGby-RH7VmuIDcHl98zQ8SW7rKtOteIIcScx1I3byHDqlWq4lwxpdMk2shE6p7GztlZlAOKdZtB90veF6lgbWcG0BRNlSLb3DcJSg83v1iD09_QA2BDseO6GZu6CWY8yejz_-6y0a8urUBzkiaEe2bCZQoCQD8VqtNGh6WVsDcEnIYvhmnwTsa8X54-H-UGe3cQIEBfJOTQIzlf68Gs9IANEYR5YOSU8SLQ-Z0Uzp-bzlA28p2S1yo6-94WsxotgeSHLeUs6mQ_uYq0ua7GFRhN0j4TzTzWwP62PVDQ2QDcBWQSmrhkItqlWSSKaKxJbmGSwGfn8P85IghE_d7Rorg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29023,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_aero_x16_amd_ryzen_ai_7_350_ddr5_16gb_ssd_1tb_16_wqxga_ips_165hz_8gb_rtx5060_backlit_wi": {
+    "product_id": "card_07fdb3af5e24",
+    "display_name": "GIGABYTE AERO X16 (AMD Ryzen AI 7-350/ DDR5 16GB/ SSD 1TB/ 16\" WQXGA IPS 165Hz/ 8GB RTX5060/ Backlit/ Win11/ RU) Gray (1VH93UAC94AH)",
+    "image_url": "https://cdn4.telesco.pe/file/rTN2bTO-5VTmXfxPBRMRaZCQvhDSWmWpfaeu6J_wvS0D1_Orz43B3t0pTO9nnq-9uaKOeKyexVd1bMQnqG1lqStrvFINL0PDpaFowYSdY2MDB3lyRVQdP6Nz8nz1jB2aojKUhjxrmQTNVKT891i9UqvIMvTfaRBwic78Ia3zaQevaxgl3YDxB3jDAOxK7BLPFk3pErwN3tCGXi5iVdf7rWYIUkaIa2ny4qRem9Gln6u94f5P9dSyRgkVE9j9PQqfl-LzpNGiYkYfu9YxCpBpT_FQBBldvNPVbENbQ0BIuIJo_s1cAegC_E8lXRSQuhXen6CSXy_vBXEsP6-eh27Xlw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28907,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_zenbook_s_14_oled_intel_core_ultra_7_355_ddr5_16gb_ssd_512gb_14_wqxga_oled_intergreted_inte": {
+    "product_id": "card_d6d4acdacca6",
+    "display_name": "ASUS Zenbook S 14 OLED (Intel Core Ultra 7-355/ DDR5 16GB/ SSD 512GB/ 14\" WQXGA+ OLED/ Intergreted Intel Arc Graphics/ Backlit/ Win11H/ RU) White (90NB16Q6-M00S20 / UX5406AA-SW510W)",
+    "image_url": "https://cdn4.telesco.pe/file/oILC56nArr24qIBDHtAJXxRhqvNL1bH5XgNSeZ_lyLFayf_9mUIk9oIw9FHG_PH7VN-jzPWqkGXnUpbjC9tsUI3oX4rhV1FZctXpdeBOjVHfzfDygKecqJahEn6n5AWFlGuL9U_Pp0rNHRB7UQP7ccz_Vy3BLHURKGyhZeKCXmUMgZrPZueDfztFSrkvad1huw-Oxa8owxq9hIOiSYNlJxOw1lljXY-IKtvj2dDL0qEjrl8ICCtp9sbB7PLz09ZkGPjxo1fqG2lTIaKv03v9oO2vvnTPHbCM7D2vJw0bkA9UDp5rxKtOQlPO9g-qliWK31vEL5iWJMyfLw_CGfKXgw.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29024,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "asus_rog_strix_g16_intel_core_i7_14650hx_ddr5_16gb_ssd_1tb_16_wuxga_240hz_8gb_rtx5070_backlit_no": {
+    "product_id": "card_d89868d9945d",
+    "display_name": "ASUS ROG Strix G16 (Intel Core i7-14650HX/ DDR5 16GB/ SSD 1TB/ 16\" WUXGA 240Hz/ 8GB RTX5070/ Backlit/ NoOS/ RU) Eclipse Gray (90NR0L91-M00460 / G615JPR-S5083)",
+    "image_url": "https://cdn4.telesco.pe/file/ixk3qNDk__ndKAqE7vpt8CpzKuxBca-kLC_VQr-x6jW7u9p_Rt3U9PFyfiE6730cDaoG0B74rMiXChzxqF0snJhwjwjuwHpfyF40esxjyLlZPZ5xZpaam8VA-A_my3wShm98wI60qBCY07yxgOS2MO3BGik5sq0ctOMI0-u1hYE0N-ZCdl-65t2ftlL5bRtqoVP51I7eukmsg_TEye2v6SA7oWQ1oe1x_W4AV0lyHFKLOuBTVxCH9F8tPEuFfOm7LwzJidaftVungLnC-RQOh7dViK8w1ISPyz4RoWA554Bz1dZKpnxau2nS_1tw8QNAk08ybXFplx3nn-Nv6Yy1Ng.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 29021,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_aero_x16_amd_ryzen_ai_7_350_ddr5_32gb_ssd_1tb_16_wqxga_ips_165hz_8gb_rtx5070_backlit_wi": {
+    "product_id": "card_895e171ffad1",
+    "display_name": "GIGABYTE AERO X16 (AMD Ryzen AI 7-350/ DDR5 32GB/ SSD 1TB/ 16\" WQXGA IPS 165Hz/ 8GB RTX5070/ Backlit/ Win11/ RU) White (1WH93UAC64DH)",
+    "image_url": "https://cdn4.telesco.pe/file/uSB4NO0f3jM1eXeQuz9pEArPYsYCSozbBIvxbGtkPDTNcrr_RkO2ioEqpa4lyku6InF1kAqnt1EjaVraGGJTB4Oqq3JnG_RNXYqYv-qsgsKMoZTvJJT2jHFgMHE1WCCA5VFASWPlZkvFLzKxsZryw_Grfwg62-chn5ERZvJkbaklZw6LlIVETViR37lg-ZTfUpZf5HFd6IAaZw2qdcbbVhxH9xvji0VWe_p_9qmzqN_vWsqY6KfpU480dqQr0gXDbZQ705DdVKnvFloT7erFaSqwrxk3qVgBHIFRjmwxhurz8cmEoSqtxZETJrMW53YXnDrp0C8yZnC2RP0jnLciRA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28908,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "hp_omen_max_16_ah0019ci_9z2_intel_core_ultra_9_275hx_ddr5_64gb_ssd_2tb_16_wqxga_ips_240hz_24gb_r": {
+    "product_id": "card_dbb160cbd1de",
+    "display_name": "HP Omen MAX 16-ah0019ci (9Z2) (Intel Core Ultra 9-275HX / DDR5 64GB/ SSD 2TB/ 16 WQXGA IPS 240hz/ 24GB RTX5090/RGB Backlit/ FreeDOS/ RU) Shadow black (BK9Z2EA) (перечисление)",
+    "image_url": "https://cdn4.telesco.pe/file/rOQnyEqQvh4HrPNelgXnGt10gHvgm0G5vpoI9PksvVFYhvNdpR_l_-AmdcyUYeSh3PEWcIC2AhIdWhZaA3jVikq8C3ToGIvpP0jScJnduaTLaiwfqX7OZgOpqq_zvkPx6ipI1RZYnE-DMPGoUrwy76QOyY7nv-5lCR9Fz8nSR2T8ypXzHTU945xb5scCHdbU6OzkKqI5Gi13IJu_bR5FVqt1OHNViTv3j0JWVeQsOFwVfeKmG_I9quxnN5ef_Th2GUGyTLIIXaUcZGJwcyTEAbQyMIG3XzDmXdI7eCkav6rlg5JBSklWhS6z294noeE4S9vVYPittjZOrf-w0EYsnA.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28435,
+    "score": 0.94,
+    "notes": "verified:age_tg:t.me"
+  },
+  "gigabyte_32gb_geforce_rtx5090_gaming_oc_ddr7_gv_n5090gaming_oc_32gd": {
+    "product_id": "card_97ea8f02791f",
+    "display_name": "Gigabyte - 32GB GeForce RTX5090 GAMING OC DDR7 GV-N5090GAMING OC-32GD",
+    "image_url": "https://cdn4.telesco.pe/file/JiF6iOLFKjUiUQIhKtKrRbPGETvb__aSK0xvAPjXI48kORIVhIk6sgWLZ4-XCrm3eZ451gjd45eBcMezxs3scb0mskswb9v-Y0v_lsD07tPfL51GdhQr7GPYPSz9WzQ5Y_rbbdA5irifUcYOws4TPBUKOtJg_14cAwED9QZlSJYm12DPH9H7fmdAC1FsVzg8-pRCLDW7Tfd3psK9SGHCAvcl7e0nnUiSAk-92w4cveH_Zna1yf5hStfp6BTsrpPRG8jqJ2VnznoLpSNQO1XXIRuLcXtYPSA-drw2NRIaZii1RqUiBg_Gd4U_h6-WwCKG7hb4n5TW-RY9bmH6LyMLwg.jpg",
+    "image_source": "age_tg",
+    "tg_channel": "agecomputer",
+    "tg_msg_id": 28856,
+    "score": 0.9,
+    "notes": "verified:age_tg:t.me"
+  }
+}
