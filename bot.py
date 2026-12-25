@@ -100,7 +100,7 @@ SEED_MANIFEST_PATH = os.path.join(APP_ROOT_DIR, "data_seed", "verified_images_se
 R23_XLS_URL = (os.environ.get("R23_XLS_URL") or "").strip()
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
 OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
-CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "2"))
+CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "1"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
@@ -222,6 +222,94 @@ tg_connected = False
 tg_user_name = ""
 active_miniapp_ctx = None
 
+# Bulletproof anti-echo guard for Saved Messages (prevents bot from ever replying to its own messages)
+_SAVED_BOT_SENT_IDS: set[int] = set()
+_SAVED_BOT_SENT_TEXTS: Dict[str, float] = {}
+_BOT_GENERATED_PREFIXES = (
+    "🤖 ", "🔐 ", "🧪 ", "📊 ", "🖼 ", "🧠 ", "🔔 ", "🚨 ",
+    "👤 Mijoz:", "Assalomu alaykum!", "🔍 «", "🛒 Buyurtma",
+    "📋 ", "🔄 ", "📤 ", "⏳ ", "✅ ", "⏸️ ", "❌ ", "ℹ️ ", "⚠️ ",
+    "📄 ", "⚖️ ", "Komplektdagi mahsulotlar",
+)
+
+# Live Telegram reply & delivery telemetry exposed in /health
+telegram_reply_stats: Dict[str, Any] = {
+    "dm_listener_active": False,
+    "saved_messages_listener_active": False,
+    "replies_sent": 0,
+    "replies_failed": 0,
+    "saved_replies_sent": 0,
+    "dm_replies_sent": 0,
+    "last_reply_at": "",
+    "last_reply_chat_type": "",
+    "last_reply_ok": None,
+    "last_reply_error": "",
+    "last_probe_ok": None,
+    "last_probe_at": "",
+    "last_probe_msg_id": None,
+}
+_LAST_HEALTH_TG_PROBE_TS: float = 0.0
+
+
+def _saved_text_sig(text: str) -> str:
+    norm = re.sub(r"\s+", " ", str(text or "").strip())
+    return sha256_bytes(norm.encode("utf-8"))[:24]
+
+
+def _remember_saved_bot_text(text: str) -> None:
+    if not text:
+        return
+    now = time.time()
+    _SAVED_BOT_SENT_TEXTS[_saved_text_sig(text)] = now
+    if len(_SAVED_BOT_SENT_TEXTS) > 300:
+        cutoff = now - 90.0
+        for k in [k for k, ts in _SAVED_BOT_SENT_TEXTS.items() if ts < cutoff]:
+            _SAVED_BOT_SENT_TEXTS.pop(k, None)
+
+
+def _remember_saved_bot_msg(msg: Any) -> None:
+    mid = getattr(msg, "id", None)
+    if mid is not None:
+        _SAVED_BOT_SENT_IDS.add(int(mid))
+        if len(_SAVED_BOT_SENT_IDS) > 500:
+            oldest = sorted(_SAVED_BOT_SENT_IDS)[:200]
+            for oid in oldest:
+                _SAVED_BOT_SENT_IDS.discard(oid)
+
+
+def is_saved_bot_echo(msg_id: Optional[int], text: str) -> bool:
+    """Return True if a Saved Messages outgoing event was produced by the bot itself."""
+    if msg_id is not None and int(msg_id) in _SAVED_BOT_SENT_IDS:
+        return True
+    s = str(text or "").strip()
+    if not s:
+        return False
+    sig = _saved_text_sig(s)
+    ts = _SAVED_BOT_SENT_TEXTS.get(sig)
+    if ts is not None and (time.time() - ts) <= 90.0:
+        return True
+    if any(s.startswith(pref) for pref in _BOT_GENERATED_PREFIXES):
+        return True
+    if "\n• Asosiy texnik parametrlar:" in s or s.rstrip().endswith("\nDELCOM"):
+        return True
+    return False
+
+
+def _record_tg_reply(chat_type: str, ok: bool, error: str = "") -> None:
+    telegram_reply_stats["last_reply_at"] = utc_now_str()
+    telegram_reply_stats["last_reply_chat_type"] = chat_type
+    telegram_reply_stats["last_reply_ok"] = ok
+    if ok:
+        telegram_reply_stats["replies_sent"] = int(telegram_reply_stats.get("replies_sent", 0)) + 1
+        if chat_type == "saved_messages":
+            telegram_reply_stats["saved_replies_sent"] = int(telegram_reply_stats.get("saved_replies_sent", 0)) + 1
+        else:
+            telegram_reply_stats["dm_replies_sent"] = int(telegram_reply_stats.get("dm_replies_sent", 0)) + 1
+        telegram_reply_stats["last_reply_error"] = ""
+    else:
+        telegram_reply_stats["replies_failed"] = int(telegram_reply_stats.get("replies_failed", 0)) + 1
+        telegram_reply_stats["last_reply_error"] = str(error or "")[:240]
+
 
 def utc_now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
@@ -244,19 +332,27 @@ def _load_age_meta() -> Dict[str, Any]:
     return {}
 
 
-def _save_age_meta(file_date: str, filename: str = "age_latest.xlsx", file_hash: str = "", msg_id: int = 0) -> None:
+def _save_age_meta(
+    file_date: str,
+    filename: str = "age_latest.xlsx",
+    file_hash: str = "",
+    msg_id: int = 0,
+    doc_sig: str = "",
+) -> None:
     iso = extract_iso_date(file_date)
     if not iso:
         return
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
+        prev = _load_age_meta()
         with open(_age_meta_path(), "w", encoding="utf-8") as f:
             json.dump(
                 {
                     "date": iso,
-                    "filename": filename,
-                    "file_hash": file_hash,
-                    "msg_id": int(msg_id or 0),
+                    "filename": filename or prev.get("filename", "age_latest.xlsx"),
+                    "file_hash": file_hash or prev.get("file_hash", ""),
+                    "msg_id": int(msg_id or prev.get("msg_id") or 0),
+                    "doc_sig": doc_sig or prev.get("doc_sig", ""),
                     "updated_at": utc_now_str(),
                 },
                 f,
@@ -272,6 +368,7 @@ def _backfill_age_xlsx_date(
     filename: str = "age_latest.xlsx",
     file_hash: str = "",
     msg_id: int = 0,
+    doc_sig: str = "",
 ) -> bool:
     """Update missing/invalid dates on in-memory age_xlsx products without re-downloading or losing items."""
     iso = extract_iso_date(resolved_date)
@@ -285,7 +382,7 @@ def _backfill_age_xlsx_date(
         if extract_iso_date(p.date) != iso:
             p.date = iso
             changed = True
-    _save_age_meta(iso, filename=filename, file_hash=file_hash, msg_id=msg_id)
+    _save_age_meta(iso, filename=filename, file_hash=file_hash, msg_id=msg_id, doc_sig=doc_sig)
     if changed:
         store.save_state()
         logger.info("Updated Age Excel date to %s for %d products", iso, len(items))
@@ -348,14 +445,20 @@ async def send_telethon_product_card(
     caption: str,
     reply_to: Optional[int] = None,
     include_price_in_image: bool = False,
+    remember_saved: bool = False,
 ) -> bool:
     """Send verified 1080x1080 DELCOM card via Telethon media cache (0 re-upload, 0 AI tokens)."""
     pid = str(product["product_id"])
     card_path = str(product.get("card_path") or "")
     is_verified = bool(product.get("is_ready_verified")) and bool(card_path) and os.path.exists(card_path)
 
+    if remember_saved:
+        _remember_saved_bot_text(caption)
+
     if not is_verified:
-        await client.send_message(chat_id, caption, reply_to=reply_to)
+        sent_txt = await client.send_message(chat_id, caption, reply_to=reply_to)
+        if remember_saved:
+            _remember_saved_bot_msg(sent_txt)
         return False
 
     if include_price_in_image:
@@ -363,7 +466,9 @@ async def send_telethon_product_card(
         priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, card_path, live_uzs)
         bio = io.BytesIO(priced_bytes)
         bio.name = f"{pid}_priced.jpg"
-        await client.send_file(chat_id, bio, caption=caption, reply_to=reply_to)
+        sent_pr = await client.send_file(chat_id, bio, caption=caption, reply_to=reply_to)
+        if remember_saved:
+            _remember_saved_bot_msg(sent_pr)
         return True
 
     cache_peer = str(product.get("telethon_cache_peer") or "").strip()
@@ -373,13 +478,17 @@ async def send_telethon_product_card(
             peer_arg: Any = int(cache_peer) if cache_peer.lstrip("-").isdigit() else cache_peer
             cached_msg = await client.get_messages(peer_arg, ids=int(cache_mid))
             if cached_msg and getattr(cached_msg, "media", None):
-                await client.send_file(chat_id, cached_msg.media, caption=caption, reply_to=reply_to)
+                sent_c = await client.send_file(chat_id, cached_msg.media, caption=caption, reply_to=reply_to)
+                if remember_saved:
+                    _remember_saved_bot_msg(sent_c)
                 cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
                 return True
         except Exception as exc:
             logger.debug("Telethon media cache refresh needed for %s: %s", pid, exc)
 
     sent = await client.send_file(chat_id, card_path, caption=caption, reply_to=reply_to)
+    if remember_saved:
+        _remember_saved_bot_msg(sent)
     try:
         packed = tg_utils.pack_bot_file_id(sent.media) if getattr(sent, "media", None) else ""
         cards_db.save_telethon_cache(pid, packed or "", str(chat_id), int(sent.id))
@@ -576,23 +685,26 @@ def ingest_r23_bytes(raw_bytes: bytes, filename: str = "r23_latest.xls", persist
 
 
 def load_r23_from_disk() -> int:
-    """Load latest R23 .xls from DATA_DIR (or seed from bundled_data on first boot)."""
+    """Load latest R23 .xls/.xlsx/.csv from DATA_DIR (or seed from bundled_data on first boot)."""
     os.makedirs(DATA_DIR, exist_ok=True)
     target_path = os.path.join(DATA_DIR, "r23_latest.xls")
     meta_path = os.path.join(DATA_DIR, "r23_meta.json")
     chosen_path = ""
     chosen_filename = ""
 
-    # Check if a newer .xls was dropped directly into DATA_DIR
-    xls_candidates = sorted(
-        glob.glob(os.path.join(DATA_DIR, "*.xls")),
-        key=lambda p: os.path.getmtime(p),
-        reverse=True,
+    # Check all R23 candidate files (.xls, r23*.xlsx, r23*.csv) sorted newest first
+    disk_candidates = list(
+        dict.fromkeys(
+            glob.glob(os.path.join(DATA_DIR, "*.xls"))
+            + glob.glob(os.path.join(DATA_DIR, "r23*.xlsx"))
+            + glob.glob(os.path.join(DATA_DIR, "r23*.csv"))
+        )
     )
+    xls_candidates = sorted(disk_candidates, key=lambda p: os.path.getmtime(p), reverse=True)
     if xls_candidates:
         chosen_path = xls_candidates[0]
         chosen_filename = os.path.basename(chosen_path)
-        if os.path.abspath(chosen_path) == os.path.abspath(target_path) and os.path.exists(meta_path):
+        if os.path.basename(chosen_path).startswith("r23_latest.") and os.path.exists(meta_path):
             try:
                 with open(meta_path, "r", encoding="utf-8") as mf:
                     meta = json.load(mf)
@@ -668,8 +780,7 @@ async def sync_telegram_channel_posts(
     """
     Incremental Telegram channel sync:
       - Saves last checked post ID in SQLite (sync_state.last_post_id).
-      - On subsequent syncs, fetches ONLY new posts with min_id=last_post_id instead of
-        re-scanning the full channel history every day.
+      - Fetches new posts (min_id=last_post_id) AND checks the latest 25 posts for edited prices!
       - Zero AI calls; never re-analyzes images or unchanged posts.
     """
     prev_state = store.cache_store.get_sync_state(store_key)
@@ -683,6 +794,7 @@ async def sync_telegram_channel_posts(
     existing_by_key: Dict[str, Product] = {normalize_key(p.name): p for p in store.by_source.get(store_key, [])}
     highest_id = last_post_id
     new_posts_count = 0
+    edited_updates = 0
 
     try:
         iter_kwargs: Dict[str, Any] = {"limit": limit}
@@ -690,9 +802,12 @@ async def sync_telegram_channel_posts(
             iter_kwargs["min_id"] = last_post_id
 
         new_items: List[Product] = []
+        seen_ids: set[int] = set()
         async for msg in client.iter_messages(channel, **iter_kwargs):
-            if msg.id and msg.id > highest_id:
-                highest_id = int(msg.id)
+            if msg.id:
+                seen_ids.add(int(msg.id))
+                if msg.id > highest_id:
+                    highest_id = int(msg.id)
             text = (msg.message or "").strip()
             if not text:
                 continue
@@ -703,9 +818,29 @@ async def sync_telegram_channel_posts(
             new_items.append(prod)
             new_posts_count += 1
 
-        if new_items or not existing_by_key or store_key == "delcom":
+        # Also check the latest 25 messages for edited prices (catches in-place price updates!)
+        if last_post_id > 0 and existing_by_key:
+            async for msg in client.iter_messages(channel, limit=25):
+                if not msg.id or int(msg.id) in seen_ids:
+                    continue
+                if not getattr(msg, "edit_date", None):
+                    continue
+                text = (msg.message or "").strip()
+                if not text:
+                    continue
+                dt = (msg.edit_date or msg.date).strftime("%Y-%m-%d") if (msg.edit_date or msg.date) else ""
+                prod = parse_telegram_price_post(text, msg.id, dt, source_name, channel)
+                if not prod:
+                    continue
+                k = normalize_key(prod.name)
+                old_p = existing_by_key.get(k)
+                if old_p is None or abs(old_p.price - prod.price) > 0.01 or old_p.date != prod.date:
+                    new_items.append(prod)
+                    edited_updates += 1
+
+        if new_items or not existing_by_key:
             merged: Dict[str, Product] = {}
-            # Newer posts take priority over older cached posts
+            # Newer / edited posts take priority over older cached posts
             for prod in new_items:
                 k = normalize_key(prod.name)
                 if k not in merged:
@@ -729,75 +864,138 @@ async def sync_telegram_channel_posts(
                 last_items=_serialize_products(final_items),
             )
             logger.info(
-                "Incremental sync @%s: %d new priced posts (last_post_id=%d -> %d, total=%d, delta=%s)",
-                channel, new_posts_count, last_post_id, highest_id, len(final_items), delta,
+                "Incremental sync @%s: %d new, %d edited priced posts (last_post_id=%d -> %d, total=%d, delta=%s)",
+                channel, new_posts_count, edited_updates, last_post_id, highest_id, len(final_items), delta,
             )
         else:
             store.last_sync[store_key] = utc_now_str()
             if highest_id > last_post_id:
                 store.cache_store.save_sync_state(store_key, last_post_id=highest_id)
-            logger.info("Incremental sync @%s: 0 new priced posts (cursor=%d)", channel, highest_id)
+            logger.info("Incremental sync @%s: 0 new/edited priced posts (cursor=%d)", channel, highest_id)
     except Exception as exc:
         logger.error("Failed syncing @%s: %s", channel, exc)
     return len(store.by_source.get(store_key, []))
 
 
-async def sync_age_pinned_excel(client: TelegramClient) -> int:
-    """Download the latest pinned or recent .xlsx price list from @agecomputer with SHA-256 deduplication."""
+async def sync_age_pinned_excel(client: TelegramClient, force: bool = False) -> int:
+    """
+    Download the NEWEST .xlsx price list from @agecomputer across:
+      1. ALL pinned messages (InputMessagesFilterPinned + InputMessagePinned)
+      2. Latest 120 channel messages (so newer unpinned price lists are NEVER missed!)
+    Detects in-place edited pinned Excel files via composite doc_sig (msg_id:doc_id:edit_ts)
+    and SHA-256 content deduplication.
+    """
     try:
-        from telethon.tl.types import InputMessagePinned
+        from telethon.tl.types import InputMessagePinned, InputMessagesFilterPinned
 
-        candidate = None
+        candidates: List[Any] = []
+        seen_cids: set[int] = set()
+
+        def _is_age_excel(msg: Any) -> bool:
+            if not msg or not getattr(msg, "document", None) or not getattr(msg, "file", None):
+                return False
+            fn = str(getattr(msg.file, "name", "") or "").lower()
+            return fn.endswith(".xlsx") or fn.endswith(".xls")
+
+        # 1) Check all pinned messages (handles multiple pinned messages)
         try:
-            pinned = await client.get_messages("agecomputer", ids=InputMessagePinned())
-            if pinned and pinned.document and pinned.file and pinned.file.name and pinned.file.name.lower().endswith(".xlsx"):
-                candidate = pinned
+            async for pmsg in client.iter_messages("agecomputer", filter=InputMessagesFilterPinned(), limit=10):
+                if _is_age_excel(pmsg) and int(pmsg.id) not in seen_cids:
+                    seen_cids.add(int(pmsg.id))
+                    candidates.append(pmsg)
         except Exception:
-            pass
+            try:
+                pinned = await client.get_messages("agecomputer", ids=InputMessagePinned())
+                if _is_age_excel(pinned) and int(pinned.id) not in seen_cids:
+                    seen_cids.add(int(pinned.id))
+                    candidates.append(pinned)
+            except Exception:
+                pass
 
-        if candidate is None:
+        # 2) ALWAYS scan latest 120 messages too (newer unpinned Excel beats stale pinned Excel!)
+        try:
             async for msg in client.iter_messages("agecomputer", limit=120):
-                if msg.document and msg.file and msg.file.name and msg.file.name.lower().endswith(".xlsx"):
-                    candidate = msg
-                    break
+                if _is_age_excel(msg) and int(msg.id) not in seen_cids:
+                    seen_cids.add(int(msg.id))
+                    candidates.append(msg)
+        except Exception as exc:
+            logger.debug("Age recent message scan warning: %s", exc)
+
+        # Pick the newest candidate by (edit_date or post_date, msg_id)
+        candidate = None
+        if candidates:
+            def _msg_sort_key(m: Any) -> tuple:
+                dt_eff = getattr(m, "edit_date", None) or getattr(m, "date", None)
+                ts = dt_eff.timestamp() if dt_eff else 0.0
+                is_xlsx = 1 if str(getattr(m.file, "name", "") or "").lower().endswith(".xlsx") else 0
+                return (is_xlsx, ts, int(getattr(m, "id", 0) or 0))
+
+            candidates.sort(key=_msg_sort_key, reverse=True)
+            candidate = candidates[0]
 
         if candidate is not None:
             prev_state = store.cache_store.get_sync_state("age_xlsx")
+            prev_meta = _load_age_meta()
+            eff_dt_obj = getattr(candidate, "edit_date", None) or getattr(candidate, "date", None)
             msg_dt = ""
-            if getattr(candidate, "date", None):
+            if eff_dt_obj:
                 try:
-                    cdate = candidate.date
+                    cdate = eff_dt_obj
                     if cdate.tzinfo is None:
                         cdate = cdate.replace(tzinfo=timezone.utc)
                     msg_dt = cdate.astimezone(TASHKENT_TZ).strftime("%Y-%m-%d")
                 except Exception:
-                    msg_dt = candidate.date.strftime("%Y-%m-%d")
-            fname_dt = extract_iso_date(str(candidate.file.name or "")) if candidate.file else ""
+                    msg_dt = eff_dt_obj.strftime("%Y-%m-%d")
+            fname = str(candidate.file.name or "age_latest.xlsx") if candidate.file else "age_latest.xlsx"
+            fname_dt = extract_iso_date(fname)
             candidate_dt = fname_dt or msg_dt
+            doc_id = int(getattr(candidate.document, "id", 0) or 0)
+            edit_ts = int(getattr(candidate, "edit_date", None).timestamp()) if getattr(candidate, "edit_date", None) else 0
+            doc_sig = f"{int(candidate.id)}:{doc_id}:{edit_ts}"
 
-            if int(prev_state.get("last_post_id") or 0) == int(candidate.id) and store.by_source.get("age_xlsx"):
+            same_doc = (
+                not force
+                and prev_meta.get("doc_sig") == doc_sig
+                and int(prev_state.get("last_post_id") or 0) == int(candidate.id)
+                and bool(store.by_source.get("age_xlsx"))
+            )
+            if same_doc:
                 if candidate_dt:
                     _backfill_age_xlsx_date(
                         candidate_dt,
-                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        filename=fname,
                         file_hash=str(prev_state.get("file_hash") or ""),
                         msg_id=int(candidate.id),
+                        doc_sig=doc_sig,
                     )
-                logger.info("Pinned Age Excel msg_id=%s unchanged (date=%s), skipping download", candidate.id, candidate_dt or "cached")
+                logger.info(
+                    "Age Excel msg_id=%s unchanged (doc_sig=%s, date=%s, checked %d candidates), skipping download",
+                    candidate.id,
+                    doc_sig,
+                    candidate_dt or "cached",
+                    len(candidates),
+                )
                 store.last_sync["age_xlsx"] = utc_now_str()
                 return len(store.by_source["age_xlsx"])
 
-            logger.info("Downloading latest Age Excel from @agecomputer: %s", candidate.file.name)
+            logger.info(
+                "Downloading newest Age Excel from @agecomputer: %s (msg_id=%s, date=%s, candidates=%d)",
+                fname,
+                candidate.id,
+                candidate_dt,
+                len(candidates),
+            )
             raw_bytes = await candidate.download_media(bytes)
             if raw_bytes:
                 fhash = sha256_bytes(raw_bytes)
                 resolved_dt = candidate_dt or extract_xlsx_date(raw_bytes) or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
-                if prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
+                if not force and prev_state.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
                     _backfill_age_xlsx_date(
                         resolved_dt,
-                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        filename=fname,
                         file_hash=fhash,
                         msg_id=int(candidate.id),
+                        doc_sig=doc_sig,
                     )
                     logger.info("Age Excel SHA-256 unchanged (%s, date=%s), skipping re-parse", fhash[:10], resolved_dt)
                     store.cache_store.save_sync_state("age_xlsx", last_post_id=int(candidate.id))
@@ -814,14 +1012,15 @@ async def sync_age_pinned_excel(client: TelegramClient) -> int:
                     )
                     _save_age_meta(
                         resolved_dt,
-                        filename=str(candidate.file.name or "age_latest.xlsx"),
+                        filename=fname,
                         file_hash=fhash,
                         msg_id=int(candidate.id),
+                        doc_sig=doc_sig,
                     )
                     logger.info("Synced %d Age Computers products (%s, delta=%s)", len(items), resolved_dt, delta)
                     return len(items)
     except Exception as exc:
-        logger.error("Failed downloading pinned Excel from @agecomputer: %s", exc)
+        logger.error("Failed downloading latest Excel from @agecomputer: %s", exc)
 
     if not store.by_source.get("age_xlsx"):
         return load_age_fallback_from_disk()
@@ -849,7 +1048,8 @@ async def sync_r23_remote() -> int:
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
     load_fortpro_from_disk()
-    load_delcom_json_from_disk()
+    if not store.by_source.get("delcom"):
+        load_delcom_json_from_disk()
     await sync_r23_remote()
     await sync_telegram_channel_posts(client, "delcomuz", "Delcom", "delcom", limit=250)
     await sync_age_pinned_excel(client)
@@ -882,7 +1082,10 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
                         pass
                 v6_engine.demand.mark_notified(rm["demand_id"])
             try:
-                await client.send_message("me", "\n".join(lines))
+                restock_msg = "\n".join(lines)
+                _remember_saved_bot_text(restock_msg)
+                sent_rm = await client.send_message("me", restock_msg)
+                _remember_saved_bot_msg(sent_rm)
             except Exception:
                 pass
     except Exception as exc:
@@ -942,6 +1145,9 @@ def _sync_v6_after_query(
 ) -> None:
     """Persist Smart Memory sessions, record Zero-Token telemetry, and log missing products to Smart Demand (0 AI tokens)."""
     try:
+        is_not_found = bool(res.get("not_found")) or res.get("reason") == "no_match"
+        if record_demand and is_not_found and len(text.strip()) >= 4 and not text.strip().startswith("."):
+            v6_engine.demand.record_missing_product(query=text.strip(), telegram_id=sid)
         if res.get("should_reply"):
             if sid:
                 live_sess = store.chat_sessions.get(sid)
@@ -950,9 +1156,13 @@ def _sync_v6_after_query(
                 elif isinstance(live_sess, list) and live_sess:
                     v6_engine.memory.save_session(sid, serialize_custom_list(live_sess), "custom_config")
             qtype = (
-                "budget_build"
-                if res.get("is_budget_build")
-                else ("config" if res.get("is_config") else ("discount_negotiation" if res.get("is_discount") else "search"))
+                "not_found_fallback"
+                if res.get("not_found")
+                else (
+                    "budget_build"
+                    if res.get("is_budget_build")
+                    else ("config" if res.get("is_config") else ("discount_negotiation" if res.get("is_discount") else "search"))
+                )
             )
             used_ai = int(res.get("router_level", 0) or 0) > 0
             v6_engine.zero_token.log_query(
@@ -966,8 +1176,7 @@ def _sync_v6_after_query(
                 cache_hit=bool(res.get("cache_hit", False)),
                 session_id=sid,
             )
-        elif record_demand and res.get("reason") == "no_match" and len(text.strip()) >= 4 and not text.strip().startswith("."):
-            v6_engine.demand.record_missing_product(query=text.strip(), telegram_id=sid)
+        elif record_demand and is_not_found and len(text.strip()) >= 4 and not text.strip().startswith("."):
             v6_engine.zero_token.log_query(
                 query_type="unfound_demand",
                 used_ai=False,
@@ -986,6 +1195,7 @@ async def process_smart_query(
     user_id: str = "",
     include_admin: bool = False,
     record_profit: bool = False,
+    reply_on_no_match: bool = False,
     target_store: Optional[CatalogStore] = None,
     target_router: Optional[SmartModelRouter] = None,
     target_guard: Optional[APIGuard] = None,
@@ -997,7 +1207,8 @@ async def process_smart_query(
       3. Request coalescing (merges duplicate concurrent identical queries)
       4. Smart Query Cache + Level 0 local NLU / RapidFuzz / Rules (0 tokens!)
       5. Escalate to Level 1/2 ONLY on complex/unresolved queries
-      6. Persist V6 Smart Memory sessions, Zero-Token telemetry, and Smart Demand.
+      6. Guaranteed UZS-only polite reply on hardware not-found when reply_on_no_match=True
+      7. Persist V6 Smart Memory sessions, Zero-Token telemetry, and Smart Demand.
     """
     st = target_store or store
     rt = target_router or ai_router
@@ -1044,7 +1255,7 @@ async def process_smart_query(
             logger.debug("V6 stateful pre-check skip: %s", exc)
 
     has_sess = st.has_session(sid) or (use_v6_hooks and bool(sid and v6_engine.memory.get_session(sid)))
-    coalesce_key = f"{uid if has_sess else 'pub'}|{int(include_admin)}|{st.currency_display}|{text.strip().lower()}"
+    coalesce_key = f"{uid if has_sess else 'pub'}|{int(include_admin)}|{int(reply_on_no_match)}|{st.currency_display}|{text.strip().lower()}"
     cache_ckey = ""
     if st.cache_store is not None:
         scope = "admin" if include_admin else "customer"
@@ -1102,6 +1313,7 @@ async def process_smart_query(
                         session_id=sid or None,
                         record_profit=record_profit,
                         user_id=uid,
+                        reply_on_no_match=reply_on_no_match,
                     )
             return st.handle_query(
                 text,
@@ -1110,6 +1322,7 @@ async def process_smart_query(
                 session_id=sid or None,
                 record_profit=record_profit,
                 user_id=uid,
+                reply_on_no_match=reply_on_no_match,
             )
 
         # Step 3: Tender / non-standard complex config -> Level 2 with top 5-10 pre-filtered candidates
@@ -1125,9 +1338,10 @@ async def process_smart_query(
                 session_id=sid or None,
                 record_profit=record_profit,
                 user_id=uid,
+                reply_on_no_match=reply_on_no_match,
             )
 
-        # Step 4: Execute Level 0 directly (covers 80-90%+ of all queries with 0 tokens!)
+        # Step 4: Execute Level 0 directly (covers 90%+ of all queries with 0 tokens!)
         res = st.handle_query(
             text,
             include_admin=include_admin,
@@ -1135,6 +1349,7 @@ async def process_smart_query(
             session_id=sid or None,
             record_profit=record_profit,
             user_id=uid,
+            reply_on_no_match=reply_on_no_match,
         )
 
         # Step 5: Escalate to Level 1 ONLY if Level 0 could not match and query looks like complex typo/mixed prose
@@ -1157,6 +1372,7 @@ async def process_smart_query(
                     record_profit=record_profit,
                     use_cache=False,
                     user_id=uid,
+                    reply_on_no_match=reply_on_no_match,
                 )
 
         return res
@@ -1174,10 +1390,118 @@ async def process_smart_query(
     return result
 
 
+TPLINK_840_EQUIV_QUERIES = [
+    "840 tplink",
+    "Router tplink 840",
+    "TP-Link TL-WR840N",
+    "tplink840",
+    "роутер 840",
+    "wifi router 840",
+]
+
+
+def run_search_health_probe() -> Dict[str, Any]:
+    """
+    Fast (<15ms, 0 AI tokens, zero DB mutation) product search health check:
+      1. Verifies live catalog search returns in-stock UZS results at 0 AI tokens.
+      2. Verifies all 6 TP-Link 840 query phrasings resolve to the EXACT SAME canonical product/target,
+         never return wrong-category items (like HP EliteOne 840 or MSI B840M),
+         always produce a non-empty UZS-only reply (even if OOS), and use 0 AI tokens.
+    """
+    t0 = time.perf_counter()
+    counts = store.counts()
+    fresh_items = store.fresh_products()
+    if not fresh_items:
+        return {
+            "ok": False,
+            "reason": "empty_catalog",
+            "total_products": counts.get("total", 0),
+            "fresh_products": 0,
+            "tokens_used": 0,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+
+    # 1. Live in-stock search probe (pick known item or first fresh item)
+    probe_q = "TP-Link TL-WR841N" if any("wr841" in p.search_text for p in fresh_items) else (
+        "RTX 5060" if any("5060" in p.search_text for p in fresh_items) else fresh_items[0].name[:40]
+    )
+    live_res = store.handle_query(
+        probe_q,
+        include_admin=False,
+        record_profit=False,
+        use_cache=False,
+        record_telemetry=False,
+        reply_on_no_match=True,
+    )
+    live_reply = str(live_res.get("reply") or "")
+    live_ok = (
+        bool(live_res.get("should_reply"))
+        and int(live_res.get("matches_count", 0) or 0) >= 1
+        and ("so'm" in live_reply)
+        and ("$" not in live_reply)
+        and int(live_res.get("input_tokens", 0) or 0) == 0
+    )
+
+    # 2. All 6 TP-Link 840 queries equivalence + UZS-only + never-silent + 0-token probe
+    targets = set()
+    all_replied = True
+    all_uzs_only = True
+    no_false_positive = True
+    zero_tokens = True
+    per_query: Dict[str, str] = {}
+
+    for q in TPLINK_840_EQUIV_QUERIES:
+        zt = zero_search.process_message(q, session_id="", include_admin=False, is_bot_api=True)
+        if zt.mode in ("single_card", "priced_card") and zt.product:
+            target_id = str(zt.product.get("canonical_key") or zt.product.get("display_name") or "")
+            rep_txt = zt.caption
+            toks = int(zt.tokens_used or 0)
+            per_query[q] = f"card:{zt.product.get('display_name')}"
+        else:
+            q_res = store.handle_query(
+                q,
+                include_admin=False,
+                record_profit=False,
+                use_cache=False,
+                record_telemetry=False,
+                reply_on_no_match=True,
+            )
+            rep_txt = str(q_res.get("reply") or "")
+            target_id = str(q_res.get("canonical_target") or (q_res.get("reply") or "")[:60])
+            toks = int(q_res.get("input_tokens", 0) or 0) + int(q_res.get("output_tokens", 0) or 0)
+            if not q_res.get("should_reply"):
+                all_replied = False
+            per_query[q] = f"legacy:{q_res.get('reason') or 'matched'}:{target_id}"
+        targets.add(target_id)
+        if not rep_txt.strip():
+            all_replied = False
+        if "so'm" not in rep_txt or "$" in rep_txt:
+            all_uzs_only = False
+        if any(bad in rep_txt.lower() for bad in ("eliteone", "b840m", "hdwt840", "keystone")):
+            no_false_positive = False
+        if toks != 0:
+            zero_tokens = False
+
+    equiv_ok = len(targets) == 1 and all_replied and all_uzs_only and no_false_positive and zero_tokens
+    return {
+        "ok": live_ok and equiv_ok,
+        "live_query": probe_q,
+        "live_search_ok": live_ok,
+        "tplink_840_equivalence_ok": equiv_ok,
+        "tplink_840_unique_targets": len(targets),
+        "all_replied": all_replied,
+        "uzs_only": all_uzs_only,
+        "no_false_positive": no_false_positive,
+        "tokens_used": 0,
+        "sample_results": per_query,
+        "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
 async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_telegram: bool = False) -> Dict[str, Any]:
     """
     Execute real end-to-end V6 verification against the live catalog (0 AI tokens, zero DB pollution)
-    and optionally deliver the live .bot status + V6 report into Telegram Saved Messages.
+    including all 6 TP-Link 840 equivalence checks, not-found fallback, and live Telegram delivery.
     """
     binfo = get_build_info()
     counts = store.counts()
@@ -1205,6 +1529,17 @@ async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_tel
             "ok": len(zt_hits) > 0,
             "matches": len(zt_hits),
             "top_match": zt_hits[0].name[:60] if zt_hits else "",
+            "tokens_used": 0,
+        }
+
+        # 2b. TP-Link 840 6-query equivalence + UZS-only + never-silent check (0 tokens)
+        search_probe = run_search_health_probe()
+        checks["tplink_840_equivalence"] = {
+            "ok": bool(search_probe.get("tplink_840_equivalence_ok")),
+            "unique_targets": search_probe.get("tplink_840_unique_targets"),
+            "uzs_only": search_probe.get("uzs_only"),
+            "all_replied": search_probe.get("all_replied"),
+            "no_false_positive": search_probe.get("no_false_positive"),
             "tokens_used": 0,
         }
 
@@ -1285,6 +1620,7 @@ async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_tel
         f"• Versiya: v{binfo['version']} | Commit: {binfo['commit_short']} | Deploy: {binfo['deployed_at_uzt']}",
         f"• Baza: {counts.get('total', 0)} ta | Age Excel sana: {age_date}",
         f"• Zero-Token qidiruv: {'✅' if checks['v6_zero_token_search']['ok'] else '❌'} (0 token)",
+        f"• TP-Link 840 6× ekvivalent + UZS-only: {'✅' if checks['tplink_840_equivalence']['ok'] else '❌'} (0 token)",
         f"• Smart Memory (build + edit): {'✅' if checks['v6_smart_memory']['ok'] else '❌'} (0 token)",
         f"• Smart Profit (chegirma himoyasi): {'✅' if checks['v6_smart_profit_discount']['ok'] else '❌'} (0 token)",
         f"• Smart Stock: {'✅' if checks['v6_smart_stock']['ok'] else '❌'}",
@@ -1296,15 +1632,25 @@ async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_tel
     tg_delivery: Dict[str, Any] = {"sent": False, "status_msg_id": None, "report_msg_id": None}
     if send_telegram and client is not None and client.is_connected():
         try:
+            _remember_saved_bot_text(status_text)
             m1 = await client.send_message("me", status_text)
+            _remember_saved_bot_msg(m1)
+            _remember_saved_bot_text(report_text)
             m2 = await client.send_message("me", report_text)
+            _remember_saved_bot_msg(m2)
             tg_delivery = {
                 "sent": True,
                 "status_msg_id": getattr(m1, "id", None),
                 "report_msg_id": getattr(m2, "id", None),
             }
+            telegram_reply_stats["last_probe_ok"] = True
+            telegram_reply_stats["last_probe_at"] = utc_now_str()
+            telegram_reply_stats["last_probe_msg_id"] = getattr(m2, "id", None)
         except Exception as exc:
             tg_delivery = {"sent": False, "error": str(exc)}
+            telegram_reply_stats["last_probe_ok"] = False
+            telegram_reply_stats["last_probe_at"] = utc_now_str()
+            telegram_reply_stats["last_reply_error"] = str(exc)[:240]
 
     return {
         "ok": all_ok,
@@ -1393,7 +1739,7 @@ def build_openapi_spec() -> Dict[str, object]:
             "/api/v1/products": {
                 "get": {
                     "operationId": "searchProducts",
-                    "summary": "Kompyuter qismlari narxini qidirish (mijoz narxi, USD va UZS)",
+                    "summary": "Kompyuter qismlari narxini qidirish (mijoz narxi, so'mda)",
                     "parameters": [
                         {"name": "q", "in": "query", "required": True, "schema": {"type": "string"}},
                         {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer", "default": 5}},
@@ -1413,7 +1759,7 @@ def build_openapi_spec() -> Dict[str, object]:
                                     "type": "object",
                                     "required": ["text"],
                                     "properties": {
-                                        "text": {"type": "string", "description": "Masalan: '800$ ga kompyuter xisoplab ber' yoki 'RTX 5060 qo'y'"},
+                                        "text": {"type": "string", "description": "Masalan: '800$ ga kompyuter xisoplab ber' yoki '840 tplink'"},
                                         "session_id": {"type": "string", "description": "Oldingi konfiguratsiyani eslab qolish uchun chat/sessiya ID"},
                                     },
                                 }
@@ -1458,23 +1804,79 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     global active_miniapp_ctx
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
-    async def health(_request: web.Request) -> web.Response:
+    async def health(request: web.Request) -> web.Response:
+        global _LAST_HEALTH_TG_PROBE_TS
         binfo = get_build_info()
         mon = store.cache_store.get_monitoring_report(
             daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
             monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
         )
         ai_stats = v6_engine.zero_token.get_usage_stats()
+        search_health = run_search_health_probe()
+
+        tg_live_connected = bool(tg_connected and (client is None or client.is_connected()))
+        probe_requested = request.query.get("probe_telegram") in ("1", "true", "yes")
+        probe_result: Optional[Dict[str, Any]] = None
+        if probe_requested and client is not None and client.is_connected():
+            now_ts = time.time()
+            if (now_ts - _LAST_HEALTH_TG_PROBE_TS) >= 30.0:
+                _LAST_HEALTH_TG_PROBE_TS = now_ts
+                try:
+                    probe_msg = (
+                        f"✅ AIDelcom V6 Health Check ({binfo['commit_short']}): "
+                        f"Server OK | Qidiruv {'OK' if search_health['ok'] else 'WARN'} "
+                        f"({search_health['latency_ms']}ms, 0 token) | Telegram javob tizimi faol."
+                    )
+                    _remember_saved_bot_text(probe_msg)
+                    sent_p = await client.send_message("me", probe_msg)
+                    _remember_saved_bot_msg(sent_p)
+                    telegram_reply_stats["last_probe_ok"] = True
+                    telegram_reply_stats["last_probe_at"] = utc_now_str()
+                    telegram_reply_stats["last_probe_msg_id"] = getattr(sent_p, "id", None)
+                    probe_result = {"sent": True, "msg_id": getattr(sent_p, "id", None)}
+                except Exception as exc:
+                    telegram_reply_stats["last_probe_ok"] = False
+                    telegram_reply_stats["last_probe_at"] = utc_now_str()
+                    telegram_reply_stats["last_reply_error"] = str(exc)[:240]
+                    probe_result = {"sent": False, "error": str(exc)}
+            else:
+                probe_result = {"sent": False, "throttled": True}
+
+        tg_reply_health = {
+            "ok": bool(
+                tg_live_connected
+                and telegram_reply_stats.get("dm_listener_active")
+                and telegram_reply_stats.get("saved_messages_listener_active")
+                and (telegram_reply_stats.get("last_probe_ok") is not False)
+            ) if client is not None else True,
+            "connected": tg_live_connected,
+            **telegram_reply_stats,
+        }
+        if probe_result is not None:
+            tg_reply_health["active_probe"] = probe_result
+
+        v6_h = v6_engine.healing.health_report(
+            tg_connected=tg_live_connected,
+            catalog_counts=store.counts(),
+            ai_status=ai_stats["limits"],
+        )
+        if not search_health["ok"]:
+            v6_h["warnings"].append("Product search health probe failed")
+            v6_h["status"] = "degraded"
+        if client is not None and not tg_reply_health["ok"]:
+            v6_h["warnings"].append("Telegram listener or reply delivery degraded")
+            v6_h["status"] = "degraded"
+
         return web.json_response(
             {
-                "ok": True,
+                "ok": bool(search_health["ok"] or store.counts().get("total", 0) == 0),
                 "service": "delcom-price-bot",
                 "product_name": __product_name__,
                 "version": __version__,
                 "commit_id": binfo["commit_short"],
                 "deployed_at": binfo["deployed_at_uzt"],
                 "build_info": binfo,
-                "telegram_connected": tg_connected,
+                "telegram_connected": tg_live_connected,
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
@@ -1488,6 +1890,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "counts": store.counts(),
                 "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
+                "search_health": search_health,
+                "telegram_reply_health": tg_reply_health,
                 "r23_report": store.r23_last_report,
                 "profit_today": store.get_profit_summary(),
                 "zero_token": {
@@ -1498,11 +1902,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                     "avg_latency_ms": ai_stats["today_avg_latency_ms"],
                     "rapidfuzz_enabled": ai_stats["rapidfuzz_enabled"],
                 },
-                "v6_health": v6_engine.healing.health_report(
-                    tg_connected=tg_connected,
-                    catalog_counts=store.counts(),
-                    ai_status=ai_stats["limits"],
-                ),
+                "v6_health": v6_h,
                 "voice_status": v6_engine.voice.status(),
                 "last_sync": store.last_sync,
                 "v5_monitoring": {
@@ -1564,6 +1964,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         sid = str(body.get("session_id") or "").strip()
         uid = str(body.get("user_id") or sid or request.remote or "web")
         record_profit = bool(body.get("record_profit", True))
+        reply_on_no_match = bool(body.get("reply_on_no_match", True))
 
         # Strict customer security: never allow dot-commands on public endpoint
         if text.startswith("."):
@@ -1577,12 +1978,17 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             user_id=uid,
             include_admin=False,
             record_profit=record_profit,
+            reply_on_no_match=reply_on_no_match,
         )
         safe_keys = (
             "should_reply",
             "reason",
             "reply",
             "matches_count",
+            "not_found",
+            "canonical_target",
+            "alternatives_count",
+            "alternatives",
             "is_budget_build",
             "is_config",
             "is_no_price",
@@ -1983,10 +2389,14 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             return False
         target_ch = (os.environ.get("MARKETING_CHANNEL") or "me").strip()
         try:
+            if target_ch == "me":
+                _remember_saved_bot_text(content)
             if media_path and os.path.exists(media_path):
-                await client.send_file(target_ch, media_path, caption=content[:1024])
+                sent_pub = await client.send_file(target_ch, media_path, caption=content[:1024])
             else:
-                await client.send_message(target_ch, content)
+                sent_pub = await client.send_message(target_ch, content)
+            if target_ch == "me":
+                _remember_saved_bot_msg(sent_pub)
             return True
         except Exception as exc:
             logger.error("Marketing publish error: %s", exc)
@@ -1994,6 +2404,22 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
 
     async def _telegram_selftest(send_telegram: bool = True) -> Dict[str, Any]:
         return await run_v6_live_selftest(client=client, send_telegram=send_telegram)
+
+    def _health_extra() -> Dict[str, Any]:
+        tg_live = bool(tg_connected and (client is None or client.is_connected()))
+        return {
+            "search_health": run_search_health_probe(),
+            "telegram_reply_health": {
+                "ok": bool(
+                    tg_live
+                    and telegram_reply_stats.get("dm_listener_active")
+                    and telegram_reply_stats.get("saved_messages_listener_active")
+                    and (telegram_reply_stats.get("last_probe_ok") is not False)
+                ) if client is not None else True,
+                "connected": tg_live,
+                **telegram_reply_stats,
+            },
+        }
 
     register_v6_routes(
         app,
@@ -2003,6 +2429,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         publish_channel_cb=_publish_channel if client is not None else None,
         build_info_cb=get_build_info,
         telegram_selftest_cb=_telegram_selftest,
+        health_extra_cb=_health_extra,
     )
     return app
 
@@ -2044,9 +2471,23 @@ async def main() -> None:
         per_item_delay=0.6,
     )
 
+    async def _safe_send_saved(text_msg: str) -> Any:
+        _remember_saved_bot_text(text_msg)
+        sent = await client.send_message(me.id, text_msg)
+        _remember_saved_bot_msg(sent)
+        return sent
+
+    async def _safe_reply(event: events.NewMessage.Event, text_msg: str, is_saved: bool = False) -> Any:
+        if is_saved or event.chat_id == me.id:
+            _remember_saved_bot_text(text_msg)
+        sent = await event.reply(text_msg)
+        if is_saved or event.chat_id == me.id:
+            _remember_saved_bot_msg(sent)
+        return sent
+
     async def _notify_admin_saved(text_msg: str) -> None:
         try:
-            await client.send_message(me.id, text_msg)
+            await _safe_send_saved(text_msg)
         except Exception as exc:
             logger.debug("Admin notify error: %s", exc)
 
@@ -2101,329 +2542,46 @@ async def main() -> None:
             fname = "aidelcom_taklif.xlsx"
         bio = io.BytesIO(raw_doc)
         bio.name = fname
-        await client.send_file(chat_target, bio, caption=str(res.get("reply") or "📄 Tayyor fayl"))
+        cap = str(res.get("reply") or "📄 Tayyor fayl")
+        if chat_target == me.id or chat_target == "me":
+            _remember_saved_bot_text(cap)
+        sent = await client.send_file(chat_target, bio, caption=cap)
+        if chat_target == me.id or chat_target == "me":
+            _remember_saved_bot_msg(sent)
         return True
 
-    # --- Saved Messages Admin Commands & Manual Takeover Tracker ---
-    @client.on(events.NewMessage(outgoing=True))
-    async def on_outgoing(event: events.NewMessage.Event) -> None:
-        if not event.is_private:
-            return
-
-        # Saved Messages admin controls + direct CSV/XLSX/XLS upload (FortPro, Age, R23 with SHA-256 hash dedup)
-        if event.chat_id == me.id:
-            if event.document and event.file and event.file.name:
-                fname = event.file.name.lower()
-                if "r23" in fname and (fname.endswith(".xlsx") or fname.endswith(".csv")):
-                    raw = await event.download_media(bytes)
-                    if raw:
-                        res = ingest_r23_bytes(raw, filename=event.file.name, persist=True)
-                        if res.get("skipped_duplicate"):
-                            await event.reply(f"ℹ️ R23 fayl avval yuklangan. Qayta ishlash o'tkazib yuborildi.")
-                            return
-                        diff = res["diff"]
-                        await event.reply(
-                            f"✅ R23 fayl yuklandi! Jami: {res['r23_count']} ta "
-                            f"(+{diff['added']} yangi, ~{diff['updated']} o'zgargan, ={diff['unchanged']} o'zgarishsiz)"
-                        )
-                    return
-                if fname.endswith(".csv"):
-                    raw = await event.download_media(bytes)
-                    if raw:
-                        dup = v6_engine.price_monitor.is_duplicate_file("FortPro", raw)
-                        if dup:
-                            await event.reply("ℹ️ Bu FortPro CSV avval yuklangan (hash bir xil) — qayta ishlanmadi.")
-                            return
-                        os.makedirs(DATA_DIR, exist_ok=True)
-                        parsed = parse_fortpro_csv(raw)
-                        slot = "fortpro_2.csv" if any(p.currency == "UZS" for p in parsed) else "fortpro_1.csv"
-                        with open(os.path.join(DATA_DIR, slot), "wb") as f:
-                            f.write(raw)
-                        total_fp = load_fortpro_from_disk()
-                        if active_miniapp_ctx is not None:
-                            active_miniapp_ctx.bump_version()
-                        d = store.last_sync_delta.get("fortpro") or {}
-                        await event.reply(
-                            f"✅ FortPro fayl yuklandi! Jami: {total_fp} ta "
-                            f"(+{d.get('added', 0)} yangi, ~{d.get('updated', 0)} o'zgargan)"
-                        )
-                    return
-                if fname.endswith(".xlsx"):
-                    raw = await event.download_media(bytes)
-                    if raw:
-                        fhash = sha256_bytes(raw)
-                        age_dt = (
-                            extract_iso_date(str(event.file.name or ""))
-                            or extract_xlsx_date(raw)
-                            or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
-                        )
-                        prev = store.cache_store.get_sync_state("age_xlsx")
-                        if prev.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
-                            _backfill_age_xlsx_date(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
-                            await event.reply(f"ℹ️ Age Excel avval yuklangan (hash={fhash[:10]}, sana={age_dt}). Qayta ishlash o'tkazib yuborildi.")
-                            return
-                        os.makedirs(DATA_DIR, exist_ok=True)
-                        with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
-                            f.write(raw)
-                        items = parse_age_xlsx(raw, file_date=age_dt)
-                        delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
-                        _save_age_meta(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
-                        if active_miniapp_ctx is not None:
-                            active_miniapp_ctx.bump_version()
-                        await event.reply(
-                            f"✅ Age Excel yuklandi ({age_dt})! Jami: {len(items)} ta "
-                            f"(+{delta['added']} yangi, ~{delta['updated']} o'zgargan, ={delta['unchanged']} o'zgarishsiz)"
-                        )
-                    return
-                if fname.endswith(".xls"):
-                    raw = await event.download_media(bytes)
-                    if raw:
-                        res = ingest_r23_bytes(raw, filename=event.file.name, persist=True)
-                        rep = res["report"]
-                        diff = res["diff"]
-                        c = res["counts"]
-                        if res["ok"]:
-                            await event.reply(
-                                f"✅ R23 prays-list avtomatik yangilandi ({event.file.name})!\n"
-                                f"📅 Sana: {rep['detected_date']}\n"
-                                f"➕ Qo'shildi: {diff['added']} ta | 🔄 Yangilandi: {diff['updated']} ta | ➖ O'chirildi: {diff['removed']} ta\n"
-                                f"📦 Jami R23: {rep['loaded_count']} ta (Mavjud: {rep['in_stock_count']} ta)\n"
-                                f"⚠️ Narxsiz o'tkazib yuborildi: {rep['skipped_no_price']} ta\n"
-                                f"📊 Umumiy baza: {c['total']} ta mahsulot"
-                            )
-                        else:
-                            errs = rep.get("errors") or []
-                            err_msg = errs[0].get("reason", "Noma'lum xato") if errs else "Fayldan mahsulot topilmadi"
-                            await event.reply(f"❌ R23 XLS faylini o'qishda xato: {err_msg}")
-                    return
-
-            text = (event.raw_text or "").strip()
-            if not text.startswith("."):
-                return
-            low = text.lower()
-
-            if low == ".bot on":
-                store.auto_reply_enabled = True
-                store.save_state()
-                await event.reply("✅ Avto-javob YOQILDI.")
-                return
-            if low == ".bot off":
-                store.auto_reply_enabled = False
-                store.save_state()
-                await event.reply("⏸️ Avto-javob O'CHIRILDI.")
-                return
-            if low == ".log on":
-                store.admin_notify_enabled = True
-                store.save_state()
-                await event.reply("✅ Admin foyda/tannarx hisobotlari YOQILDI (Saved Messages'ga keladi).")
-                return
-            if low == ".log off":
-                store.admin_notify_enabled = False
-                store.save_state()
-                await event.reply("⏸️ Admin foyda/tannarx hisobotlari O'CHIRILDI.")
-                return
-            if low in (".stats", ".tokens", ".monitor"):
-                await event.reply(format_v5_stats_report())
-                return
-            if low == ".ai":
-                provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
-                g = api_guard.status_summary()
-                binfo = get_build_info()
-                await event.reply(
-                    f"🧠 AIDelcom V6 (v{binfo['version']} · {binfo['commit_short']}) — Smart Model Router holati:\n{provs}\n\n"
-                    f"🛡️ API Guard limitlari:\n"
-                    f"  • Kunlik xarajat limiti: ${g['daily_cost_used_usd']:.4f} / ${g['daily_cost_limit_usd']:.2f}\n"
-                    f"  • Oylik xarajat limiti: ${g['monthly_cost_used_usd']:.4f} / ${g['monthly_cost_limit_usd']:.2f}\n"
-                    f"  • Foydalanuvchi limiti: {g['user_rpm_limit']}/daq | AI: {g['user_daily_ai_limit']}/kun\n"
-                    f"  • Limit tugaganda lokal Level 0 qidiruv uzluksiz ishlaydi."
-                )
-                return
-            if low in (".bot status", ".v6 status", ".status"):
-                await event.reply(format_bot_status_text())
-                return
-            if low in (".v6 test", ".bot selftest"):
-                res_st = await run_v6_live_selftest(client=client, send_telegram=False)
-                await event.reply(res_st["report_text"])
-                return
-            if low == ".sync":
-                await event.reply("🔄 Bazalar inkremental yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...")
-                c = await sync_all(client)
-                await event.reply(
-                    f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
-                    f"{format_freshness_lines(store)}"
-                )
-                return
-
-            # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
-            cmd_reply = apply_admin_setting_command(text, store)
-            if cmd_reply is not None:
-                v6_engine._sync_profit_config_from_store()
-                sync_cards_incremental()
-                await event.reply(cmd_reply)
-                return
-
-            if low == ".cards":
-                st = cards_db.get_stats()
-                binfo = get_build_info()
-                await event.reply(
-                    f"🖼 AIDelcom V6 (v{binfo['version']}) — Smart Product Cards holati:\n"
-                    f"• Noyob mahsulotlar: {st['total_unique_products']}\n"
-                    f"• Tayyor kartochkalar: {st['ready_cards']}\n"
-                    f"• Tasdiqlangan haqiqiy rasm: {st['verified_real_images']}\n"
-                    f"• Rasmi topilmagan: {st['missing_images']}\n"
-                    f"• Ogohlantirishlar: {st['mismatch_warnings']}\n"
-                    f"• Telegram file_id keshi: {st['telegram_file_id_cached']} (hit: {st['file_id_cache_hits']})\n"
-                    f"• AI tokensiz so'rovlar: {st['zero_token_queries']} (AI token: {st['ai_tokens_total']})\n"
-                    f"• O'rtacha tezlik: {st['avg_response_ms']} ms\n"
-                    f"• Disk / RAM: {st['cards_disk_mb']} MB / {st['server_rss_mb']} MB (tejalgan trafik: {st['traffic_saved_mb']} MB)"
-                )
-                return
-
-            if low.startswith(".card "):
-                q = text[6:].strip()
-                zt = zero_search.process_message(q, session_id=str(me.id), include_admin=True, is_bot_api=False)
-                if zt.mode in ("single_card", "priced_card") and zt.product:
-                    await send_telethon_product_card(
-                        client,
-                        me.id,
-                        zt.product,
-                        zt.caption,
-                        reply_to=event.id,
-                        include_price_in_image=zt.include_price_in_image,
-                    )
-                    if zt.admin_reply:
-                        await client.send_message(me.id, zt.admin_reply)
-                elif zt.mode == "disambiguate":
-                    await event.reply(zt.text_reply)
-                else:
-                    await event.reply("⚠️ Ushbu model bo'yicha kartochka topilmadi.")
-                return
-
-            owner_sid = str(me.id)
-            if low in (".excel", ".pdf"):
-                res = await process_smart_query(low[1:], session_id=owner_sid, user_id=owner_sid, include_admin=True)
-                if not await _send_export_if_requested(me.id, res):
-                    await event.reply(str(res.get("reply") or "⚠️ Eksport uchun avval konfiguratsiya hisoblang."))
-                return
-            if low.startswith(".build ") or low.startswith(".build\n"):
-                q = text[6:].strip()
-                if not re.search(r"(kompyuter|sborka|yig|hisobla|xisopla|pc|пк|комп)", q, re.I):
-                    q = f"{q} kompyuter yig'ib ber"
-                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
-                if res["should_reply"] and res["reply"]:
-                    await event.reply(f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}")
-                    if res.get("admin_reply"):
-                        await client.send_message(me.id, str(res["admin_reply"]))
-                else:
-                    await event.reply(f"⚠️ Konfiguratsiya topilmadi (sabab: {res.get('reason', 'nomaʼlum')}).")
-                return
-            if low.startswith(".admin ") or low.startswith(".admin\n"):
-                q = text[6:].strip()
-                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
-                if res.get("admin_reply"):
-                    await event.reply(str(res["admin_reply"]))
-                else:
-                    await event.reply(f"⚠️ Topilmadi (sabab: {res.get('reason', 'topilmadi')}).")
-                return
-            if low.startswith(".test ") or low.startswith(".test\n"):
-                q = text[5:].strip()
-                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
-                if res.get("is_export"):
-                    await _send_export_if_requested(me.id, res)
-                    return
-                if res["should_reply"] and res["reply"]:
-                    await event.reply(f"🧪 Mijozga ketadigan javob (L{res.get('router_level', 0)} | {res.get('latency_ms', 0)}ms):\n\n{res['reply']}")
-                    if res.get("admin_reply"):
-                        await client.send_message(me.id, str(res["admin_reply"]))
-                else:
-                    await event.reply(f"🧪 Javob yuborilmaydi (sabab: {res.get('reason', 'topilmadi')}).")
-                return
-            return
-
-        # Track manual owner messages to customers (ignore our own auto-replies within 2.5s)
-        now = time.time()
-        if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
-            last_owner_reply[event.chat_id] = now
-
-    # --- Incoming Personal DM Auto-Reply (AIDelcom V6 Smart Sales Pro + Zero Token Smart Cards!) ---
-    @client.on(events.NewMessage(incoming=True))
-    async def on_incoming(event: events.NewMessage.Event) -> None:
-        if not store.auto_reply_enabled:
-            return
-        if not event.is_private:
-            return
-
-        sender = await event.get_sender()
-        if not sender or getattr(sender, "bot", False) or getattr(sender, "is_self", False):
-            return
-
-        chat_id = event.chat_id
-        now = time.time()
-        if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
-            logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
-            return
-        if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
-            logger.info("Skipping chat %s (cooldown)", chat_id)
-            return
-
+    async def _handle_telegram_product_query(
+        event: events.NewMessage.Event,
+        text: str,
+        *,
+        chat_id: int,
+        cust_name: str,
+        cust_username: str,
+        is_saved_messages: bool = False,
+    ) -> None:
+        """
+        Unified Zero-Token-First product query handler shared by BOTH:
+          - Customer personal chats (DM)
+          - Owner Saved Messages (plain product queries without dot-commands)
+        Guarantees:
+          - 0 AI tokens for all product lookups & fallbacks
+          - Cheapest in-stock supplier across Delcom / Age / FortPro / R23
+          - Strictly UZS (so'm) prices in customer-facing replies
+          - Never leaves genuine product queries unanswered (polite not-found + closest alternatives)
+          - Updates live telegram_reply_stats for /health monitoring.
+        """
+        chat_type = "saved_messages" if is_saved_messages else "dm"
         sid = str(chat_id)
-        cust_name = f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip() or str(chat_id)
-        cust_username = str(getattr(sender, "username", "") or "")
-        text = (event.raw_text or "").strip()
 
-        # === AIDelcom V6: Smart Voice (UZ/RU/mixed) ===
-        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+        # Touch Mini CRM profile for customer DMs (saves phone only if provided by customer)
+        if not is_saved_messages:
             try:
-                audio_bytes = await event.download_media(bytes)
-                if audio_bytes:
-                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
-                    if not tr.get("ok"):
-                        last_bot_reply[chat_id] = time.time()
-                        await event.reply(str(tr.get("error")))
-                        return
-                    text = str(tr["text"]).strip()
-                    logger.info("V6 Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
-            except Exception as exc:
-                logger.error("V6 Voice error chat=%s: %s", chat_id, exc)
-                v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
-                return
-
-        # === AIDelcom V6: Smart Document (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
-        elif (event.document or event.photo) and not text:
-            try:
-                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
-                raw_doc = await event.download_media(bytes)
-                if raw_doc:
-                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
-                    if doc_res.get("ok") and doc_res.get("reply"):
-                        last_bot_reply[chat_id] = time.time()
-                        await event.reply(str(doc_res["reply"])[:4000])
-                        return
-                    elif doc_res.get("error"):
-                        last_bot_reply[chat_id] = time.time()
-                        await event.reply(f"📄 {doc_res['error']}")
-                        return
-            except Exception as exc:
-                logger.error("V6 Document error chat=%s: %s", chat_id, exc)
-                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
-                return
-
-        if len(text) < 1:
-            return
-
-        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
-        if text.startswith("."):
-            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
-            return
-
-        # Touch Mini CRM profile (saves phone only if provided by customer)
-        try:
-            from v6.crm import extract_phone_if_provided
-            v6_engine.crm.touch_customer(
-                sid, name=cust_name, username=cust_username, phone=extract_phone_if_provided(text), requested_product=text[:120]
-            )
-        except Exception:
-            pass
+                from v6.crm import extract_phone_if_provided
+                v6_engine.crm.touch_customer(
+                    sid, name=cust_name, username=cust_username, phone=extract_phone_if_provided(text), requested_product=text[:120]
+                )
+            except Exception:
+                pass
 
         # === AIDelcom V6: Smart Profit Discount Floor & Smart Memory Targeted Edits (0 tokens) ===
         try:
@@ -2433,7 +2591,8 @@ async def main() -> None:
                 d_res = v6_engine._handle_discount_request(text, sid, cust_obj.get("category", "yangi"))
                 if d_res and d_res.get("should_reply"):
                     last_bot_reply[chat_id] = time.time()
-                    await event.reply(str(d_res["reply"])[:4096])
+                    await _safe_reply(event, str(d_res["reply"])[:4096], is_saved=is_saved_messages)
+                    _record_tg_reply(chat_type, True)
                     v6_engine.zero_token.log_query(
                         "discount_negotiation",
                         used_ai=False,
@@ -2445,7 +2604,8 @@ async def main() -> None:
             m_res = v6_engine.memory.handle_advanced_followup(store, sid, text)
             if m_res and m_res.get("should_reply"):
                 last_bot_reply[chat_id] = time.time()
-                await event.reply(str(m_res["reply"])[:4096])
+                await _safe_reply(event, str(m_res["reply"])[:4096], is_saved=is_saved_messages)
+                _record_tg_reply(chat_type, True)
                 v6_engine.zero_token.log_query(
                     "smart_memory",
                     used_ai=False,
@@ -2466,18 +2626,26 @@ async def main() -> None:
         )
 
         if zt.mode == "ignore":
+            logger.info("Telegram %s chat=%s ignored (chitchat/empty): %s", chat_type, chat_id, text[:60])
             return
 
         if zt.mode in ("single_card", "priced_card") and zt.product:
             last_bot_reply[chat_id] = time.time()
-            await send_telethon_product_card(
-                client,
-                chat_id,
-                zt.product,
-                zt.caption,
-                reply_to=event.id,
-                include_price_in_image=zt.include_price_in_image,
-            )
+            try:
+                await send_telethon_product_card(
+                    client,
+                    chat_id,
+                    zt.product,
+                    zt.caption,
+                    reply_to=event.id,
+                    include_price_in_image=zt.include_price_in_image,
+                    remember_saved=is_saved_messages,
+                )
+                _record_tg_reply(chat_type, True)
+            except Exception as exc:
+                _record_tg_reply(chat_type, False, str(exc))
+                logger.error("Failed sending Zero-Token card chat=%s: %s", chat_id, exc)
+                return
             try:
                 v6_engine.zero_token.log_query(
                     "zero_token_card",
@@ -2489,23 +2657,30 @@ async def main() -> None:
             except Exception:
                 pass
             logger.info(
-                "V6 Zero-Token card reply chat=%s product=%s verified_img=%s latency=%.1fms tokens=0",
+                "V6 Zero-Token card reply (%s) chat=%s product=%s verified_img=%s latency=%.1fms tokens=0",
+                chat_type,
                 chat_id,
                 zt.product["product_id"],
                 zt.has_verified_card,
                 zt.latency_ms,
             )
-            if store.admin_notify_enabled and zt.admin_reply:
+            if not is_saved_messages and store.admin_notify_enabled and zt.admin_reply:
                 try:
                     header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
-                    await client.send_message(me.id, header + zt.admin_reply)
+                    await _safe_send_saved(header + zt.admin_reply)
                 except Exception as exc:
                     logger.warning("Failed sending admin summary: %s", exc)
             return
 
         if zt.mode == "disambiguate" and zt.text_reply:
             last_bot_reply[chat_id] = time.time()
-            await event.reply(zt.text_reply)
+            try:
+                await _safe_reply(event, zt.text_reply, is_saved=is_saved_messages)
+                _record_tg_reply(chat_type, True)
+            except Exception as exc:
+                _record_tg_reply(chat_type, False, str(exc))
+                logger.error("Failed sending disambiguation chat=%s: %s", chat_id, exc)
+                return
             try:
                 v6_engine.zero_token.log_query(
                     "zero_token_disambiguate",
@@ -2516,14 +2691,28 @@ async def main() -> None:
                 )
             except Exception:
                 pass
-            logger.info("V6 Disambiguation sent to chat=%s (%d options, tokens=0)", chat_id, len(zt.candidates))
+            logger.info("V6 Disambiguation sent (%s) chat=%s (%d options, tokens=0)", chat_type, chat_id, len(zt.candidates))
             return
 
         if zt.mode == "kit_album" and zt.album_products:
             last_bot_reply[chat_id] = time.time()
             files_to_send = [p["card_path"] for p in zt.album_products if p.get("card_path") and os.path.exists(p["card_path"])][:10]
             if files_to_send:
-                await client.send_file(chat_id, files_to_send, caption=zt.caption, reply_to=event.id)
+                try:
+                    if is_saved_messages:
+                        _remember_saved_bot_text(zt.caption)
+                    sent_album = await client.send_file(chat_id, files_to_send, caption=zt.caption, reply_to=event.id)
+                    if is_saved_messages:
+                        if isinstance(sent_album, list):
+                            for sm in sent_album:
+                                _remember_saved_bot_msg(sm)
+                        else:
+                            _remember_saved_bot_msg(sent_album)
+                    _record_tg_reply(chat_type, True)
+                except Exception as exc:
+                    _record_tg_reply(chat_type, False, str(exc))
+                    logger.error("Failed sending kit album chat=%s: %s", chat_id, exc)
+                    return
                 try:
                     v6_engine.zero_token.log_query(
                         "zero_token_kit",
@@ -2534,12 +2723,18 @@ async def main() -> None:
                     )
                 except Exception:
                     pass
-                logger.info("V6 Kit album sent to chat=%s (%d cards, tokens=0)", chat_id, len(files_to_send))
+                logger.info("V6 Kit album sent (%s) chat=%s (%d cards, tokens=0)", chat_type, chat_id, len(files_to_send))
                 return
 
         if zt.mode == "action_reply" and zt.text_reply:
             last_bot_reply[chat_id] = time.time()
-            await event.reply(zt.text_reply)
+            try:
+                await _safe_reply(event, zt.text_reply, is_saved=is_saved_messages)
+                _record_tg_reply(chat_type, True)
+            except Exception as exc:
+                _record_tg_reply(chat_type, False, str(exc))
+                logger.error("Failed sending action reply chat=%s: %s", chat_id, exc)
+                return
             try:
                 v6_engine.zero_token.log_query(
                     "zero_token_action",
@@ -2550,14 +2745,14 @@ async def main() -> None:
                 )
             except Exception:
                 pass
-            if zt.action_type == "order" and zt.product:
+            if not is_saved_messages and zt.action_type == "order" and zt.product:
                 try:
                     live_uzs = zero_search.get_live_price_uzs(zt.product)
                     miniapp_storage.create_order(
                         {
                             "customer_name": cust_name,
                             "tg_user_id": str(chat_id),
-                            "tg_username": str(getattr(sender, "username", "") or ""),
+                            "tg_username": cust_username,
                             "phone": "Telegram DM",
                             "items": [
                                 {
@@ -2578,15 +2773,15 @@ async def main() -> None:
                     )
                 except Exception as exc:
                     logger.warning("Order save error: %s", exc)
-            if store.admin_notify_enabled and zt.admin_reply:
+            if not is_saved_messages and store.admin_notify_enabled and zt.admin_reply:
                 try:
                     header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
-                    await client.send_message(me.id, header + zt.admin_reply)
+                    await _safe_send_saved(header + zt.admin_reply)
                 except Exception:
                     pass
             return
 
-        # === Multi-Item Price Table, Autonomous PC Builder & Excel/PDF Exports ===
+        # === Multi-Item Price Table, Autonomous PC Builder, Smart Fallback (Never Silent!) & Exports ===
         if len(text) < 2:
             return
         res = await process_smart_query(
@@ -2594,10 +2789,12 @@ async def main() -> None:
             session_id=sid,
             user_id=sid,
             include_admin=store.admin_notify_enabled,
-            record_profit=True,
+            record_profit=(not is_saved_messages),
+            reply_on_no_match=True,
         )
         logger.info(
-            "Incoming DM chat=%s len=%d -> should_reply=%s reason=%s matches=%s L%s provider=%s cache=%s %.1fms",
+            "Telegram %s chat=%s len=%d -> should_reply=%s reason=%s matches=%s L%s provider=%s cache=%s %.1fms",
+            chat_type,
             chat_id,
             len(text),
             res["should_reply"],
@@ -2611,28 +2808,433 @@ async def main() -> None:
         if not res["should_reply"] or not res["reply"]:
             return
 
-        async with client.action(chat_id, "typing"):
-            await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
+        # Register alternative product IDs in zero_search.pending_choices so replying "1" opens that product card!
+        if res.get("not_found") and res.get("alternatives"):
+            try:
+                alt_pids: List[str] = []
+                for alt_item in res["alternatives"][:4]:
+                    alt_hits = zero_search.search_candidates(str(alt_item.get("name") or ""), limit=1)
+                    if alt_hits:
+                        alt_pids.append(str(alt_hits[0][1]["product_id"]))
+                if alt_pids:
+                    zero_search.pending_choices[sid] = alt_pids
+            except Exception:
+                pass
+
+        if not is_saved_messages:
+            async with client.action(chat_id, "typing"):
+                await asyncio.sleep(random.uniform(MIN_TYPING_DELAY, MAX_TYPING_DELAY))
 
         last_bot_reply[chat_id] = time.time()
-        # Zero-AI Excel/PDF document delivery if customer asked for excel/pdf
-        if res.get("is_export") and res.get("export_rows"):
-            await _send_export_if_requested(chat_id, res)
-        else:
-            # Customer receives ONLY the customer-safe selling price reply!
-            await event.reply(str(res["reply"]))
-        logger.info("Auto-replied to chat %s (%d matches)", chat_id, res["matches_count"])
+        try:
+            # Zero-AI Excel/PDF document delivery if customer asked for excel/pdf
+            if res.get("is_export") and res.get("export_rows"):
+                await _send_export_if_requested(chat_id, res)
+            else:
+                # Customer receives ONLY the customer-safe UZS-only selling price reply!
+                await _safe_reply(event, str(res["reply"])[:4096], is_saved=is_saved_messages)
+            _record_tg_reply(chat_type, True)
+            logger.info("Auto-replied (%s) to chat %s (matches=%d, not_found=%s)", chat_type, chat_id, res["matches_count"], bool(res.get("not_found")))
+        except Exception as exc:
+            _record_tg_reply(chat_type, False, str(exc))
+            logger.error("Failed sending reply (%s) chat=%s: %s", chat_type, chat_id, exc)
+            return
 
-        # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages
-        if store.admin_notify_enabled and res.get("admin_reply"):
+        # Admin silently receives Cost / Sell / Profit / Supplier / Stock report in Saved Messages (for customer DMs)
+        if not is_saved_messages and store.admin_notify_enabled and res.get("admin_reply"):
             try:
                 header = f"👤 Mijoz: {cust_name} (ID: {chat_id})\n💬 So'rov: {text[:160]}\n\n"
-                await client.send_message(me.id, (header + str(res["admin_reply"]))[:4096])
+                await _safe_send_saved((header + str(res["admin_reply"]))[:4096])
             except Exception as exc:
                 logger.warning("Failed sending admin P&L summary to Saved Messages: %s", exc)
 
+    # --- Saved Messages Admin Commands, Plain Product Queries & Manual Takeover Tracker ---
+    @client.on(events.NewMessage(outgoing=True))
+    async def on_outgoing(event: events.NewMessage.Event) -> None:
+        if not event.is_private:
+            return
+
+        # Saved Messages admin controls + direct CSV/XLSX/XLS upload + plain product queries
+        if event.chat_id == me.id:
+            if event.document and event.file and event.file.name:
+                fname = event.file.name.lower()
+                if "r23" in fname and (fname.endswith(".xlsx") or fname.endswith(".csv")):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        res = ingest_r23_bytes(raw, filename=event.file.name, persist=True)
+                        if res.get("skipped_duplicate"):
+                            await _safe_reply(event, "ℹ️ R23 fayl avval yuklangan. Qayta ishlash o'tkazib yuborildi.", is_saved=True)
+                            return
+                        diff = res["diff"]
+                        await _safe_reply(
+                            event,
+                            f"✅ R23 fayl yuklandi! Jami: {res['r23_count']} ta "
+                            f"(+{diff['added']} yangi, ~{diff['updated']} o'zgargan, ={diff['unchanged']} o'zgarishsiz)",
+                            is_saved=True,
+                        )
+                    return
+                if fname.endswith(".csv"):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        dup = v6_engine.price_monitor.is_duplicate_file("FortPro", raw)
+                        if dup:
+                            await _safe_reply(event, "ℹ️ Bu FortPro CSV avval yuklangan (hash bir xil) — qayta ishlanmadi.", is_saved=True)
+                            return
+                        os.makedirs(DATA_DIR, exist_ok=True)
+                        parsed = parse_fortpro_csv(raw)
+                        slot = "fortpro_2.csv" if any(p.currency == "UZS" for p in parsed) else "fortpro_1.csv"
+                        with open(os.path.join(DATA_DIR, slot), "wb") as f:
+                            f.write(raw)
+                        total_fp = load_fortpro_from_disk()
+                        if active_miniapp_ctx is not None:
+                            active_miniapp_ctx.bump_version()
+                        d = store.last_sync_delta.get("fortpro") or {}
+                        await _safe_reply(
+                            event,
+                            f"✅ FortPro fayl yuklandi! Jami: {total_fp} ta "
+                            f"(+{d.get('added', 0)} yangi, ~{d.get('updated', 0)} o'zgargan)",
+                            is_saved=True,
+                        )
+                    return
+                if fname.endswith(".xlsx"):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        fhash = sha256_bytes(raw)
+                        age_dt = (
+                            extract_iso_date(str(event.file.name or ""))
+                            or extract_xlsx_date(raw)
+                            or datetime.now(TASHKENT_TZ).strftime("%Y-%m-%d")
+                        )
+                        prev = store.cache_store.get_sync_state("age_xlsx")
+                        if prev.get("file_hash") == fhash and store.by_source.get("age_xlsx"):
+                            _backfill_age_xlsx_date(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
+                            await _safe_reply(
+                                event,
+                                f"ℹ️ Age Excel avval yuklangan (hash={fhash[:10]}, sana={age_dt}). Qayta ishlash o'tkazib yuborildi.",
+                                is_saved=True,
+                            )
+                            return
+                        os.makedirs(DATA_DIR, exist_ok=True)
+                        with open(os.path.join(DATA_DIR, "age_latest.xlsx"), "wb") as f:
+                            f.write(raw)
+                        items = parse_age_xlsx(raw, file_date=age_dt)
+                        delta = store.set_source_products("age_xlsx", items, utc_now_str(), file_hash=fhash)
+                        _save_age_meta(age_dt, filename=str(event.file.name or "age_latest.xlsx"), file_hash=fhash)
+                        sync_cards_incremental()
+                        if active_miniapp_ctx is not None:
+                            active_miniapp_ctx.bump_version()
+                        await _safe_reply(
+                            event,
+                            f"✅ Age Excel yuklandi ({age_dt})! Jami: {len(items)} ta "
+                            f"(+{delta['added']} yangi, ~{delta['updated']} o'zgargan, ={delta['unchanged']} o'zgarishsiz)",
+                            is_saved=True,
+                        )
+                    return
+                if fname.endswith(".xls"):
+                    raw = await event.download_media(bytes)
+                    if raw:
+                        res = ingest_r23_bytes(raw, filename=event.file.name, persist=True)
+                        rep = res["report"]
+                        diff = res["diff"]
+                        c = res["counts"]
+                        if res["ok"]:
+                            sync_cards_incremental()
+                            await _safe_reply(
+                                event,
+                                f"✅ R23 prays-list avtomatik yangilandi ({event.file.name})!\n"
+                                f"📅 Sana: {rep['detected_date']}\n"
+                                f"➕ Qo'shildi: {diff['added']} ta | 🔄 Yangilandi: {diff['updated']} ta | ➖ O'chirildi: {diff['removed']} ta\n"
+                                f"📦 Jami R23: {rep['loaded_count']} ta (Mavjud: {rep['in_stock_count']} ta)\n"
+                                f"⚠️ Narxsiz o'tkazib yuborildi: {rep['skipped_no_price']} ta\n"
+                                f"📊 Umumiy baza: {c['total']} ta mahsulot",
+                                is_saved=True,
+                            )
+                        else:
+                            errs = rep.get("errors") or []
+                            err_msg = errs[0].get("reason", "Noma'lum xato") if errs else "Fayldan mahsulot topilmadi"
+                            await _safe_reply(event, f"❌ R23 XLS faylini o'qishda xato: {err_msg}", is_saved=True)
+                    return
+
+            text = (event.raw_text or "").strip()
+            if not text:
+                return
+
+            # Anti-echo guard: ignore messages sent by the bot itself into Saved Messages!
+            if is_saved_bot_echo(getattr(event, "id", None), text):
+                return
+
+            # Plain product queries in Saved Messages (without leading ".") -> run unified zero-token search!
+            if not text.startswith("."):
+                await _handle_telegram_product_query(
+                    event,
+                    text,
+                    chat_id=me.id,
+                    cust_name=tg_user_name or "Saved Messages",
+                    cust_username=str(getattr(me, "username", "") or ""),
+                    is_saved_messages=True,
+                )
+                return
+
+            low = text.lower()
+
+            if low == ".bot on":
+                store.auto_reply_enabled = True
+                store.save_state()
+                await _safe_reply(event, "✅ Avto-javob YOQILDI.", is_saved=True)
+                return
+            if low == ".bot off":
+                store.auto_reply_enabled = False
+                store.save_state()
+                await _safe_reply(event, "⏸️ Avto-javob O'CHIRILDI.", is_saved=True)
+                return
+            if low == ".log on":
+                store.admin_notify_enabled = True
+                store.save_state()
+                await _safe_reply(event, "✅ Admin foyda/tannarx hisobotlari YOQILDI (Saved Messages'ga keladi).", is_saved=True)
+                return
+            if low == ".log off":
+                store.admin_notify_enabled = False
+                store.save_state()
+                await _safe_reply(event, "⏸️ Admin foyda/tannarx hisobotlari O'CHIRILDI.", is_saved=True)
+                return
+            if low in (".stats", ".tokens", ".monitor"):
+                await _safe_reply(event, format_v5_stats_report(), is_saved=True)
+                return
+            if low == ".ai":
+                provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
+                g = api_guard.status_summary()
+                binfo = get_build_info()
+                await _safe_reply(
+                    event,
+                    f"🧠 AIDelcom V6 (v{binfo['version']} · {binfo['commit_short']}) — Smart Model Router holati:\n{provs}\n\n"
+                    f"🛡️ API Guard limitlari:\n"
+                    f"  • Kunlik xarajat limiti: ${g['daily_cost_used_usd']:.4f} / ${g['daily_cost_limit_usd']:.2f}\n"
+                    f"  • Oylik xarajat limiti: ${g['monthly_cost_used_usd']:.4f} / ${g['monthly_cost_limit_usd']:.2f}\n"
+                    f"  • Foydalanuvchi limiti: {g['user_rpm_limit']}/daq | AI: {g['user_daily_ai_limit']}/kun\n"
+                    f"  • Limit tugaganda lokal Level 0 qidiruv uzluksiz ishlaydi.",
+                    is_saved=True,
+                )
+                return
+            if low in (".bot status", ".v6 status", ".status"):
+                await _safe_reply(event, format_bot_status_text(), is_saved=True)
+                return
+            if low in (".v6 test", ".bot selftest"):
+                res_st = await run_v6_live_selftest(client=client, send_telegram=False)
+                await _safe_reply(event, res_st["report_text"], is_saved=True)
+                return
+            if low == ".sync":
+                await _safe_reply(event, "🔄 Bazalar inkremental yangilanmoqda (@delcomuz, @agecomputer, FortPro, R23)...", is_saved=True)
+                c = await sync_all(client)
+                await _safe_reply(
+                    event,
+                    f"✅ Yangilandi! Jami: {c['total']} ta mahsulot\n"
+                    f"{format_freshness_lines(store)}",
+                    is_saved=True,
+                )
+                return
+
+            # .rate, .margin, .profit today, .fresh, .ustama, .kurs, .valyuta
+            cmd_reply = apply_admin_setting_command(text, store)
+            if cmd_reply is not None:
+                v6_engine._sync_profit_config_from_store()
+                sync_cards_incremental()
+                await _safe_reply(event, cmd_reply, is_saved=True)
+                return
+
+            if low == ".cards":
+                st = cards_db.get_stats()
+                binfo = get_build_info()
+                await _safe_reply(
+                    event,
+                    f"🖼 AIDelcom V6 (v{binfo['version']}) — Smart Product Cards holati:\n"
+                    f"• Noyob mahsulotlar: {st['total_unique_products']}\n"
+                    f"• Tayyor kartochkalar: {st['ready_cards']}\n"
+                    f"• Tasdiqlangan haqiqiy rasm: {st['verified_real_images']}\n"
+                    f"• Rasmi topilmagan: {st['missing_images']}\n"
+                    f"• Ogohlantirishlar: {st['mismatch_warnings']}\n"
+                    f"• Telegram file_id keshi: {st['telegram_file_id_cached']} (hit: {st['file_id_cache_hits']})\n"
+                    f"• AI tokensiz so'rovlar: {st['zero_token_queries']} (AI token: {st['ai_tokens_total']})\n"
+                    f"• O'rtacha tezlik: {st['avg_response_ms']} ms\n"
+                    f"• Disk / RAM: {st['cards_disk_mb']} MB / {st['server_rss_mb']} MB (tejalgan trafik: {st['traffic_saved_mb']} MB)",
+                    is_saved=True,
+                )
+                return
+
+            if low.startswith(".card "):
+                q = text[6:].strip()
+                zt = zero_search.process_message(q, session_id=str(me.id), include_admin=True, is_bot_api=False)
+                if zt.mode in ("single_card", "priced_card") and zt.product:
+                    await send_telethon_product_card(
+                        client,
+                        me.id,
+                        zt.product,
+                        zt.caption,
+                        reply_to=event.id,
+                        include_price_in_image=zt.include_price_in_image,
+                        remember_saved=True,
+                    )
+                    if zt.admin_reply:
+                        await _safe_send_saved(zt.admin_reply)
+                elif zt.mode == "disambiguate":
+                    await _safe_reply(event, zt.text_reply, is_saved=True)
+                else:
+                    await _safe_reply(event, "⚠️ Ushbu model bo'yicha kartochka topilmadi.", is_saved=True)
+                return
+
+            owner_sid = str(me.id)
+            if low in (".excel", ".pdf"):
+                res = await process_smart_query(low[1:], session_id=owner_sid, user_id=owner_sid, include_admin=True)
+                if not await _send_export_if_requested(me.id, res):
+                    await _safe_reply(event, str(res.get("reply") or "⚠️ Eksport uchun avval konfiguratsiya hisoblang."), is_saved=True)
+                return
+            if low.startswith(".build ") or low.startswith(".build\n"):
+                q = text[6:].strip()
+                if not re.search(r"(kompyuter|sborka|yig|hisobla|xisopla|pc|пк|комп)", q, re.I):
+                    q = f"{q} kompyuter yig'ib ber"
+                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
+                if res["should_reply"] and res["reply"]:
+                    await _safe_reply(event, f"👤 Mijozga ko'rinadigan javob:\n\n{res['reply']}", is_saved=True)
+                    if res.get("admin_reply"):
+                        await _safe_send_saved(str(res["admin_reply"]))
+                else:
+                    await _safe_reply(event, f"⚠️ Konfiguratsiya topilmadi (sabab: {res.get('reason', 'nomaʼlum')}).", is_saved=True)
+                return
+            if low.startswith(".admin ") or low.startswith(".admin\n"):
+                q = text[6:].strip()
+                res = await process_smart_query(q, session_id=owner_sid, user_id=owner_sid, include_admin=True, record_profit=False)
+                if res.get("admin_reply"):
+                    await _safe_reply(event, str(res["admin_reply"]), is_saved=True)
+                else:
+                    await _safe_reply(event, f"⚠️ Topilmadi (sabab: {res.get('reason', 'topilmadi')}).", is_saved=True)
+                return
+            if low.startswith(".test ") or low.startswith(".test\n"):
+                q = text[5:].strip()
+                res = await process_smart_query(
+                    q,
+                    session_id=owner_sid,
+                    user_id=owner_sid,
+                    include_admin=True,
+                    record_profit=False,
+                    reply_on_no_match=True,
+                )
+                if res.get("is_export"):
+                    await _send_export_if_requested(me.id, res)
+                    return
+                if res["should_reply"] and res["reply"]:
+                    await _safe_reply(
+                        event,
+                        f"🧪 Mijozga ketadigan javob (L{res.get('router_level', 0)} | {res.get('latency_ms', 0)}ms):\n\n{res['reply']}",
+                        is_saved=True,
+                    )
+                    if res.get("admin_reply"):
+                        await _safe_send_saved(str(res["admin_reply"]))
+                else:
+                    await _safe_reply(event, f"🧪 Javob yuborilmaydi (sabab: {res.get('reason', 'topilmadi')}).", is_saved=True)
+                return
+            return
+
+        # Track manual owner messages to customers (ignore our own auto-replies within 2.5s)
+        now = time.time()
+        if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
+            last_owner_reply[event.chat_id] = now
+
+    telegram_reply_stats["saved_messages_listener_active"] = True
+
+    # --- Incoming Personal DM Auto-Reply (AIDelcom V6 Smart Sales Pro + Zero Token Smart Cards!) ---
+    @client.on(events.NewMessage(incoming=True))
+    async def on_incoming(event: events.NewMessage.Event) -> None:
+        if not store.auto_reply_enabled:
+            logger.debug("Skipping incoming chat=%s (auto_reply_enabled=False)", event.chat_id)
+            return
+        if not event.is_private:
+            return
+
+        sender = await event.get_sender()
+        sender_id = getattr(sender, "id", None) or getattr(event, "sender_id", None)
+        if sender_id == me.id:
+            return
+        if sender is not None and (getattr(sender, "bot", False) or getattr(sender, "is_self", False)):
+            return
+
+        chat_id = event.chat_id
+        now = time.time()
+        if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
+            logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
+            return
+        if now - last_bot_reply.get(chat_id, 0) < CHAT_COOLDOWN_SECONDS:
+            logger.info("Skipping chat %s (cooldown)", chat_id)
+            return
+
+        sid = str(chat_id)
+        cust_name = (
+            f"{getattr(sender, 'first_name', '') or ''} {getattr(sender, 'last_name', '') or ''}".strip()
+            if sender is not None
+            else ""
+        ) or str(chat_id)
+        cust_username = str(getattr(sender, "username", "") or "") if sender is not None else ""
+        text = (event.raw_text or "").strip()
+
+        # === AIDelcom V6: Smart Voice (UZ/RU/mixed) ===
+        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+            try:
+                audio_bytes = await event.download_media(bytes)
+                if audio_bytes:
+                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
+                    if not tr.get("ok"):
+                        last_bot_reply[chat_id] = time.time()
+                        await _safe_reply(event, str(tr.get("error")), is_saved=False)
+                        _record_tg_reply("dm", True)
+                        return
+                    text = str(tr["text"]).strip()
+                    logger.info("V6 Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
+            except Exception as exc:
+                logger.error("V6 Voice error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
+                return
+
+        # === AIDelcom V6: Smart Document (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
+        elif (event.document or event.photo) and not text:
+            try:
+                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
+                raw_doc = await event.download_media(bytes)
+                if raw_doc:
+                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
+                    if doc_res.get("ok") and doc_res.get("reply"):
+                        last_bot_reply[chat_id] = time.time()
+                        await _safe_reply(event, str(doc_res["reply"])[:4000], is_saved=False)
+                        _record_tg_reply("dm", True)
+                        return
+                    elif doc_res.get("error"):
+                        last_bot_reply[chat_id] = time.time()
+                        await _safe_reply(event, f"📄 {doc_res['error']}", is_saved=False)
+                        _record_tg_reply("dm", True)
+                        return
+            except Exception as exc:
+                logger.error("V6 Document error chat=%s: %s", chat_id, exc)
+                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
+                return
+
+        if len(text) < 1:
+            return
+
+        # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
+        if text.startswith("."):
+            logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
+            return
+
+        await _handle_telegram_product_query(
+            event,
+            text,
+            chat_id=chat_id,
+            cust_name=cust_name,
+            cust_username=cust_username,
+            is_saved_messages=False,
+        )
+
+    telegram_reply_stats["dm_listener_active"] = True
+
     logger.info(
-        "%s v%s (commit=%s) Auto-reply listener is LIVE! Waiting for incoming personal DMs...",
+        "%s v%s (commit=%s) Auto-reply listener is LIVE! Listening to Personal DMs + Saved Messages...",
         binfo["product_name"],
         binfo["version"],
         binfo["commit_short"],

@@ -56,8 +56,21 @@ class Product:
 
     def __post_init__(self) -> None:
         combined = " ".join([self.sku, self.name, self.brand, self.model, self.params]).lower()
-        self.search_text = combined
-        self.compact_text = re.sub(r"[^a-z0-9а-яё]", "", combined, flags=re.I)
+        extras: List[str] = []
+        if is_router_product(combined):
+            extras.append("router роутер wifi")
+            for m_wr in re.finditer(r"\b(?:tl-?)?wr(\d{3,4})([a-z]{0,2})\b", combined):
+                num = m_wr.group(1)
+                suf = m_wr.group(2)
+                extras.append(f"{num} wr{num} wr{num}{suf} tl-wr{num}{suf}")
+            for m_ar in re.finditer(r"\barcher\s+([a-z]{1,2})(\d{1,4})\b", combined):
+                extras.append(f"{m_ar.group(1)}{m_ar.group(2)} {m_ar.group(2)}")
+        if extras:
+            combined_idx = f"{combined} {' '.join(extras)}"
+        else:
+            combined_idx = combined
+        self.search_text = combined_idx
+        self.compact_text = re.sub(r"[^a-z0-9а-яё]", "", combined_idx, flags=re.I)
         self.compact_model = re.sub(r"[^a-z0-9а-яё]", "", (self.sku or self.model).lower(), flags=re.I)
         if not self.model_key:
             self.model_key = compute_model_key(self.name, self.model, self.brand, self.params)
@@ -144,8 +157,10 @@ HARDWARE_SYNONYMS: Dict[str, List[str]] = {
     "кресло": ["кресл", "chair"],
     "kalonka": ["акустич", "speaker", "edifier", "fenda"],
     "колонка": ["акустич", "speaker", "edifier", "fenda"],
-    "router": ["роутер", "router", "wifi"],
-    "роутер": ["роутер", "router", "wifi"],
+    "router": ["роутер", "router", "wifi", "tl-wr", "archer", "маршрутизатор"],
+    "роутер": ["роутер", "router", "wifi", "tl-wr", "archer", "маршрутизатор"],
+    "wifi": ["wifi", "wi-fi", "router", "роутер", "tl-wr", "archer"],
+    "маршрутизатор": ["роутер", "router", "wifi", "tl-wr", "archer", "маршрутизатор"],
     "ups": ["ups", "ибп"],
     "ибп": ["ups", "ибп"],
     "kovrik": ["коврик", "mousepad", "mat"],
@@ -209,7 +224,159 @@ COMPONENT_LABEL_MAP: Dict[str, str] = {
     "mishka": "mishka",
     "мышь": "mishka",
     "мышка": "mishka",
+    "router": "router",
+    "роутер": "router",
+    "wifi router": "router",
+    "wi-fi router": "router",
+    "маршрутизатор": "router",
 }
+
+_ROUTER_PRODUCT_POSITIVE_RE = re.compile(
+    r"\b("
+    r"router|роутер|маршрутизатор|"
+    r"tl-?wr\d{3,4}[a-z]*|"
+    r"archer\s+(?:a|c|ax|be)\d{1,4}[a-z]*|"
+    r"deco\s+[a-z]\d+[a-z]*|"
+    r"td-?w\d{4}[a-z]*|"
+    r"mercusys\s+m[rw]\d+[a-z]*|"
+    r"tenda\s+(?:f|n|ac|ax|rx|tx)\d+[a-z]*|"
+    r"mikrotik\s+(?:hap|rb|hex)|"
+    r"keenetic\s+[a-z]+|"
+    r"gpon\s+(?:router|modem)|4g\s+router"
+    r")\b",
+    re.I,
+)
+
+_ROUTER_PRODUCT_EXCLUDE_RE = re.compile(
+    r"\b("
+    r"кулер|cooler|gamma\s+archer|"
+    r"tl-?ant\d+|tl-?wn\d+|tl-?sg\d+|tl-?sf\d+|tl-?ue\d+|tl-?sc\d+|"
+    r"archer\s+t(?:x)?\d+u\w*|archer\s+t(?:x)?\d+e\w*|archer\s+t\d+u|"
+    r"tapo\s+|vigi\s+|keystone|модуль|камера|camera|"
+    r"монитор|monitor|ноутбук|laptop|motherboard|\bmb\b|материн|процессор|видеокарта|hdd|ssd"
+    r")\b",
+    re.I,
+)
+
+# Canonical TP-Link WR-series router map (zero-token exact model equivalence)
+_TPLINK_WR_SERIES: Dict[str, str] = {
+    "820": "TP-Link TL-WR820N",
+    "840": "TP-Link TL-WR840N",
+    "841": "TP-Link TL-WR841N",
+    "842": "TP-Link TL-WR842N",
+    "844": "TP-Link TL-WR844N",
+    "845": "TP-Link TL-WR845N",
+    "850": "TP-Link TL-WR850N",
+    "940": "TP-Link TL-WR940N",
+}
+
+_GLUED_BRAND_NUM_RE = re.compile(
+    r"\b(tp-?link|tplink|тп-?линк|тплинк|d-?link|dlink|tenda|mercusys|mikrotik|keenetic|"
+    r"router|роутер|рутер|wifi|archer|deco|"
+    r"asus|msi|gigabyte|deepcool|kingston|samsung|logitech|edifier|lenovo|acer|dell|hp|xiaomi|huawei|netis)"
+    r"(\d{2,5}[a-z]{0,3})\b",
+    re.I,
+)
+
+_QUERY_ALIAS_SUBS: List[Tuple[re.Pattern, str]] = [
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:tp[\s\-]*link|tplink|тп[\s\-]*линк|тплинк)(?=$|[^a-zа-яё0-9])", re.I), "tp-link"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:d[\s\-]*link|dlink|д[\s\-]*линк|длинк)(?=$|[^a-zа-яё0-9])", re.I), "d-link"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:wi[\s\-]*fi|вай[\s\-]*фай|вайфай)(?=$|[^a-zа-яё0-9])", re.I), "wifi"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:роутер\w*|роутор\w*|рутер\w*|rotuer|ruter|маршрутизатор\w*|marshrutizator\w*)(?=$|[^a-zа-яё0-9])", re.I), "router"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:арчер|arher|arhcer)(?=$|[^a-zа-яё0-9])", re.I), "archer"),
+]
+
+
+def is_router_product(text: str) -> bool:
+    """True if text describes an actual Wi-Fi/network router (excluding adapters, antennas, motherboards, PCs)."""
+    s = str(text or "")
+    if not s:
+        return False
+    if _ROUTER_PRODUCT_EXCLUDE_RE.search(s):
+        return False
+    return bool(_ROUTER_PRODUCT_POSITIVE_RE.search(s))
+
+
+def normalize_hardware_query(text: str) -> str:
+    """
+    Zero-token deterministic query normalizer:
+      - Splits glued brand/category + number tokens (e.g. 'tplink840' -> 'tp-link 840', 'router840' -> 'router 840')
+      - Normalizes UZ/RU/EN brand & category aliases ('тплинк' -> 'tp-link', 'роутер' -> 'router', 'wi-fi' -> 'wifi')
+      - Keeps hyphens inside model codes like 'tp-link' and 'tl-wr840n'.
+    """
+    s = str(text or "").strip().lower()
+    s = re.sub(r"[?!,;:\"'()\[\]{}«»]+", " ", s)
+    s = _GLUED_BRAND_NUM_RE.sub(r"\1 \2", s)
+    for pat, repl in _QUERY_ALIAS_SUBS:
+        s = pat.sub(repl, s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def resolve_canonical_query_alias(text: str) -> Dict[str, Any]:
+    """
+    Resolve equivalent customer phrasings to ONE canonical product target (0 AI tokens).
+    Example:
+      '840 tplink', 'Router tplink 840', 'TP-Link TL-WR840N', 'tplink840', 'роутер 840', 'wifi router 840'
+      -> ALL resolve to canonical_label='TP-Link TL-WR840N', canonical_query='tp-link tl-wr840n',
+         brand='tp-link', category='router', model_digits='840'.
+    """
+    norm = normalize_hardware_query(text)
+    toks = norm.split()
+    has_router_ctx = any(t in ("router", "wifi", "archer", "deco") for t in toks) or bool(
+        re.search(r"\b(?:tl-?wr|wr\d{3,4}|td-?w\d{4})\b", norm)
+    )
+    has_tplink = "tp-link" in norm or bool(re.search(r"\b(?:tl-?wr|archer|deco)\b", norm))
+
+    # Detect TP-Link TL-WRxxxN canonical series (e.g. 840, 841, 845, 820, 850, 940)
+    m_wr = re.search(r"\b(?:tl-?)?wr(\d{3})([a-z]?)\b", norm)
+    if m_wr and m_wr.group(1) in _TPLINK_WR_SERIES:
+        code = m_wr.group(1)
+        label = _TPLINK_WR_SERIES[code]
+        return {
+            "matched_alias": True,
+            "normalized": norm,
+            "canonical_label": label,
+            "canonical_query": label.lower(),
+            "brand": "tp-link",
+            "category": "router",
+            "model_digits": code,
+            "model_code": f"tl-wr{code}n",
+            "search_tokens": ["tp-link", f"tl-wr{code}n"],
+        }
+
+    # Bare 3-digit router series number + (tp-link OR router/wifi context), e.g.:
+    # "840 tplink", "Router tplink 840", "tplink840", "роутер 840", "wifi router 840"
+    if has_tplink or has_router_ctx:
+        m_num = re.search(r"(?:^|[^0-9])(820|840|841|842|844|845|850|940)(?:n)?(?:$|[^0-9a-z])", norm)
+        # Ensure user didn't explicitly ask for a different brand (e.g. "Tenda router 840" or "MSI B840")
+        other_brand = re.search(r"\b(asus|msi|gigabyte|hp|lenovo|acer|dell|samsung|toshiba|tenda|mercusys|mikrotik|keenetic|d-link|huawei|xiaomi|netis)\b", norm)
+        if m_num and not other_brand:
+            code = m_num.group(1)
+            label = _TPLINK_WR_SERIES[code]
+            return {
+                "matched_alias": True,
+                "normalized": norm,
+                "canonical_label": label,
+                "canonical_query": label.lower(),
+                "brand": "tp-link",
+                "category": "router",
+                "model_digits": code,
+                "model_code": f"tl-wr{code}n",
+                "search_tokens": ["tp-link", f"tl-wr{code}n"],
+            }
+
+    return {
+        "matched_alias": False,
+        "normalized": norm,
+        "canonical_label": "",
+        "canonical_query": norm,
+        "brand": "tp-link" if has_tplink else "",
+        "category": "router" if has_router_ctx else "",
+        "model_digits": "",
+        "model_code": "",
+        "search_tokens": [],
+    }
 
 SYSTEM_KEYWORDS_RE = re.compile(
     r"\b(ноутбук|notebook|laptop|macbook|aio|моноблок|all-in-one|server|сервер)\b",
@@ -422,6 +589,16 @@ def compute_model_key(name: str, model: str = "", brand: str = "", params: str =
         s_gpu = re.sub(r"\b(\d{1,2})\s*g(?:b|d6|ddr\d)?\b", r"\1gb", s)
         compact = normalize_key(s_gpu)
         return f"gpu:{compact[:48]}" if compact else ""
+
+    # Router canonical key (matches "TP-Link TL-WR840N", "Роутер TP-Link TL-WR840N 300Mbps", etc.)
+    if is_router_product(low) and not is_full_system:
+        m_wr = re.search(r"\b(?:tl-?)?wr(\d{3,4})([a-z]{0,2})\b", low)
+        if m_wr:
+            suf = m_wr.group(2) or ("n" if m_wr.group(1) in _TPLINK_WR_SERIES else "")
+            return f"router:tplink_tlwr{m_wr.group(1)}{suf}"
+        m_arch = re.search(r"\barcher\s+([a-z]{1,2}\d{1,4}[a-z0-9]*)\b", low)
+        if m_arch:
+            return f"router:tplink_archer{normalize_key(m_arch.group(1))}"
 
     compact = normalize_key(s)
     if not compact:
@@ -665,9 +842,9 @@ def parse_age_xlsx(xlsx_bytes: bytes, file_date: str = "") -> List[Product]:
         for s in wb.findall(".//m:sheet", ns):
             sname = s.attrib["name"]
             rid = s.attrib.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id", "")
-            target = rel_map.get(rid, "")
+            target = rel_map.get(rid, "").lstrip("/")
             if not target.startswith("xl/"):
-                target = "xl/" + target.lstrip("/")
+                target = "xl/" + target
             sheet_targets[sname] = target
 
         def read_rows(target_path: str) -> List[Dict[str, str]]:
@@ -2036,6 +2213,7 @@ class CatalogStore:
         use_cache: bool = True,
         user_id: str = "",
         record_telemetry: bool = True,
+        reply_on_no_match: bool = False,
     ) -> Dict[str, object]:
         import time as _time
 
@@ -2508,9 +2686,10 @@ class CatalogStore:
                     cost_usd=r_cost,
                 )
 
-        # 2) Standard single-item price / stock lookup (Level 0 + RapidFuzz!)
+        # 2) Standard single-item price / stock lookup (Level 0 + RapidFuzz + Canonical Aliases!)
         has_price_intent = bool(PRICE_INTENT_RE.search(text))
         qty, stripped_qty_text = extract_quantity(text)
+        alias_info = resolve_canonical_query_alias(stripped_qty_text)
         cleaned = self._extract_query(stripped_qty_text)
         raw_tokens = [w for w in cleaned.split() if len(w) >= 2]
         if not raw_tokens:
@@ -2529,7 +2708,9 @@ class CatalogStore:
         tokens = fuzzy_correct_tokens(raw_tokens)
         cleaned_corr = " ".join(tokens)
 
-        has_model_like = any(bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens)
+        has_model_like = bool(alias_info.get("matched_alias")) or any(
+            bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens
+        )
         if not has_price_intent and not has_model_like:
             return _finalize(
                 {"should_reply": False, "reason": "not_hardware_query", "matches_count": 0, "reply": ""},
@@ -2545,10 +2726,67 @@ class CatalogStore:
         _, cat_hint, _, _ = parse_component_line(cleaned_corr)
         if cat_hint is None:
             _, cat_hint, _, _ = parse_component_line(stripped_qty_text)
-        matches = self._search(cleaned_corr, tokens, category_hint=cat_hint, is_desktop_build=False)
+        if cat_hint is None and alias_info.get("category"):
+            cat_hint = str(alias_info["category"])
+
+        if alias_info.get("matched_alias"):
+            search_q = str(alias_info["canonical_query"])
+            search_toks = list(alias_info["search_tokens"])
+            matches = self._search(search_q, search_toks, category_hint=cat_hint, is_desktop_build=False)
+        else:
+            matches = self._search(cleaned_corr, tokens, category_hint=cat_hint, is_desktop_build=False)
+
         if not matches:
+            if reply_on_no_match:
+                alts = self.find_smart_alternatives(
+                    stripped_qty_text,
+                    category_hint=cat_hint or str(alias_info.get("category") or ""),
+                    brand_hint=str(alias_info.get("brand") or ""),
+                    model_digits=str(alias_info.get("model_digits") or ""),
+                    limit=4,
+                )
+                canon_lbl = str(alias_info.get("canonical_label") or "")
+                nf_reply = self.format_not_found_reply(text, alts, canonical_label=canon_lbl)
+                nf_payload: Dict[str, object] = {
+                    "should_reply": True,
+                    "reason": "not_found_with_alternatives" if alts else "not_found_reply",
+                    "not_found": True,
+                    "canonical_target": canon_lbl or cleaned_corr,
+                    "matches_count": 0,
+                    "alternatives_count": len(alts),
+                    "alternatives": [
+                        {
+                            "name": strip_supplier_artifacts(a.name),
+                            "price_uzs": self.compute_unit_prices(a.price, a.currency, product=a, category=cat_hint or "")[1],
+                        }
+                        for a in alts
+                    ],
+                    "reply": nf_reply,
+                }
+                if include_admin and alts:
+                    nf_payload["admin_reply"] = self._format_admin_items(
+                        [(1, a) for a in alts],
+                        title=f"Topilmadi ({canon_lbl or text[:40]}) — Yaqin muqobillar",
+                        category=cat_hint or "",
+                    )
+                return _finalize(
+                    nf_payload,
+                    query_type="not_found_fallback",
+                    level=0,
+                    provider="local_zero_token",
+                    model="local_zero_token",
+                    in_tok=0,
+                    out_tok=0,
+                    cost_usd=0.0,
+                )
             return _finalize(
-                {"should_reply": False, "reason": "no_match", "matches_count": 0, "reply": ""},
+                {
+                    "should_reply": False,
+                    "reason": "no_match",
+                    "canonical_target": str(alias_info.get("canonical_label") or ""),
+                    "matches_count": 0,
+                    "reply": "",
+                },
                 query_type="price_search",
                 level=r_level,
                 provider=r_provider,
@@ -2723,8 +2961,7 @@ class CatalogStore:
         return res
 
     def _extract_query(self, text: str) -> str:
-        s = re.sub(r"[?!,;:\"'()\[\]{}]+", " ", text.lower())
-        s = re.sub(r"\s+", " ", s).strip()
+        s = normalize_hardware_query(text)
         for phrase in FILLER_PHRASES:
             s = s.replace(phrase, " ")
         parts = [w for w in s.split() if w and w not in FILLER_WORDS]
@@ -2889,6 +3126,10 @@ class CatalogStore:
             if re.search(r"(монитор|monitor|display)", txt):
                 return 1.12
             return 0.45
+        elif category_hint == "router":
+            if is_router_product(p.name + " " + p.params):
+                return 1.22
+            return 0.10
 
         return 1.0
 
@@ -2951,6 +3192,11 @@ class CatalogStore:
         limit: Optional[int] = None,
     ) -> List[Product]:
         max_out = limit if limit is not None else self.max_results
+        if category_hint is None and any(
+            t in ("router", "роутер", "маршрутизатор") or re.match(r"^(?:tl-?)?wr\d{3,4}", t)
+            for t in tokens
+        ):
+            category_hint = "router"
         compact_q = re.sub(r"[^a-z0-9а-яё]", "", cleaned_query.lower(), flags=re.I)
         requested_brands = [
             b.lower()
@@ -3195,9 +3441,16 @@ class CatalogStore:
             return []
         max_out = max(1, min(int(limit or 10), 25))
         _, cat_hint, _, stripped = parse_component_line(q)
-        cleaned = self._extract_query(stripped)
-        tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
-        cleaned = " ".join(tokens)
+        alias_info = resolve_canonical_query_alias(stripped)
+        if cat_hint is None and alias_info.get("category"):
+            cat_hint = str(alias_info["category"])
+        if alias_info.get("matched_alias"):
+            cleaned = str(alias_info["canonical_query"])
+            tokens = list(alias_info["search_tokens"])
+        else:
+            cleaned = self._extract_query(stripped)
+            tokens = fuzzy_correct_tokens([w for w in cleaned.split() if len(w) >= 2])
+            cleaned = " ".join(tokens)
         if not tokens:
             return []
         matches = self._search(cleaned, tokens, category_hint=cat_hint, is_desktop_build=False, limit=max_out)
@@ -3214,6 +3467,118 @@ class CatalogStore:
                 }
             )
         return items
+
+    def find_smart_alternatives(
+        self,
+        query: str,
+        category_hint: str = "",
+        brand_hint: str = "",
+        model_digits: str = "",
+        limit: int = 4,
+    ) -> List[Product]:
+        """
+        Zero-token smart fallback: find closest in-stock cheapest alternatives
+        strictly matching category (and preferring same brand & closest model number).
+        Never returns wrong-category products (e.g. never a motherboard/PC for a router query).
+        """
+        alias = resolve_canonical_query_alias(query)
+        cat = (category_hint or str(alias.get("category") or "")).strip().lower()
+        brand = (brand_hint or str(alias.get("brand") or "")).strip().lower()
+        digits = (model_digits or str(alias.get("model_digits") or "")).strip()
+        cleaned = self._extract_query(query)
+        if not brand:
+            for b in KNOWN_BRANDS:
+                bl = b.lower()
+                if bl in cleaned or re.sub(r"[^a-z0-9]", "", bl) in cleaned.split():
+                    brand = bl
+                    break
+
+        pool = self.fresh_products()
+        scored: List[Tuple[int, int, float, Product]] = []
+        for p in pool:
+            txt = p.name + " " + p.params
+            low_txt = p.search_text
+            if cat == "router":
+                if not is_router_product(txt):
+                    continue
+            elif cat:
+                if self._category_adjustment(p, cat, cleaned, False) < 0.9:
+                    continue
+            elif brand:
+                if brand not in low_txt and re.sub(r"[^a-z0-9]", "", brand) not in p.compact_text:
+                    continue
+            else:
+                continue
+
+            same_brand = 0 if (brand and (brand in low_txt or re.sub(r"[^a-z0-9]", "", brand) in p.compact_text)) else 1
+
+            # Proximity by model number (e.g. TL-WR841N is distance 1 from 840!)
+            num_dist = 9999
+            if digits and digits.isdigit():
+                target_n = int(digits)
+                for m_n in re.finditer(r"(?:^|[^0-9])(\d{3,4})(?:$|[^0-9])", p.name):
+                    cand_n = int(m_n.group(1))
+                    d = abs(cand_n - target_n)
+                    if d < num_dist:
+                        num_dist = d
+
+            _, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p, category=cat)
+            scored.append((same_brand, 0 if num_dist <= 20 else (1 if num_dist <= 100 else 2), float(sell_uzs), p))
+
+        if not scored:
+            return []
+
+        scored.sort(key=lambda x: (x[0], x[1], x[2]))
+        out: List[Product] = []
+        seen_models = set()
+        seen_names = set()
+        for _sb, _nd, _pr, prod in scored:
+            mk = prod.model_key or normalize_key(prod.name)[:40]
+            nk = normalize_key(prod.name)[:40]
+            if mk in seen_models or nk in seen_names:
+                continue
+            seen_models.add(mk)
+            seen_names.add(nk)
+            out.append(prod)
+            if len(out) >= max(1, limit):
+                break
+        return out
+
+    def format_not_found_reply(
+        self,
+        raw_query: str,
+        alternatives: List[Product],
+        canonical_label: str = "",
+    ) -> str:
+        """
+        Format a polite, strictly UZS-only customer response when an exact product is not found.
+        Never exposes supplier names or USD prices, uses 0 AI tokens.
+        """
+        target = (canonical_label or raw_query or "").strip()
+        if alternatives:
+            lines: List[str] = [
+                "Assalomu alaykum!\n",
+                f"Hozirda «{target}» omborda mavjud emas.\n",
+                "🔄 Hozir mavjud eng yaqin va arzon variantlar (so'mda):",
+            ]
+            for idx, p in enumerate(alternatives[:4], 1):
+                clean = strip_supplier_artifacts(p.name)
+                _, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p)
+                lines.append(f"{idx}. {clean}")
+                lines.append(f"   💰 Narxi: {format_int(sell_uzs)} so'm  |  ✅ Mavjud")
+            lines.append(
+                "\nAgar aynan so'ralgan model kerak bo'lsa, buyurtma asosida yetkazib berishimiz mumkin. "
+                "Qaysi biri qiziqtirsa raqamini (1–" + str(len(alternatives[:4])) + ") yuboring.\n\nDELCOM"
+            )
+            return "\n".join(lines)
+
+        return (
+            "Assalomu alaykum!\n\n"
+            f"Hozirda «{target}» bazamizda topilmadi yoki vaqtincha mavjud emas.\n"
+            "So'rovingiz qayd etildi — menejerimiz tekshirib, mavjudligi va narxi (so'mda) bo'yicha tez orada javob beradi.\n\n"
+            "Boshqa model nomi yoki parametrlarini yozsangiz, darhol hisoblab beraman.\n\n"
+            "DELCOM"
+        )
 
     def prefilter_candidates(self, query: str, limit: int = 8) -> List[Dict[str, Any]]:
         """

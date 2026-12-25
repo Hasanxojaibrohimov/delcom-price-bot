@@ -38,8 +38,11 @@ from catalog import (
     extract_quantity,
     format_int,
     is_hardware_keyword,
+    is_router_product,
+    normalize_hardware_query,
     normalize_key,
     parse_component_line,
+    resolve_canonical_query_alias,
     split_config_lines,
 )
 from product_cards_db import ProductCardsDB
@@ -122,9 +125,7 @@ class ZeroTokenResult:
 
 
 def normalize_search_text(text: str) -> str:
-    s = str(text or "").strip().lower()
-    s = re.sub(r"[?!,;:\"'()\[\]{}«»]+", " ", s)
-    s = re.sub(r"\s+", " ", s).strip()
+    s = normalize_hardware_query(text)
     for phrase in FILLER_PHRASES:
         s = s.replace(phrase, " ")
     # Apply common Uzbek/Russian brand/model typo normalization
@@ -257,7 +258,16 @@ class ZeroTokenSearchEngine:
                 disp = (r.get("display_name") or "").lower()
                 brand = (r.get("brand") or "").lower()
                 model = (r.get("model") or "").lower()
-                hay = f"{brand} {disp} {model}".strip()
+                base_hay = f"{brand} {disp} {model}".strip()
+                is_rtr = (r.get("category") == "router") or is_router_product(base_hay)
+                r["_is_router"] = is_rtr
+                extras: List[str] = []
+                if is_rtr:
+                    extras.append("router роутер wifi")
+                    for m_wr in re.finditer(r"\b(?:tl-?)?wr(\d{3,4})([a-z]{0,2})\b", base_hay):
+                        num, suf = m_wr.group(1), m_wr.group(2)
+                        extras.append(f"{num} wr{num} wr{num}{suf} tl-wr{num}{suf}")
+                hay = f"{base_hay} {' '.join(extras)}".strip() if extras else base_hay
                 r["_search_hay"] = hay
                 r["_compact"] = re.sub(r"[^a-z0-9а-яё]", "", hay)
                 toks = set(re.findall(r"[a-z0-9а-яё\-]+", hay))
@@ -289,7 +299,7 @@ class ZeroTokenSearchEngine:
         verified_lbl = "✅ Tasdiqlangan rasm" if prod.get("is_ready_verified") else "📝 Rasmsiz (matnli)"
         cached_lbl = "⚡ File ID kesh" if (prod.get("telegram_file_id") or prod.get("telethon_file_id")) else "🆕 Yangi yuklash"
         return (
-            f"🔐 V5 ZERO-TOKEN QIDIRUV\n"
+            f"🔐 V6 ZERO-TOKEN QIDIRUV\n"
             f"• Mahsulot: {prod['display_name']}\n"
             f"• Yetkazib beruvchi: {prod.get('supplier', '—')} ({', '.join(prod.get('suppliers') or [])})\n"
             f"• Sotuv narxi: {format_int(price_uzs)} so'm\n"
@@ -301,13 +311,17 @@ class ZeroTokenSearchEngine:
     def search_candidates(self, raw_query: str, limit: int = 6) -> List[Tuple[float, Dict[str, Any]]]:
         """
         Ultra-fast (<20ms on 4,000+ products) local deterministic + RapidFuzz search (0 AI tokens!).
-        Returns list of (score_0_to_100, card_row) sorted descending.
+        Returns list of (score_0_to_100, card_row) sorted descending (in-stock & cheapest prioritized).
         """
         rows = self._ensure_index()
         if not rows:
             return []
 
-        cleaned = normalize_search_text(raw_query)
+        alias_info = resolve_canonical_query_alias(raw_query)
+        if alias_info.get("matched_alias"):
+            cleaned = str(alias_info["canonical_query"])
+        else:
+            cleaned = normalize_search_text(raw_query)
         if not cleaned or len(cleaned) < 2:
             return []
 
@@ -316,8 +330,15 @@ class ZeroTokenSearchEngine:
             return []
 
         q_compact = re.sub(r"[^a-z0-9а-яё]", "", cleaned)
-        q_brand = detect_brand(cleaned).lower()
-        q_model_tokens = extract_model_tokens(cleaned, brand=q_brand)
+        q_brand = str(alias_info.get("brand") or detect_brand(cleaned)).lower()
+        q_category = str(alias_info.get("category") or "")
+        if not q_category and any(t in ("router", "роутер", "маршрутизатор") for t in normalize_search_text(raw_query).split()):
+            q_category = "router"
+        q_model_tokens = (
+            [str(alias_info["model_code"])]
+            if alias_info.get("matched_alias") and alias_info.get("model_code")
+            else extract_model_tokens(cleaned, brand=q_brand)
+        )
         q_num_tokens = [t for t in q_tokens if re.search(r"\d", t)]
         q_color = extract_color(cleaned)
         q_mods = set(extract_modifiers(cleaned))
@@ -331,6 +352,9 @@ class ZeroTokenSearchEngine:
             if t_comp != tok:
                 for idx in self._token_index.get(t_comp, ())[:120]:
                     cand_indices.add(idx)
+        if alias_info.get("model_digits"):
+            for idx in self._token_index.get(str(alias_info["model_digits"]), ())[:120]:
+                cand_indices.add(idx)
         # Always add top 45 C++ RapidFuzz matches (handles typos like "Arher AX20" in ~4ms!)
         rf_hits = rf_process.extract(cleaned, self._search_hays, scorer=fuzz.token_set_ratio, limit=45, score_cutoff=52)
         for _match_str, _sc, idx in rf_hits:
@@ -343,6 +367,10 @@ class ZeroTokenSearchEngine:
             hay = r["_search_hay"]
             comp = r["_compact"]
 
+            # Strict router category guard: never match an AIO PC, motherboard, HDD, or keystone for a router query!
+            if q_category == "router" and not r.get("_is_router"):
+                continue
+
             # 1. Exact compact / canonical match
             if len(q_compact) >= 5 and q_compact == comp:
                 scored.append((100.0, r))
@@ -352,7 +380,8 @@ class ZeroTokenSearchEngine:
             r_brand = (r.get("brand") or "").lower()
             brand_penalty = 1.0
             if q_brand:
-                if r_brand and r_brand != q_brand and q_brand not in hay:
+                q_brand_comp = re.sub(r"[^a-z0-9]", "", q_brand)
+                if r_brand and r_brand != q_brand and q_brand not in hay and q_brand_comp not in comp:
                     brand_penalty = 0.45
 
             # 3. Exact token + synonym coverage
@@ -363,7 +392,7 @@ class ZeroTokenSearchEngine:
                 total_w += w
                 t_comp = re.sub(r"[^a-z0-9а-яё]", "", tok)
                 if re.search(r"\d", tok):
-                    # Strict numeric boundary match so AX73 doesn't match AX730
+                    # Strict numeric boundary match so AX73 doesn't match AX730 and 840 doesn't match 841
                     pre = r"(?:^|[^0-9])" if tok[0].isdigit() else r"(?:^|[^a-zа-яё0-9])"
                     suf = r"(?:$|[^0-9])" if tok[-1].isdigit() else r"(?:$|[^a-zа-яё0-9])"
                     if re.search(pre + re.escape(tok) + suf, hay):
@@ -371,8 +400,16 @@ class ZeroTokenSearchEngine:
                     elif len(t_comp) >= 3 and re.search(r"(?:^|[^0-9])" + re.escape(t_comp) + r"(?:$|[^0-9])", comp):
                         matched_w += w * 0.96
                     else:
-                        # RapidFuzz fallback for alphanumeric typos like "ax73" vs "ax-73" or "rtx5060"
-                        best_tf = max((fuzz.ratio(t_comp, re.sub(r"[^a-z0-9]", "", mt)) for mt in (r.get("model_tokens") or [])), default=0.0)
+                        # RapidFuzz fallback ONLY when exact digits match (so WR840N never fuzzy-matches WR841N as exact!)
+                        q_digs = re.sub(r"[^0-9]", "", t_comp)
+                        best_tf = max(
+                            (
+                                fuzz.ratio(t_comp, re.sub(r"[^a-z0-9]", "", mt))
+                                for mt in (r.get("model_tokens") or [])
+                                if (not q_digs) or re.sub(r"[^0-9]", "", str(mt)) == q_digs
+                            ),
+                            default=0.0,
+                        )
                         if best_tf >= 84.0:
                             matched_w += w * (best_tf / 100.0) * 0.88
                 else:
@@ -411,8 +448,8 @@ class ZeroTokenSearchEngine:
                     re.search(r"(?:^|[^0-9])" + re.escape(re.sub(r"[^a-z0-9]", "", nt)) + r"(?:$|[^0-9])", comp)
                     for nt in q_num_tokens
                 ):
-                    # User typed a specific number (e.g. AX73) that is NOT in this product -> penalize strongly!
-                    score *= 0.48
+                    # User typed a specific number (e.g. AX73 / WR840N) that is NOT in this product -> penalize strongly!
+                    score *= 0.42
 
             # Color match bonus / mismatch penalty
             r_color = (r.get("color") or "").lower()
@@ -443,12 +480,17 @@ class ZeroTokenSearchEngine:
         if not scored:
             return []
 
+        # Strictly prefer in-stock products; within same score band prefer cheapest UZS across all suppliers!
+        in_stock_scored = [item for item in scored if item[1].get("in_stock")]
+        if in_stock_scored:
+            scored = in_stock_scored
+
         scored.sort(
             key=lambda x: (
-                -x[0],
-                0 if x[1].get("is_ready_verified") else 1,
                 0 if x[1].get("in_stock") else 1,
+                -round(x[0] / 1.5),
                 int(x[1].get("price_uzs") or 0),
+                0 if x[1].get("is_ready_verified") else 1,
             )
         )
         return scored[:limit]
@@ -616,10 +658,21 @@ class ZeroTokenSearchEngine:
                     )
 
         # 5. Separation check (Requirement #9):
-        #    PC budget build / stateful PC build follow-up / multi-item list -> delegate to existing CatalogStore/PCBuilder!
+        #    PC budget build / stateful PC build follow-up / compare / analog / export / tender / multi-item list -> delegate!
         has_pc_sess = self.store.has_session(sid)
         local_routed = self._router.route_local(text, self.store.usd_rate, has_session=has_pc_sess)
-        if local_routed.intent in ("budget_build", "no_price", "adjust_budget", "modify_part", "alternative"):
+        if local_routed.intent in (
+            "budget_build",
+            "no_price",
+            "adjust_budget",
+            "modify_part",
+            "alternative",
+            "compare",
+            "analog",
+            "export_excel",
+            "export_pdf",
+            "tender",
+        ):
             return ZeroTokenResult(mode="delegate_legacy", latency_ms=(time.perf_counter() - t0) * 1000.0)
 
         # Multi-item list (>=2 component lines) -> delegate to CatalogStore price table (no photo spam!)
@@ -641,12 +694,15 @@ class ZeroTokenSearchEngine:
         if qty > 1 and not wants_priced_card:
             # Multi-quantity quote still shows cleanly via single card or legacy table
             pass
-        cleaned = normalize_search_text(stripped_qty)
+        alias_info = resolve_canonical_query_alias(stripped_qty)
+        cleaned = str(alias_info["canonical_query"]) if alias_info.get("matched_alias") else normalize_search_text(stripped_qty)
         tokens = [w for w in cleaned.split() if len(w) >= 2]
         if not tokens:
             return ZeroTokenResult(mode="delegate_legacy", latency_ms=(time.perf_counter() - t0) * 1000.0)
 
-        has_hw = bool(detect_brand(cleaned)) or any(bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens)
+        has_hw = bool(alias_info.get("matched_alias")) or bool(detect_brand(cleaned)) or any(
+            bool(re.search(r"\d", t)) or is_hardware_keyword(t) for t in tokens
+        )
         if not has_hw and not wants_priced_card:
             return ZeroTokenResult(mode="delegate_legacy", latency_ms=(time.perf_counter() - t0) * 1000.0)
 
@@ -663,7 +719,11 @@ class ZeroTokenSearchEngine:
             # Clear winner condition: top >= 94 AND gap >= 4, OR gap >= 8
             is_clear_winner = (top_score >= 94.0 and (top_score - second_score) >= 3.5) or ((top_score - second_score) >= 8.0)
             # Also check if user typed an exact model code that ONLY matches top_prod
-            q_mods = extract_model_tokens(cleaned, brand=detect_brand(cleaned))
+            q_mods = (
+                [str(alias_info["model_code"])]
+                if alias_info.get("matched_alias") and alias_info.get("model_code")
+                else extract_model_tokens(cleaned, brand=detect_brand(cleaned))
+            )
             if not is_clear_winner and q_mods:
                 prim = re.sub(r"[^a-z0-9]", "", q_mods[0].lower())
                 exact_hits = [

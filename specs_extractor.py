@@ -163,11 +163,13 @@ def detect_brand(name: str, fallback: str = "") -> str:
 
 
 def refine_category(name: str, params: str = "", brand: str = "") -> str:
+    from catalog import is_router_product
+
     base = classify_product(name, params, brand)
     if base != "other":
         return base
     txt = f"{name} {params}".strip()
-    if _ROUTER_RE.search(txt) and not re.search(r"(кулер|cooler|gamma\s+archer)", txt, re.I):
+    if is_router_product(txt):
         return "router"
     if _NETWORK_RE.search(txt):
         return "network"
@@ -249,6 +251,12 @@ def extract_model_tokens(name: str, brand: str = "") -> List[str]:
             if t_low not in seen:
                 seen.add(t_low)
                 out.append(t_low)
+            m_wr = re.fullmatch(r"(?:tl-?)?wr(\d{3,4})([a-z]{0,2})", t_low)
+            if m_wr:
+                for extra in (f"wr{m_wr.group(1)}{m_wr.group(2)}", m_wr.group(1)):
+                    if extra not in seen:
+                        seen.add(extra)
+                        out.append(extra)
         elif re.fullmatch(r"\d{3,5}", t_comp):
             if t_comp not in (
                 "100", "200", "240", "280", "360", "420", "450", "500", "550", "600", "650", "700", "750", "800", "850",
@@ -276,13 +284,24 @@ def build_canonical_key(name: str, brand: str = "", category: str = "") -> Tuple
     Delcom, Age Computers, FortPro, and R23 share ONE verified card.
     """
     cleaned = clean_display_name(name)
+    low_clean = cleaned.lower()
+
+    # Canonical router deduplication (e.g. "TP-Link TL-WR840N" == "Роутер TP-Link TL-WR840N 300Mbps")
+    if category == "router" or re.search(r"\btl-?wr\d{3,4}[a-z]*\b", low_clean):
+        m_wr = re.search(r"\b(?:tl-?)?wr(\d{3,4})([a-z]{0,2})\b", low_clean)
+        if m_wr:
+            suf = m_wr.group(2) or "n"
+            ckey = f"tplink_tl_wr{m_wr.group(1)}{suf}"
+            digest = hashlib.sha1(ckey.encode("utf-8")).hexdigest()[:12]
+            return ckey, f"card_{digest}"
+
     # Remove Russian/Uzbek category words + supplier noise for deduplication
     norm = re.sub(
         r"\b(проводная|беспроводная|безпровадная|оптическая|игровая|офисная|мышь|мышка|"
         r"клавиатура|наушники|гарнитура|монитор|корпус|кулер|видеокарта|материнская|плата|"
-        r"процессор|роутер|маршрутизатор|ноутбук|принтер|блок|питания|ибп|свитч|коммутатор)\b",
+        r"процессор|роутер|маршрутизатор|router|wi-?fi|ноутбук|принтер|блок|питания|ибп|свитч|коммутатор)\b",
         " ",
-        cleaned.lower(),
+        low_clean,
         flags=re.I,
     )
     norm = re.sub(r"[^a-z0-9а-яё]+", " ", norm).strip()

@@ -146,8 +146,12 @@ class ProductCardsDB:
           - New canonical products are inserted with image_verified='pending'.
           - Existing products get ONLY live price_uzs, price_usd, stock_status,
             suppliers_json, updated_at updated — existing cards & file_ids stay untouched!
-          - Identical products across Delcom / Age / FortPro / R23 merge into ONE card.
+          - Identical products across Delcom / Age / FortPro / R23 merge into ONE card
+            and ALWAYS select the cheapest in-stock supplier (preserving Delcom FP MAX/PCCooler
+            priority for case/cooler).
         """
+        from catalog import is_delcom_priority_case_cooler, is_in_stock
+
         now = _utc_now()
         grouped: Dict[str, Dict[str, Any]] = {}
 
@@ -156,8 +160,8 @@ class ProductCardsDB:
                 continue
             sig = build_product_signature(p.name, params=p.params, brand_hint=p.brand)
             sell_usd, sell_uzs = store.compute_unit_prices(p.price, p.currency, product=p)
-            prio = SUPPLIER_PRIORITY.get(p.source.lower(), 5)
-            in_stock = str(p.stock or "").strip().lower() not in ("0", "yo'q", "yoq", "нет", "out")
+            delcom_cc_prio = is_delcom_priority_case_cooler(p)
+            in_stock = is_in_stock(p.stock)
             stock_qty = str(p.stock or "").strip()
             stock_status = self._format_stock_status(stock_qty, in_stock)
 
@@ -165,7 +169,7 @@ class ProductCardsDB:
             if existing is None:
                 grouped[sig.canonical_key] = {
                     "sig": sig,
-                    "prio": prio,
+                    "delcom_cc_prio": delcom_cc_prio,
                     "price_uzs": sell_uzs,
                     "price_usd": sell_usd,
                     "stock_status": stock_status,
@@ -173,30 +177,29 @@ class ProductCardsDB:
                     "in_stock": in_stock,
                     "supplier": p.source,
                     "suppliers": [p.source],
-                    "best_norm_usd": sell_usd,
+                    "best_uzs": sell_uzs,
                 }
             else:
                 if p.source not in existing["suppliers"]:
                     existing["suppliers"].append(p.source)
-                # Prefer in-stock; Delcom priority 1 wins; otherwise lowest price
+                # Prefer in-stock; Delcom FP MAX/PCCooler case/cooler priority wins; otherwise cheapest UZS across ALL suppliers!
                 better = False
                 if in_stock and not existing["in_stock"]:
                     better = True
                 elif in_stock == existing["in_stock"]:
-                    if prio == 1 and existing["prio"] != 1:
+                    if delcom_cc_prio and not existing["delcom_cc_prio"]:
                         better = True
-                    elif (prio == 1) == (existing["prio"] == 1) and sell_usd < existing["best_norm_usd"]:
+                    elif delcom_cc_prio == existing["delcom_cc_prio"] and sell_uzs < existing["best_uzs"]:
                         better = True
                 if better:
-                    existing["prio"] = prio
+                    existing["delcom_cc_prio"] = delcom_cc_prio
                     existing["price_uzs"] = sell_uzs
                     existing["price_usd"] = sell_usd
                     existing["stock_status"] = stock_status
                     existing["stock_qty"] = stock_qty
                     existing["in_stock"] = in_stock
                     existing["supplier"] = p.source
-                    existing["best_norm_usd"] = sell_usd
-                    # Keep richer display name / specs if available
+                    existing["best_uzs"] = sell_uzs
                     if len(sig.short_specs) > len(existing["sig"].short_specs):
                         existing["sig"] = sig
 
@@ -246,10 +249,13 @@ class ProductCardsDB:
                     )
                     new_count += 1
                 else:
-                    # Update ONLY dynamic pricing/stock/suppliers — NEVER overwrite verified card or file_id!
+                    # Update ONLY dynamic pricing/stock/suppliers/category/tokens — NEVER overwrite verified card or file_id!
                     conn.execute(
                         """
                         UPDATE product_cards SET
+                            category = ?,
+                            category_label = ?,
+                            model_tokens_json = ?,
                             price_uzs = ?,
                             price_usd = ?,
                             stock_status = ?,
@@ -261,6 +267,9 @@ class ProductCardsDB:
                         WHERE canonical_key = ?
                         """,
                         (
+                            sig.category,
+                            sig.category_label,
+                            json.dumps(sig.model_tokens, ensure_ascii=False),
                             int(entry["price_uzs"]),
                             float(entry["price_usd"]),
                             entry["stock_status"],
@@ -273,6 +282,15 @@ class ProductCardsDB:
                         ),
                     )
                     updated_count += 1
+
+            # Mark cards absent from current catalog snapshot as out of stock so stale cards never beat live stock
+            if grouped:
+                missing_keys = [k for k in existing_keys.keys() if k not in grouped]
+                for mk in missing_keys:
+                    conn.execute(
+                        "UPDATE product_cards SET in_stock = 0, stock_status = 'Hozirda mavjud emas', updated_at = ? WHERE canonical_key = ? AND in_stock = 1",
+                        (now, mk),
+                    )
 
         return {"unique_total": len(grouped), "new_queued": new_count, "updated": updated_count}
 

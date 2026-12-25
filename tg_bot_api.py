@@ -393,7 +393,13 @@ class TelegramBotAPIRunner:
             return
 
         if zt.mode == "delegate_legacy":
-            res = self.store.handle_query(text, include_admin=False, session_id=sid, record_profit=True)
+            res = self.store.handle_query(
+                text,
+                include_admin=False,
+                session_id=sid,
+                record_profit=True,
+                reply_on_no_match=True,
+            )
             if res.get("should_reply") and res.get("reply"):
                 await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": str(res["reply"])})
 

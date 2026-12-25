@@ -199,20 +199,28 @@ class ZeroTokenEngine:
         Prioritizes DELCOM (and FP MAX / PCCooler for case/cooler).
         Uses ZERO AI tokens.
         """
+        from catalog import is_router_product, resolve_canonical_query_alias
+
         self._rebuild_index_if_needed()
         if not self._indexed_products:
             return []
 
-        fixed_q = fix_hardware_typos(query)
+        alias_info = resolve_canonical_query_alias(query)
+        eff_cat = category_hint or (str(alias_info["category"]) if alias_info.get("category") else None)
+        fixed_q = str(alias_info["canonical_query"]) if alias_info.get("matched_alias") else fix_hardware_typos(query)
         cleaned = self.store._extract_query(fixed_q)
-        tokens = [w for w in cleaned.split() if len(w) >= 2]
+        tokens = list(alias_info["search_tokens"]) if alias_info.get("matched_alias") else [w for w in cleaned.split() if len(w) >= 2]
         if not tokens:
             return []
 
         # 1) Fast exact/token search via CatalogStore first
-        exact = self.store._search(cleaned, tokens, category_hint=category_hint, limit=limit * 2)
+        exact = self.store._search(cleaned, tokens, category_hint=eff_cat, limit=limit * 2)
         if exact:
-            return self._apply_delcom_brand_priority(exact, category_hint)[:limit]
+            return self._apply_delcom_brand_priority(exact, eff_cat)[:limit]
+
+        # For exact canonical router aliases (e.g. TL-WR840N), do not return wrong-model fuzzy guesses!
+        if alias_info.get("matched_alias"):
+            return []
 
         # 2) RapidFuzz rescue for misspelled model numbers / names (e.g. "rt5060", "kingstn", "deepcol")
         if not HAS_RAPIDFUZZ:

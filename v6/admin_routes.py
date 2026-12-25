@@ -47,6 +47,7 @@ def register_v6_routes(
     publish_channel_cb: Optional[Any] = None,
     build_info_cb: Optional[Callable[[], dict]] = None,
     telegram_selftest_cb: Optional[Any] = None,
+    health_extra_cb: Optional[Callable[[], dict]] = None,
 ) -> None:
     _last_selftest_ts = {"ts": 0.0}
 
@@ -406,6 +407,7 @@ def register_v6_routes(
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
         ai_stats = v6.zero_token.get_usage_stats()
+        extra = health_extra_cb() if health_extra_cb is not None else {}
         return web.json_response(
             {
                 "ok": True,
@@ -416,6 +418,7 @@ def register_v6_routes(
                 ),
                 "ai_stats": ai_stats,
                 "voice": v6.voice.status(),
+                **extra,
             }
         )
 
