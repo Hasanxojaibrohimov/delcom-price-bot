@@ -3313,21 +3313,28 @@ class CatalogStore:
         top_score = scored[0][0]
         min_keep = top_score - 0.15 if top_score >= 0.85 else self.min_score
 
+        # Share the Telegram card alias and date rules. Import after catalog initialization.
+        from product_cards_db import _is_black_8520d, _price_time
+
         unique: List[Product] = []
-        seen_models = set()
-        seen_names = set()
+        by_model = {}
+        by_name = {}
         for sc, _prio, _price, prod in scored:
             if sc < min_keep:
-                break
+                continue
             mkey = prod.model_key or normalize_key(prod.name)[:40]
             nkey = normalize_key(prod.name)[:40]
-            if mkey in seen_models or nkey in seen_names:
+            if _is_black_8520d(prod.name, prod.brand):
+                mkey = nkey = "a4tech:kr8520d:black"
+            idx = by_model.get(mkey, by_name.get(nkey))
+            if idx is not None:
+                if _price_time(prod.date) > _price_time(unique[idx].date):
+                    unique[idx] = prod
                 continue
-            seen_models.add(mkey)
-            seen_names.add(nkey)
-            unique.append(prod)
-            if len(unique) >= max_out:
-                break
+            # Later matches can still carry newer prices for the first results.
+            if len(unique) < max_out:
+                by_model[mkey] = by_name[nkey] = len(unique)
+                unique.append(prod)
         return unique
 
     def _cost_usd_uzs(self, p: Product) -> Tuple[float, int]:
