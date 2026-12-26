@@ -267,7 +267,7 @@ class TestAIDelcomVoiceModule(unittest.TestCase):
 
         self.assertTrue(res_fb["ok"])
         self.assertEqual(res_fb["text"], "TP-Link AX73 dan 5 dona kerak")
-        self.assertTrue(res_fb["backend"].startswith("local_faster_whisper_"))
+        self.assertTrue(res_fb["backend"].startswith("local_whisper_"))
         self.assertTrue(res_fb["fallback_used"])
         self.assertEqual(res_fb["fallback_reason"], "rate_limited")
         self.assertTrue(eng.status()["groq_in_cooldown"])

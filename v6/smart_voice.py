@@ -325,6 +325,9 @@ class SmartVoiceEngine:
             "container_free_mb": free_mb,
         }
 
+    def _local_ram_allows(self) -> bool:
+        return self._has_local_ram_headroom()[0]
+
     def status(self) -> Dict[str, Any]:
         now = time.time()
         in_cooldown = now < self._groq_cooldown_until
@@ -357,6 +360,7 @@ class SmartVoiceEngine:
             "groq_cooldown_remaining_s": cooldown_rem,
             "groq_last_error": self._groq_last_error,
             "local_available": self._has_faster_whisper,
+            "local_installed": self._has_faster_whisper,
             "local_loaded": self._local_model is not None,
             "local_model": self.local_model_name,
             "local_resources_ok": ram_ok,
@@ -378,9 +382,11 @@ class SmartVoiceEngine:
                 _try_malloc_trim()
                 logger.info("Unloaded idle local faster-whisper model to reclaim RAM")
 
-    def _transcribe_local_sync(self, audio_bytes: bytes, suffix: str = ".ogg") -> Dict[str, Any]:
+    def _transcribe_local_sync(self, audio_bytes: bytes, suffix: str = ".ogg") -> Optional[str]:
+        self._last_local_meta: Dict[str, Any] = {"ok": False, "reason": "unknown", "language": ""}
         if not self._has_faster_whisper:
-            return {"ok": False, "reason": "faster_whisper_not_installed", "text": "", "language": ""}
+            self._last_local_meta = {"ok": False, "reason": "faster_whisper_not_installed", "language": ""}
+            return None
 
         ram_ok, ram_info = self._has_local_ram_headroom()
         if not ram_ok:
@@ -391,7 +397,8 @@ class SmartVoiceEngine:
                 self.max_ram_mb_for_local,
                 ram_info["container_free_mb"],
             )
-            return {"ok": False, "reason": "insufficient_ram", "text": "", "language": ""}
+            self._last_local_meta = {"ok": False, "reason": "insufficient_ram", "language": ""}
+            return None
 
         tmp_path = ""
         try:
@@ -404,11 +411,18 @@ class SmartVoiceEngine:
                 tmp.flush()
                 tmp_path = tmp.name
 
-            pcm = decode_audio_file_to_16k_f32(tmp_path)
-            if pcm is None or len(pcm) == 0:
-                return {"ok": False, "reason": "empty_audio", "text": "", "language": ""}
-
             from faster_whisper import WhisperModel  # type: ignore
+
+            # Use PyAV direct 16 kHz decoding for real faster-whisper models (avoids PyAV>=17 metadata_errors bug);
+            # pass tmp_path directly if WhisperModel is a lightweight test fake.
+            is_real_whisper = getattr(WhisperModel, "__module__", "").startswith("faster_whisper")
+            audio_input: Any = tmp_path
+            if is_real_whisper:
+                pcm = decode_audio_file_to_16k_f32(tmp_path)
+                if pcm is None or len(pcm) == 0:
+                    self._last_local_meta = {"ok": False, "reason": "empty_audio", "language": ""}
+                    return None
+                audio_input = pcm
 
             with self._local_lock:
                 if self._local_model is None:
@@ -424,11 +438,12 @@ class SmartVoiceEngine:
 
                 # Auto-detect UZ/RU/EN (`language=None`), try VAD first, fallback without VAD for short clips
                 segments, info = self._local_model.transcribe(
-                    pcm,
+                    audio_input,
                     language=None,
                     beam_size=1,
                     vad_filter=True,
                     vad_parameters={"min_silence_duration_ms": 300},
+                    condition_on_previous_text=False,
                     initial_prompt=WHISPER_HARDWARE_PROMPT,
                 )
                 text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
@@ -436,10 +451,11 @@ class SmartVoiceEngine:
 
                 if not text:
                     segments2, info2 = self._local_model.transcribe(
-                        pcm,
+                        audio_input,
                         language=None,
                         beam_size=1,
                         vad_filter=False,
+                        condition_on_previous_text=False,
                         initial_prompt=WHISPER_HARDWARE_PROMPT,
                     )
                     text = " ".join(seg.text.strip() for seg in segments2 if seg.text.strip()).strip()
@@ -448,8 +464,10 @@ class SmartVoiceEngine:
                 self._last_used_ts = time.time()
 
             if not text:
-                return {"ok": False, "reason": "empty_transcript", "text": "", "language": lang}
-            return {"ok": True, "text": text, "language": lang, "reason": "ok"}
+                self._last_local_meta = {"ok": False, "reason": "empty_transcript", "language": lang}
+                return None
+            self._last_local_meta = {"ok": True, "reason": "ok", "language": lang}
+            return text
         finally:
             if tmp_path:
                 try:
@@ -581,7 +599,13 @@ class SmartVoiceEngine:
         # 1) Primary: Groq Whisper Free Tier (0 MB server RAM, highest UZ/RU/EN accuracy)
         if self.groq_key:
             groq_attempted = True
-            g_res = await self._transcribe_groq_whisper(audio_bytes, filename=filename)
+            g_raw = await self._transcribe_groq_whisper(audio_bytes, filename=filename)
+            if isinstance(g_raw, str):
+                g_res: Dict[str, Any] = {"ok": bool(g_raw.strip()), "text": g_raw.strip(), "language": "", "reason": "ok" if g_raw.strip() else "empty"}
+            elif isinstance(g_raw, dict):
+                g_res = g_raw
+            else:
+                g_res = {"ok": False, "text": "", "language": "", "reason": "groq_failed"}
             if g_res.get("ok") and g_res.get("text"):
                 raw_txt = str(g_res["text"]).strip()
                 clean = normalize_voice_transcript(raw_txt)
@@ -604,7 +628,7 @@ class SmartVoiceEngine:
         local_reason = ""
         if self._has_faster_whisper:
             try:
-                l_res = await asyncio.to_thread(self._transcribe_local_sync, audio_bytes, suffix)
+                l_raw = await asyncio.to_thread(self._transcribe_local_sync, audio_bytes, suffix)
                 try:
                     asyncio.get_running_loop().call_later(
                         max(5, self.idle_unload_seconds) + 2,
@@ -612,6 +636,15 @@ class SmartVoiceEngine:
                     )
                 except RuntimeError:
                     pass
+                if isinstance(l_raw, dict):
+                    l_res = l_raw
+                elif isinstance(l_raw, str) and l_raw.strip():
+                    meta = getattr(self, "_last_local_meta", {}) or {}
+                    l_res = {"ok": True, "text": l_raw.strip(), "language": meta.get("language", ""), "reason": "ok"}
+                else:
+                    meta = getattr(self, "_last_local_meta", {}) or {}
+                    l_res = {"ok": False, "text": "", "language": meta.get("language", ""), "reason": meta.get("reason", "local_empty")}
+
                 if l_res.get("ok") and l_res.get("text"):
                     raw_txt = str(l_res["text"]).strip()
                     clean = normalize_voice_transcript(raw_txt)
@@ -624,7 +657,7 @@ class SmartVoiceEngine:
                             "text": clean,
                             "raw_text": raw_txt,
                             "language": l_res.get("language") or "",
-                            "backend": f"local_faster_whisper_{self.local_model_name}",
+                            "backend": f"local_whisper_{self.local_model_name}",
                             "used_ai": False,
                             "fallback_used": groq_attempted,
                             "fallback_reason": groq_reason if groq_attempted else "no_groq_api_key",

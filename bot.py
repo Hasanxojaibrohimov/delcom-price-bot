@@ -2539,6 +2539,7 @@ async def main() -> None:
         notify_admin_cb=_notify_admin_saved,
         public_base_url=PUBLIC_BASE_URL,
         voice_engine=v6_engine.voice,
+        smart_query_cb=process_smart_query,
     )
 
     # Start HTTP health & V6 API server

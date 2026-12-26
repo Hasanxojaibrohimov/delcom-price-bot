@@ -65,6 +65,9 @@ def build_disambiguation_keyboard(candidates: List[Dict[str, Any]]) -> Dict[str,
     return {"inline_keyboard": rows}
 
 
+ALLOWED_UPDATES = ["message", "business_message", "business_connection", "callback_query"]
+
+
 class TelegramBotAPIRunner:
     def __init__(
         self,
@@ -75,6 +78,7 @@ class TelegramBotAPIRunner:
         notify_admin_cb: Optional[Callable[[str], Any]] = None,
         public_base_url: str = "",
         voice_engine: Any = None,
+        smart_query_cb: Optional[Callable[..., Any]] = None,
     ) -> None:
         self.store = store
         self.storage = storage
@@ -82,7 +86,16 @@ class TelegramBotAPIRunner:
         self.search_engine = search_engine
         self.notify_admin_cb = notify_admin_cb
         self.public_base_url = public_base_url.rstrip("/")
+        if voice_engine is None or smart_query_cb is None:
+            import sys
+            bot_mod = sys.modules.get("bot")
+            if bot_mod is not None:
+                if voice_engine is None and hasattr(bot_mod, "v6_engine"):
+                    voice_engine = getattr(bot_mod.v6_engine, "voice", None)
+                if smart_query_cb is None and hasattr(bot_mod, "process_smart_query"):
+                    smart_query_cb = getattr(bot_mod, "process_smart_query", None)
         self.voice_engine = voice_engine
+        self.smart_query_cb = smart_query_cb
         self._task: Optional[asyncio.Task] = None
         self._offset: int = 0
         self._awaiting_phone: Dict[int, str] = {}  # chat_id -> product_id
@@ -157,6 +170,15 @@ class TelegramBotAPIRunner:
             logger.warning("Bot API file download error: %s", exc)
             return None
 
+    async def _download_voice_audio(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        file_id: str,
+        preferred_name: str = "voice.ogg",
+    ) -> Optional[bytes]:
+        return await self._download_file_bytes(session, token, file_id)
+
     @staticmethod
     def _extract_voice_file(msg: Dict[str, Any]) -> Optional[tuple[str, str]]:
         """Detect Telegram voice notes (OGG/OPUS), audio messages, or audio documents."""
@@ -193,9 +215,10 @@ class TelegramBotAPIRunner:
 
     def _is_chat_allowed(self, chat_id: int, sender_id: int, business_connection_id: str = "") -> bool:
         """Strictly block disabled personal chats, global bot-off, disabled Business connections, and owner self-messages."""
-        if not self.store.auto_reply_enabled:
+        if not getattr(self.store, "auto_reply_enabled", True):
             return False
-        if self.store.is_chat_disabled(chat_id):
+        is_dis = getattr(self.store, "is_chat_disabled", None)
+        if callable(is_dis) and is_dis(chat_id):
             return False
         if business_connection_id:
             conn = self.business_connections.get(business_connection_id)
@@ -384,12 +407,13 @@ class TelegramBotAPIRunner:
         text = str(msg.get("text") or msg.get("caption") or "").strip()
 
         # Voice / Audio message handling (Telegram OGG/OPUS, including Telegram Business voice messages!)
+        is_business = is_business or bool(biz_id)
         voice_info = self._extract_voice_file(msg)
         if voice_info and not text:
             if self.voice_engine is None:
                 return
             file_id, fname = voice_info
-            audio_bytes = await self._download_file_bytes(session, token, file_id)
+            audio_bytes = await self._download_voice_audio(session, token, file_id, preferred_name=fname)
             if not audio_bytes:
                 await self._api_call(
                     session,
@@ -499,7 +523,7 @@ class TelegramBotAPIRunner:
             else:
                 self._awaiting_phone.pop(chat_id, None)
 
-        sid = f"biz:{chat_id}" if is_business else f"bot:{chat_id}"
+        sid = f"bot:{chat_id}"
         zt = self.search_engine.process_message(text, session_id=sid, include_admin=False, is_bot_api=True)
 
         if zt.mode in ("single_card", "priced_card") and zt.product:
@@ -557,14 +581,24 @@ class TelegramBotAPIRunner:
             return
 
         if zt.mode == "delegate_legacy":
-            res = self.store.handle_query(
-                text,
-                include_admin=False,
-                session_id=sid,
-                record_profit=True,
-                reply_on_no_match=True,
-            )
-            if res.get("should_reply") and res.get("reply"):
+            if self.smart_query_cb is not None:
+                res = await self.smart_query_cb(
+                    text,
+                    session_id=sid,
+                    user_id=sid,
+                    include_admin=False,
+                    record_profit=True,
+                    reply_on_no_match=True,
+                )
+            else:
+                res = self.store.handle_query(
+                    text,
+                    include_admin=False,
+                    session_id=sid,
+                    record_profit=True,
+                    reply_on_no_match=True,
+                )
+            if res and res.get("should_reply") and res.get("reply"):
                 await self._api_call(session, token, "sendMessage", _reply_payload({"text": str(res["reply"])}))
 
     async def _poll_loop(self) -> None:
@@ -592,7 +626,7 @@ class TelegramBotAPIRunner:
                         {
                             "offset": self._offset,
                             "timeout": 25,
-                            "allowed_updates": ["message", "business_message", "business_connection", "callback_query"],
+                            "allowed_updates": list(ALLOWED_UPDATES),
                         },
                     )
                     if updates and updates.get("ok"):
