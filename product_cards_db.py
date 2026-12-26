@@ -16,12 +16,38 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from catalog import CatalogStore, Product, SUPPLIER_PRIORITY
 from specs_extractor import build_product_signature
+
+
+_KR8520D = "A4Tech KR-8520D Black Keyboard & Mouse"
+
+
+def _is_black_8520d(name: str, brand: str) -> bool:
+    compact = re.sub(r"[\W_]+", "", (name or "").lower())
+    return bool(
+        (compact.startswith("a4") or (brand or "").lower() in {"a4", "a4tech"})
+        and re.fullmatch(r"(?:a4(?:tech)?)?(?:нбр)?kr8520d(?:kr85op620d)?black(?:keyboardmouse)?", compact)
+    )
+
+
+def _card_signature(product: Product):
+    if _is_black_8520d(product.name, product.brand):
+        return build_product_signature(_KR8520D, params=product.params, brand_hint="A4Tech")
+    return build_product_signature(product.name, params=product.params, brand_hint=product.brand)
+
+
+def _price_time(value: str) -> datetime:
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return datetime.min
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
 
 
 def _utc_now() -> str:
@@ -147,8 +173,7 @@ class ProductCardsDB:
           - Existing products get ONLY live price_uzs, price_usd, stock_status,
             suppliers_json, updated_at updated — existing cards & file_ids stay untouched!
           - Identical products across Delcom / Age / FortPro / R23 merge into ONE card
-            and ALWAYS select the cheapest in-stock supplier (preserving Delcom FP MAX/PCCooler
-            priority for case/cooler).
+            and use the latest dated price among available offers.
         """
         from catalog import is_delcom_priority_case_cooler, is_in_stock
 
@@ -158,17 +183,19 @@ class ProductCardsDB:
         for p in store.all_products():
             if p.price <= 0:
                 continue
-            sig = build_product_signature(p.name, params=p.params, brand_hint=p.brand)
+            sig = _card_signature(p)
             sell_usd, sell_uzs = store.compute_unit_prices(p.price, p.currency, product=p)
             delcom_cc_prio = is_delcom_priority_case_cooler(p)
             in_stock = is_in_stock(p.stock)
             stock_qty = str(p.stock or "").strip()
             stock_status = self._format_stock_status(stock_qty, in_stock)
 
+            price_time = _price_time(p.date)
             existing = grouped.get(sig.canonical_key)
             if existing is None:
                 grouped[sig.canonical_key] = {
                     "sig": sig,
+                    "price_time": price_time,
                     "delcom_cc_prio": delcom_cc_prio,
                     "price_uzs": sell_uzs,
                     "price_usd": sell_usd,
@@ -182,16 +209,18 @@ class ProductCardsDB:
             else:
                 if p.source not in existing["suppliers"]:
                     existing["suppliers"].append(p.source)
-                # Prefer in-stock; Delcom FP MAX/PCCooler case/cooler priority wins; otherwise cheapest UZS across ALL suppliers!
                 better = False
                 if in_stock and not existing["in_stock"]:
                     better = True
                 elif in_stock == existing["in_stock"]:
-                    if delcom_cc_prio and not existing["delcom_cc_prio"]:
+                    if price_time != existing["price_time"]:
+                        better = price_time > existing["price_time"]
+                    elif delcom_cc_prio and not existing["delcom_cc_prio"]:
                         better = True
                     elif delcom_cc_prio == existing["delcom_cc_prio"] and sell_uzs < existing["best_uzs"]:
                         better = True
                 if better:
+                    existing["price_time"] = price_time
                     existing["delcom_cc_prio"] = delcom_cc_prio
                     existing["price_uzs"] = sell_uzs
                     existing["price_usd"] = sell_usd
@@ -612,12 +641,17 @@ class ProductCardsDB:
         return self._row_to_dict(row) if row else None
 
     def get_for_product(self, prod: Product) -> Optional[Dict[str, Any]]:
-        sig = build_product_signature(prod.name, params=prod.params, brand_hint=prod.brand)
+        sig = _card_signature(prod)
         return self.get_by_canonical_key(sig.canonical_key)
 
     def list_all_for_search(self) -> List[Dict[str, Any]]:
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM product_cards ORDER BY in_stock DESC, price_uzs ASC").fetchall()
+        # Keep archived aliases on disk for existing card links, out of search.
+        current_key = build_product_signature(_KR8520D, params="", brand_hint="A4Tech").canonical_key
+        if any(r["canonical_key"] == current_key for r in rows):
+            rows = [r for r in rows if r["canonical_key"] == current_key
+                    or r["in_stock"] or not _is_black_8520d(r["display_name"], r["brand"])]
         return [self._row_to_dict(r) for r in rows]
 
     def list_pending(self, limit: int = 50, include_missing: bool = False) -> List[Dict[str, Any]]:
