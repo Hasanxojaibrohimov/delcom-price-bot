@@ -84,3 +84,15 @@ Hech qanday server yoki Python ishga tushirish shart emas!
 - `.sync` — Delcom, Age va FortPro bazalarini darhol yangilash
 
 > **Xavfsizlik himoyasi:** Agar biror mijozga o'zingiz qo'lda javob yozsangiz, Userbot o'sha mijoz bilan 10 daqiqa davomida aralashmaydi. Oddiy "Salom / Rahmat / Ok" kabi xabarlarga esa javob yubormaydi.
+
+---
+
+## 🎙 Smart Voice (ovozli xabarlar)
+
+Telegram shaxsiy chat, Business va bot orqali kelgan ovozli xabarlar avtomatik matnga o'giriladi va Smart Search / PC Builder qidiruviga yuboriladi. Narxlar faqat so'mda chiqadi.
+
+- **Asosiy backend:** Groq `whisper-large-v3-turbo` (`https://api.groq.com/openai/v1/audio/transcriptions`). O'zbek, rus va ingliz tillarini qo'llaydi. Bepul limit: 10 so'rov/daqiqa, 100 so'rov/kun, 25 MB gacha fayl.
+- **Zaxira backend:** lokal `faster-whisper` (`WHISPER_MODEL`, standart `tiny`, int8). Faqat Groq ishlamaganda va RAM `VOICE_MAX_RAM_MB` (standart 550 MB) dan past bo'lsa ishlaydi; bo'sh turganda model xotiradan tushiriladi.
+- **Railway Variables:** `GROQ_API_KEY` ni qo'shing (Groq console'dan olinadi). Kalitni GitHub'ga yoki loglarga yozmang. Qo'shimcha sozlamalar: `WHISPER_MODEL=tiny`, `VOICE_MAX_RAM_MB=550`, `VOICE_LANGUAGE` (bo'sh qoldirsangiz til avtomatik aniqlanadi).
+- **Holatni tekshirish:** `GET /health` javobidagi `voice_status` (`ready`, `backends`, `groq_configured`, `local_installed`).
+- **Xavfsizlik:** Botda avto-javob o'chirilgan bo'lsa, shaxsiy chatlardagi ovozli xabarlar qayta ishlanmaydi. Vaqtinchalik audio fayllar avtomatik o'chiriladi.
