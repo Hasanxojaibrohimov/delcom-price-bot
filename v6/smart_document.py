@@ -172,16 +172,24 @@ def extract_text_local(filename: str, raw_bytes: bytes) -> Dict[str, Any]:
             method = "local_pypdf"
 
         elif ext in ("jpg", "jpeg", "png"):
-            from PIL import Image  # type: ignore
+            from PIL import Image, ImageOps  # type: ignore
             import pytesseract  # type: ignore
 
-            img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+            with Image.open(io.BytesIO(raw_bytes)) as src:
+                if src.width * src.height > 16000000:
+                    raise ValueError("Rasm juda katta")
+                img = ImageOps.exif_transpose(src).convert("L")
+            img.thumbnail((2200, 2200))
+            scale = min(3, 2000 / max(img.size))
+            if scale > 1:
+                img = img.resize(tuple(max(1, round(d * scale)) for d in img.size), Image.Resampling.LANCZOS)
+            img = ImageOps.autocontrast(img)
             # Try rus+eng first (covers Uzbek Latin + Russian Cyrillic hardware specs cleanly)
             try:
-                extracted = pytesseract.image_to_string(img, lang="eng+rus")
+                extracted = pytesseract.image_to_string(img, lang="rus+eng", config="--psm 11", timeout=12)
                 method = "local_tesseract_ocr(eng+rus)"
             except Exception:
-                extracted = pytesseract.image_to_string(img, lang="eng")
+                extracted = pytesseract.image_to_string(img, lang="eng", config="--psm 11", timeout=12)
                 method = "local_tesseract_ocr(eng)"
 
     except Exception as exc:
