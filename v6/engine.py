@@ -334,6 +334,24 @@ class AIDelcomV6Engine:
             return {"ok": False, "error": ext_res.get("error", "Faylni o'qib bo'lmadi")}
 
         cand_lines = extract_hardware_candidate_lines(ext_res["lines"])
+        if ext_res.get("ext") in {"jpg", "jpeg", "png"}:
+            label = " ".join(ext_res["lines"]).strip()
+            if not cand_lines:
+                return {"ok": False, "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing."}
+
+            # A short packaging label may be repeated on several boxes.
+            station = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
+            if len(label) < 160 and re.search(station, label, re.I) and not re.search(r"\b(?:мини|mini|макс|max|лайт|lite|дуо|duo)\b", label, re.I):
+                title = "Yandex Station Midi (Яндекс Станция Миди)"
+                for query in ("yandex station midi", "яндекс станция миди", "станция миди"):
+                    hits = [row for row in self.store.search_public(query, limit=10)
+                            if re.search(station, row["name"], re.I)
+                            and not re.search(r"\b(?:чехол|подставка|крепление|кабель|case|stand|adapter|адаптер)\b", row["name"], re.I)]
+                    if len(hits) == 1:
+                        return {"ok": True, "reply": f"🔊 {hits[0]['name']}\nNarxi: {hits[0]['price_uzs']:,} so‘m".replace(",", " ")}
+                    if hits:
+                        return {"ok": True, "reply": f"🔊 {title}\nAniq variantni topish uchun qutidagi model kodini yuboring."}
+                return {"ok": True, "reply": f"🔊 {title}\nKatalogda aniq mos narx topilmadi."}
         if not cand_lines:
             return {
                 "ok": False,
