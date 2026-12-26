@@ -239,11 +239,23 @@ class SmartMemoryManager:
         if RECALC_PREV_RE.search(text):
             return self._recalculate_saved_session(store, sid, sess, live)
 
-        # 2) "Yana 5 dona qo'sh" / "5 ta qil"
+        # 2) "Yana 5 dona qo'sh" / "5 ta qil" — ONLY when message has NO new product/brand/model!
         m_qty = ADD_QTY_RE.search(text)
-        if m_qty and not re.search(r"\b(gb|tb|mhz|hz|w|watt|\$|mln)\b", text, re.I):
+        if m_qty and not re.search(r"\b(gb|tb|mhz|hz|w|watt|\$|mln|million)\b", text, re.I):
+            remainder = (text[:m_qty.start()] + " " + text[m_qty.end():]).lower()
+            remainder = re.sub(r"[^a-zа-яё0-9]+", " ", remainder).strip()
+            _followup_ok = {
+                "yana", "qosh", "qo", "sh", "qil", "qilib", "ber", "bering", "kerak",
+                "bolsin", "bo", "lsin", "komplekt", "shu", "shundan", "bunday", "menga",
+                "manga", "bizga", "dan", "dona", "ta", "tadan", "jami", "iltimos",
+                "еще", "ещё", "добавь", "добавьте", "сделай", "сделайте", "нужно", "надо",
+                "комплект", "комплекта", "комплектов", "штук", "шт", "мне", "нам", "пожалуйста",
+                "more", "add", "pcs", "please",
+            }
+            rem_tokens = [w for w in remainder.split() if w and w not in _followup_ok]
+            is_pure_qty_followup = len(rem_tokens) == 0
             delta_or_set = int(m_qty.group(1))
-            if 1 <= delta_or_set <= 200:
+            if is_pure_qty_followup and 1 <= delta_or_set <= 200:
                 cur_mult = self.get_qty_multiplier(sid)
                 is_add = bool(re.search(r"(yana|qo['’`]?sh|qosh|ещ[её]|добав)", text, re.I))
                 new_mult = cur_mult + delta_or_set if is_add else delta_or_set

@@ -398,7 +398,8 @@ FILLER_PHRASES = [
 
 FILLER_WORDS = {
     "assalom", "salom", "aka", "uka", "opa", "brat", "do'st", "iltimos",
-    "menga", "manga", "bizga", "narxi", "narxini", "narx", "qancha", "nechpul",
+    "menga", "manga", "bizga", "narxi", "narxini", "narx", "qancha", "qanchadan", "nechpul",
+    "turadi", "turadimi", "ekan",
     "pul", "bormi", "mavjudmi", "kerak", "ayting", "сколько", "стоит", "цена",
     "цену", "подскажите", "нужен", "нужна", "нужно", "привет", "здравствуйте",
     "пожалуйста", "прайс", "va", "yoki", "bilan", "uchun", "и", "или", "на",
@@ -1620,7 +1621,7 @@ def extract_quantity(text: str) -> Tuple[int, str]:
 
     # Trailing: "... x2", "... 2x", "... 2 ta", "... 2 dona", "... 2 шт"
     m_trail = re.search(
-        r"[\s\-]+(?:[xх×*]\s*(\d{1,3})|(\d{1,3})\s*(?:[xх×*]|ta|dona|шт\.?|pcs))$",
+        r"(?:[\s\-]+dan[\s\-]+|[\s\-]+)(?:[xх×*]\s*(\d{1,3})|(\d{1,3})\s*(?:[xх×*]|ta|dona|шт\.?|штук\w*|pcs))[\s?!.]*$",
         s,
         re.I,
     )
@@ -1630,6 +1631,20 @@ def extract_quantity(text: str) -> Tuple[int, str]:
             qty = q
             s = s[:m_trail.start()].strip()
             return qty, s
+
+    # Inline UZ/RU/EN quantity: "TP-Link AX73 dan 5 dona kerak", "i5 14400F 3 ta bormi?", "RTX 4060 2 шт нужно"
+    m_mid = re.search(
+        r"(?:(?<=[\s\-])dan\s+|(?<=[a-z0-9а-яё])dan\s+|[\s\-]+)(\d{1,3})\s*(?:ta|dona|шт\.?|штук\w*|pcs)\b"
+        r"(?:\s+(?:kerak|bormi|bor\s*mi|olmoqchi\w*|ber\w*|yubor\w*|qancha|narx\w*|нужн\w*|надо|сколько|стоит|есть))?",
+        s,
+        re.I,
+    )
+    if m_mid:
+        q = int(m_mid.group(1))
+        if 1 <= q <= 200:
+            candidate = re.sub(r"\s+", " ", (s[:m_mid.start()] + " " + s[m_mid.end():])).strip(" ,.-?!")
+            if len(candidate) >= 2:
+                return q, candidate
 
     return qty, s
 
@@ -1904,6 +1919,13 @@ class CatalogStore:
         self.currency_display: str = os.environ.get("CURRENCY_DISPLAY", "UZS")
         self.auto_reply_enabled: bool = os.environ.get("AUTO_REPLY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
         self.admin_notify_enabled: bool = os.environ.get("ADMIN_NOTIFY_ENABLED", "true").lower() not in ("0", "false", "off", "no")
+        self.disabled_chats: set[int] = set()
+        _env_disabled = (os.environ.get("DISABLED_CHATS") or os.environ.get("DISABLED_CHAT_IDS") or "").strip()
+        if _env_disabled:
+            for _part in re.split(r"[\s,;]+", _env_disabled):
+                _part = _part.strip()
+                if _part.lstrip("-").isdigit():
+                    self.disabled_chats.add(int(_part))
         self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
         self.stale_max_days: int = int(os.environ.get("STALE_MAX_DAYS", "60"))
         self.delcom_catalog_max_days: int = int(os.environ.get("DELCOM_CATALOG_MAX_DAYS", "185"))
@@ -1941,6 +1963,12 @@ class CatalogStore:
                 self.auto_reply_enabled = bool(data["auto_reply_enabled"])
             if "admin_notify_enabled" in data:
                 self.admin_notify_enabled = bool(data["admin_notify_enabled"])
+            if "disabled_chats" in data and isinstance(data["disabled_chats"], list):
+                for cid in data["disabled_chats"]:
+                    try:
+                        self.disabled_chats.add(int(cid))
+                    except (TypeError, ValueError):
+                        pass
         except Exception:
             pass
 
@@ -1957,6 +1985,7 @@ class CatalogStore:
                     "currency_display": self.currency_display,
                     "auto_reply_enabled": self.auto_reply_enabled,
                     "admin_notify_enabled": self.admin_notify_enabled,
+                    "disabled_chats": sorted(self.disabled_chats),
                 },
                 f,
                 ensure_ascii=False,
@@ -1964,6 +1993,35 @@ class CatalogStore:
             )
         if self.cache_store is not None:
             self.cache_store.invalidate_price_cache(reason="settings_updated")
+
+    def is_chat_disabled(self, chat_id: object) -> bool:
+        try:
+            return int(chat_id) in self.disabled_chats
+        except (TypeError, ValueError):
+            return False
+
+    def disable_chat(self, chat_id: object, persist: bool = True) -> bool:
+        try:
+            cid = int(chat_id)
+        except (TypeError, ValueError):
+            return False
+        self.disabled_chats.add(cid)
+        if persist:
+            self.save_state()
+        return True
+
+    def enable_chat(self, chat_id: object, persist: bool = True) -> bool:
+        try:
+            cid = int(chat_id)
+        except (TypeError, ValueError):
+            return False
+        self.disabled_chats.discard(cid)
+        if persist:
+            self.save_state()
+        return True
+
+    def list_disabled_chats(self) -> List[int]:
+        return sorted(self.disabled_chats)
 
     def margin_summary_str(self) -> str:
         if self.markup_mode == "fixed":

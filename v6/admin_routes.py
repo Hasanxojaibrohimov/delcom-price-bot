@@ -493,24 +493,100 @@ def register_v6_routes(
         return web.json_response(res, status=200 if res.get("ok") else 400)
 
     async def api_v1_voice(req: web.Request) -> web.Response:
-        try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
-        fname = str((body or {}).get("filename") or "voice.ogg").strip()
-        b64 = str((body or {}).get("content_b64") or "").strip()
-        sid = str((body or {}).get("session_id") or "").strip()
-        if not b64:
-            return web.json_response({"ok": False, "error": "content_b64 bo'sh"}, status=400)
-        try:
-            raw = base64.b64decode(b64)
-        except Exception:
-            return web.json_response({"ok": False, "error": "Base64 noto'g'ri"}, status=400)
+        fname = "voice.ogg"
+        sid = ""
+        raw = b""
+        ctype = (req.content_type or "").lower()
+        if "multipart/" in ctype:
+            reader = await req.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "session_id":
+                    sid = (await part.text()).strip()
+                elif part.name in ("file", "voice", "audio") or part.filename:
+                    fname = part.filename or fname
+                    raw = await part.read(decode=False)
+        else:
+            try:
+                body = await req.json()
+            except Exception:
+                return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
+            fname = str((body or {}).get("filename") or "voice.ogg").strip()
+            b64 = str((body or {}).get("content_b64") or "").strip()
+            sid = str((body or {}).get("session_id") or "").strip()
+            if not b64:
+                return web.json_response({"ok": False, "error": "content_b64 bo'sh"}, status=400)
+            try:
+                raw = base64.b64decode(b64)
+            except Exception:
+                return web.json_response({"ok": False, "error": "Base64 noto'g'ri"}, status=400)
+
+        if not raw:
+            return web.json_response({"ok": False, "error": "Audio fayl bo'sh"}, status=400)
+
         tr = await v6.voice.transcribe_bytes(raw, filename=fname)
         if not tr.get("ok"):
             return web.json_response(tr, status=200)
-        q_res = v6.process_message(tr["text"], session_id=sid, include_admin=False)
-        return web.json_response({"ok": True, "transcript": tr["text"], "backend": tr["backend"], "quote": q_res})
+
+        transcript = str(tr["text"]).strip()
+        card_info: Dict[str, Any] = {}
+        q_res: Dict[str, Any] = {}
+
+        # Route through unified Smart Search: Zero-Token single-product card first, then V6 Catalog/PC Builder
+        zs = getattr(miniapp_ctx, "zero_search", None) if miniapp_ctx is not None else None
+        if zs is not None:
+            zt = zs.process_message(transcript, session_id=sid, include_admin=False, is_bot_api=True)
+            if zt.mode in ("single_card", "priced_card") and zt.product:
+                card_info = {
+                    "mode": zt.mode,
+                    "product_id": zt.product.get("product_id"),
+                    "display_name": zt.product.get("display_name"),
+                    "price_uzs": zs.get_live_price_uzs(zt.product),
+                    "has_verified_card": bool(zt.has_verified_card),
+                }
+                q_res = {
+                    "should_reply": True,
+                    "matches_count": 1,
+                    "router_level": 0,
+                    "router_provider": "zero_token_cards",
+                    "reply": zt.caption,
+                }
+            elif zt.mode == "disambiguate" and zt.text_reply:
+                card_info = {"mode": "disambiguate", "candidates_count": len(zt.candidates)}
+                q_res = {
+                    "should_reply": True,
+                    "matches_count": len(zt.candidates),
+                    "router_level": 0,
+                    "router_provider": "zero_token_cards",
+                    "reply": zt.text_reply,
+                }
+
+        if not q_res:
+            q_res = v6.process_message(transcript, session_id=sid, include_admin=False, uzs_only=True)
+            if not q_res.get("should_reply"):
+                q_res = v6.store.handle_query(
+                    transcript,
+                    include_admin=False,
+                    session_id=sid or None,
+                    record_profit=False,
+                    reply_on_no_match=True,
+                )
+
+        return web.json_response(
+            {
+                "ok": True,
+                "transcript": transcript,
+                "raw_transcript": tr.get("raw_text", transcript),
+                "language": tr.get("language", ""),
+                "backend": tr.get("backend", ""),
+                "fallback_used": bool(tr.get("fallback_used", False)),
+                "latency_ms": tr.get("latency_ms", 0.0),
+                "card": card_info,
+                "quote": q_res,
+            }
+        )
 
     # Register all routes
     app.router.add_get("/api/v6/admin/dashboard", api_dashboard)

@@ -74,6 +74,17 @@ ACTION_SPECS_RE = re.compile(r"^(📋\s*)?(to['’`]?liq\s+parametr\w*|parametr\
 ACTION_ANALOG_RE = re.compile(r"^(🔄\s*)?(analog\w*|muqobil\w*|o['’`]?xshash\w*|аналог\w*)$", re.I)
 ACTION_SHARE_RE = re.compile(r"^(📤\s*)?(ulashish|ulash|поделиться|share)$", re.I)
 
+# Inline full-specs request on a specific model (e.g. "Epson L15160 parametrlarini yubor")
+INLINE_SPECS_RE = re.compile(
+    r"\b(parametr\w*|xarakteristik\w*|характеристик\w*|specs?|specifications?|texnik\s+ma['’`]?lumot\w*|описани\w*)\b",
+    re.I,
+)
+_SPECS_REQUEST_FILLER_RE = re.compile(
+    r"\b(parametr\w*|xarakteristik\w*|характеристик\w*|specs?|specifications?|texnik|ma['’`]?lumot\w*|описани\w*|"
+    r"yubor\w*|tashla\w*|ko['’`]?rsat\w*|korsat\w*|aytib|bering|ber|скинь\w*|отправ\w*|покаж\w*|send|show|give|tell|me)\b",
+    re.I,
+)
+
 # Brand typo aliases for instant zero-token correction
 BRAND_TYPO_MAP = {
     "tplink": "tp-link",
@@ -132,19 +143,25 @@ def normalize_search_text(text: str) -> str:
     for wrong, right in BRAND_TYPO_MAP.items():
         if wrong in s:
             s = re.sub(rf"(?:^|[^a-zа-яё0-9]){re.escape(wrong)}(?:$|[^a-zа-яё0-9])", f" {right} ", s)
-    # Remove priced-card trigger words so underlying product model remains clean
+    # Remove priced-card and specs-request trigger words so underlying product model remains clean
     s = PRICED_CARD_RE.sub(" ", s)
+    s = _SPECS_REQUEST_FILLER_RE.sub(" ", s)
     words = [w for w in s.split() if w and w not in FILLER_WORDS]
     return re.sub(r"\s+", " ", " ".join(words)).strip()
 
 
-def format_product_caption(product: Dict[str, Any], live_price_uzs: Optional[int] = None) -> str:
+def format_product_caption(
+    product: Dict[str, Any],
+    live_price_uzs: Optional[int] = None,
+    qty: int = 1,
+    include_full_specs: bool = False,
+) -> str:
     """
-    Exact customer response format specified in Requirement #6:
+    Exact customer response format:
       <Model Name>
 
       • Asosiy texnik parametrlar: ...
-      • Narxi: ... so'm
+      • Narxi: ... so'm (or unit + qty total when qty > 1)
       • Mavjudligi: ...
 
       DELCOM
@@ -154,8 +171,34 @@ def format_product_caption(product: Dict[str, Any], live_price_uzs: Optional[int
     specs = product.get("specs") or []
     specs_str = " • ".join(specs[:5]) if specs else (product.get("category_label") or "Original mahsulot")
     price_uzs = int(live_price_uzs if live_price_uzs is not None else product.get("price_uzs") or 0)
-    price_str = f"{format_int(price_uzs)} so'm" if price_uzs > 0 else "Aniqlashtiriladi"
+    q = max(1, int(qty or 1))
+    if price_uzs > 0:
+        if q > 1:
+            price_str = f"{format_int(price_uzs)} so'm ({q} dona = {format_int(price_uzs * q)} so'm)"
+        else:
+            price_str = f"{format_int(price_uzs)} so'm"
+    else:
+        price_str = "Aniqlashtiriladi"
     stock_str = product.get("stock_status") or ("Mavjud (tasdiqlangan)" if product.get("in_stock", True) else "Hozirda mavjud emas")
+
+    if include_full_specs:
+        full_specs = product.get("full_specs") or []
+        spec_lines: List[str] = []
+        if full_specs:
+            for k, v in full_specs[:12]:
+                spec_lines.append(f"  - {k}: {v}")
+        elif specs:
+            for sp in specs[:10]:
+                spec_lines.append(f"  - {sp}")
+        else:
+            spec_lines.append(f"  - {specs_str}")
+        return (
+            f"📋 {name} — Parametrlar\n\n"
+            + "\n".join(spec_lines)
+            + f"\n\n• Narxi: {price_str}\n"
+            + f"• Mavjudligi: {stock_str}\n\n"
+            + "DELCOM"
+        )
 
     return (
         f"{name}\n\n"
@@ -271,15 +314,26 @@ class ZeroTokenSearchEngine:
                 r["_search_hay"] = hay
                 r["_compact"] = re.sub(r"[^a-z0-9а-яё]", "", hay)
                 toks = set(re.findall(r"[a-z0-9а-яё\-]+", hay))
+                for tk in list(toks):
+                    if "-" in tk:
+                        for sub in tk.split("-"):
+                            if len(sub) >= 2:
+                                toks.add(sub)
                 r["_tokens"] = toks
                 hays.append(hay)
                 for tk in toks:
                     if len(tk) >= 2:
                         tidx.setdefault(tk, []).append(idx)
                 for mt in r.get("model_tokens") or []:
-                    mk = re.sub(r"[^a-z0-9]", "", str(mt).lower())
+                    ml = str(mt).lower()
+                    mk = re.sub(r"[^a-z0-9]", "", ml)
                     if len(mk) >= 2:
                         tidx.setdefault(mk, []).append(idx)
+                    if "-" in ml:
+                        for sub in ml.split("-"):
+                            sk = re.sub(r"[^a-z0-9]", "", sub)
+                            if len(sk) >= 2:
+                                tidx.setdefault(sk, []).append(idx)
             self._index_rows = rows
             self._search_hays = hays
             self._token_index = tidx
@@ -441,11 +495,19 @@ class ZeroTokenSearchEngine:
             # Exact primary model token bonus (huge precision win!)
             if q_model_tokens:
                 prim = re.sub(r"[^a-z0-9]", "", q_model_tokens[0].lower())
-                r_mods_comp = [re.sub(r"[^a-z0-9]", "", m.lower()) for m in (r.get("model_tokens") or [])]
+                r_mods_comp = set()
+                for m in (r.get("model_tokens") or []):
+                    ml = str(m).lower()
+                    r_mods_comp.add(re.sub(r"[^a-z0-9]", "", ml))
+                    if "-" in ml:
+                        for sub in ml.split("-"):
+                            if len(sub) >= 3:
+                                r_mods_comp.add(re.sub(r"[^a-z0-9]", "", sub))
                 if prim in r_mods_comp:
                     score = min(99.5, score + 10.0)
                 elif q_num_tokens and not any(
-                    re.search(r"(?:^|[^0-9])" + re.escape(re.sub(r"[^a-z0-9]", "", nt)) + r"(?:$|[^0-9])", comp)
+                    re.search(r"(?:^|[^0-9])" + re.escape(nt.lower()) + r"(?:$|[^0-9])", hay)
+                    or re.search(r"(?:^|[^0-9])" + re.escape(re.sub(r"[^a-z0-9]", "", nt)) + r"(?:$|[^0-9])", comp)
                     for nt in q_num_tokens
                 ):
                     # User typed a specific number (e.g. AX73 / WR840N) that is NOT in this product -> penalize strongly!
@@ -690,10 +752,8 @@ class ZeroTokenSearchEngine:
                 return ZeroTokenResult(mode="delegate_legacy", latency_ms=(time.perf_counter() - t0) * 1000.0)
 
         # 6. Single Product Zero-Token Search!
+        wants_full_specs = bool(INLINE_SPECS_RE.search(text))
         qty, stripped_qty = extract_quantity(text)
-        if qty > 1 and not wants_priced_card:
-            # Multi-quantity quote still shows cleanly via single card or legacy table
-            pass
         alias_info = resolve_canonical_query_alias(stripped_qty)
         cleaned = str(alias_info["canonical_query"]) if alias_info.get("matched_alias") else normalize_search_text(stripped_qty)
         tokens = [w for w in cleaned.split() if len(w) >= 2]
@@ -758,6 +818,8 @@ class ZeroTokenSearchEngine:
             include_admin=include_admin,
             is_bot_api=is_bot_api,
             include_price_in_image=wants_priced_card,
+            qty=qty,
+            include_full_specs=wants_full_specs,
         )
 
     def _build_single_card_result(
@@ -769,6 +831,8 @@ class ZeroTokenSearchEngine:
         include_admin: bool,
         is_bot_api: bool,
         include_price_in_image: bool,
+        qty: int = 1,
+        include_full_specs: bool = False,
     ) -> ZeroTokenResult:
         # Refresh latest record from SQLite (live price + latest file_id!)
         fresh = self.cards_db.get_by_id(prod["product_id"]) or prod
@@ -777,13 +841,22 @@ class ZeroTokenSearchEngine:
             self.last_product[sid] = fresh["product_id"]
             self.pending_choices.pop(sid, None)
 
-        caption = format_product_caption(fresh, live_price_uzs=live_uzs)
-        if not is_bot_api:
-            caption_out = caption + format_dm_action_footer()
-        else:
-            caption_out = caption
-
         has_card = bool(fresh.get("is_ready_verified")) and bool(fresh.get("card_path")) and os.path.exists(fresh["card_path"])
+        caption = format_product_caption(
+            fresh,
+            live_price_uzs=live_uzs,
+            qty=qty,
+            include_full_specs=include_full_specs,
+        )
+        if not is_bot_api:
+            footer = format_dm_action_footer()
+            caption_out = caption + footer
+            # Keep Telegram photo caption within 1024-char API limit when sending image card
+            if has_card and len(caption_out) > 1000:
+                caption_out = caption[:990].rstrip() + "\n…"
+        else:
+            caption_out = caption[:1000] if has_card and len(caption) > 1000 else caption
+
         lat = (time.perf_counter() - t0) * 1000.0
         mode = "priced_card" if (include_price_in_image and has_card) else "single_card"
         self.cards_db.record_search_event(

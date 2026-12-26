@@ -74,6 +74,7 @@ class TelegramBotAPIRunner:
         search_engine: ZeroTokenSearchEngine,
         notify_admin_cb: Optional[Callable[[str], Any]] = None,
         public_base_url: str = "",
+        voice_engine: Any = None,
     ) -> None:
         self.store = store
         self.storage = storage
@@ -81,9 +82,11 @@ class TelegramBotAPIRunner:
         self.search_engine = search_engine
         self.notify_admin_cb = notify_admin_cb
         self.public_base_url = public_base_url.rstrip("/")
+        self.voice_engine = voice_engine
         self._task: Optional[asyncio.Task] = None
         self._offset: int = 0
         self._awaiting_phone: Dict[int, str] = {}  # chat_id -> product_id
+        self.business_connections: Dict[str, Dict[str, Any]] = {}
         self.active = False
         self.bot_username = ""
 
@@ -124,6 +127,85 @@ class TelegramBotAPIRunner:
             logger.debug("Bot API %s error: %s", method, exc)
             return None
 
+    async def _download_file_bytes(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        file_id: str,
+        max_bytes: int = 10 * 1024 * 1024,
+    ) -> Optional[bytes]:
+        info = await self._api_call(session, token, "getFile", {"file_id": file_id})
+        if not info or not info.get("ok"):
+            return None
+        res = info.get("result") or {}
+        fsize = int(res.get("file_size") or 0)
+        if fsize > max_bytes:
+            return None
+        fpath = str(res.get("file_path") or "").lstrip("/")
+        if not fpath:
+            return None
+        dl_url = f"https://api.telegram.org/file/bot{token}/{fpath}"
+        try:
+            async with session.get(dl_url, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                if resp.status != 200:
+                    return None
+                raw = await resp.read()
+                if not raw or len(raw) > max_bytes:
+                    return None
+                return raw
+        except Exception as exc:
+            logger.warning("Bot API file download error: %s", exc)
+            return None
+
+    @staticmethod
+    def _extract_voice_file(msg: Dict[str, Any]) -> Optional[tuple[str, str]]:
+        """Detect Telegram voice notes (OGG/OPUS), audio messages, or audio documents."""
+        voice = msg.get("voice")
+        if isinstance(voice, dict) and voice.get("file_id"):
+            return str(voice["file_id"]), "voice.ogg"
+        audio = msg.get("audio")
+        if isinstance(audio, dict) and audio.get("file_id"):
+            fname = str(audio.get("file_name") or "audio.ogg")
+            return str(audio["file_id"]), fname
+        doc = msg.get("document")
+        if isinstance(doc, dict) and doc.get("file_id"):
+            mime = str(doc.get("mime_type") or "").lower()
+            fname = str(doc.get("file_name") or "")
+            ext = ("." + fname.rsplit(".", 1)[-1].lower()) if "." in fname else ""
+            if mime.startswith("audio/") or ext in (".ogg", ".oga", ".opus", ".mp3", ".wav", ".m4a", ".webm"):
+                return str(doc["file_id"]), (fname or "voice.ogg")
+        return None
+
+    def _update_business_connection(self, conn: Dict[str, Any]) -> None:
+        cid = str(conn.get("id") or "").strip()
+        if not cid:
+            return
+        user = conn.get("user") or {}
+        rights = conn.get("rights") or {}
+        can_reply = rights.get("can_reply") if isinstance(rights, dict) and "can_reply" in rights else conn.get("can_reply", True)
+        self.business_connections[cid] = {
+            "id": cid,
+            "user_id": int(user.get("id") or 0),
+            "user_chat_id": int(conn.get("user_chat_id") or 0),
+            "is_enabled": bool(conn.get("is_enabled", True)),
+            "can_reply": bool(can_reply),
+        }
+
+    def _is_chat_allowed(self, chat_id: int, sender_id: int, business_connection_id: str = "") -> bool:
+        """Strictly block disabled personal chats, global bot-off, disabled Business connections, and owner self-messages."""
+        if not self.store.auto_reply_enabled:
+            return False
+        if self.store.is_chat_disabled(chat_id):
+            return False
+        if business_connection_id:
+            conn = self.business_connections.get(business_connection_id)
+            if conn:
+                if not conn.get("is_enabled", True) or not conn.get("can_reply", True):
+                    return False
+                if sender_id and conn.get("user_id") and sender_id == conn["user_id"]:
+                    return False
+        return True
+
     async def send_product_card(
         self,
         session: aiohttp.ClientSession,
@@ -132,10 +214,21 @@ class TelegramBotAPIRunner:
         product: Dict[str, Any],
         caption: str,
         include_price_in_image: bool = False,
+        business_connection_id: str = "",
     ) -> bool:
         pid = product["product_id"]
         kb = build_product_inline_keyboard(pid, product.get("display_name") or "")
         has_card = bool(product.get("is_ready_verified")) and bool(product.get("card_path")) and os.path.exists(product["card_path"])
+
+        def _with_biz_payload(p: Dict[str, Any]) -> Dict[str, Any]:
+            if business_connection_id:
+                p["business_connection_id"] = business_connection_id
+            return p
+
+        def _with_biz_form(f: aiohttp.FormData) -> aiohttp.FormData:
+            if business_connection_id:
+                f.add_field("business_connection_id", business_connection_id)
+            return f
 
         if not has_card:
             # Strict rule: NEVER send unverified/wrong image — send clean text-only reply with buttons!
@@ -143,7 +236,7 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendMessage",
-                {"chat_id": chat_id, "text": caption, "reply_markup": kb},
+                _with_biz_payload({"chat_id": chat_id, "text": caption, "reply_markup": kb}),
             )
             return True
 
@@ -151,7 +244,7 @@ class TelegramBotAPIRunner:
         if include_price_in_image:
             live_uzs = self.search_engine.get_live_price_uzs(product)
             priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, product["card_path"], live_uzs)
-            form = aiohttp.FormData()
+            form = _with_biz_form(aiohttp.FormData())
             form.add_field("chat_id", str(chat_id))
             form.add_field("caption", caption)
             form.add_field("reply_markup", json.dumps(kb))
@@ -166,7 +259,7 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendPhoto",
-                {"chat_id": chat_id, "photo": cached_fid, "caption": caption, "reply_markup": kb},
+                _with_biz_payload({"chat_id": chat_id, "photo": cached_fid, "caption": caption, "reply_markup": kb}),
             )
             if res and res.get("ok"):
                 self.cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
@@ -175,7 +268,7 @@ class TelegramBotAPIRunner:
         # 2. First-time upload -> save returned file_id permanently in SQLite!
         with open(product["card_path"], "rb") as f:
             img_bytes = f.read()
-        form = aiohttp.FormData()
+        form = _with_biz_form(aiohttp.FormData())
         form.add_field("chat_id", str(chat_id))
         form.add_field("caption", caption)
         form.add_field("reply_markup", json.dumps(kb))
@@ -194,7 +287,7 @@ class TelegramBotAPIRunner:
             session,
             token,
             "sendMessage",
-            {"chat_id": chat_id, "text": caption, "reply_markup": kb},
+            _with_biz_payload({"chat_id": chat_id, "text": caption, "reply_markup": kb}),
         )
         return False
 
@@ -256,29 +349,95 @@ class TelegramBotAPIRunner:
                 },
             )
 
-    async def _handle_message(self, session: aiohttp.ClientSession, token: str, msg: Dict[str, Any]) -> None:
+    async def _handle_message(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        msg: Dict[str, Any],
+        *,
+        is_business: bool = False,
+    ) -> None:
         chat = msg.get("chat") or {}
-        if chat.get("type") != "private":
+        if not is_business and chat.get("type") != "private":
             return
         chat_id = int(chat.get("id") or 0)
-        text = str(msg.get("text") or "").strip()
-        user = msg.get("from") or {}
-        if not chat_id or not text:
+        if not chat_id:
             return
 
-        if text.startswith("/start"):
+        user = msg.get("from") or {}
+        if user.get("is_bot"):
+            return
+        sender_id = int(user.get("id") or 0)
+        biz_id = str(msg.get("business_connection_id") or "").strip()
+
+        # Strict guard: skip BEFORE downloading audio or calling STT if bot is disabled globally or for this chat!
+        if not self._is_chat_allowed(chat_id, sender_id, business_connection_id=biz_id):
+            logger.debug("Bot API skipping chat=%s (disabled or owner business msg, biz=%s)", chat_id, bool(biz_id))
+            return
+
+        def _reply_payload(extra: Dict[str, Any]) -> Dict[str, Any]:
+            p = {"chat_id": chat_id, **extra}
+            if biz_id:
+                p["business_connection_id"] = biz_id
+            return p
+
+        text = str(msg.get("text") or msg.get("caption") or "").strip()
+
+        # Voice / Audio message handling (Telegram OGG/OPUS, including Telegram Business voice messages!)
+        voice_info = self._extract_voice_file(msg)
+        if voice_info and not text:
+            if self.voice_engine is None:
+                return
+            file_id, fname = voice_info
+            audio_bytes = await self._download_file_bytes(session, token, file_id)
+            if not audio_bytes:
+                await self._api_call(
+                    session,
+                    token,
+                    "sendMessage",
+                    _reply_payload({"text": "Ovozli xabarni yuklab bo'lmadi. Iltimos, qayta yuboring yoki matn yozing."}),
+                )
+                return
+            tr = await self.voice_engine.transcribe_bytes(audio_bytes, filename=fname)
+            if not tr.get("ok"):
+                await self._api_call(
+                    session,
+                    token,
+                    "sendMessage",
+                    _reply_payload({"text": str(tr.get("error") or "Ovozli xabarni o'qib bo'lmadi.")}),
+                )
+                return
+            text = str(tr.get("text") or "").strip()
+            logger.info(
+                "Bot API %s voice transcribed chat=%s via %s (lang=%s): %s",
+                "business" if is_business else "dm",
+                chat_id,
+                tr.get("backend"),
+                tr.get("language") or "auto",
+                text[:100],
+            )
+
+        if not text:
+            return
+        # Never allow voice/stranger messages to execute admin dot-commands
+        if text.startswith("."):
+            return
+
+        if text.startswith("/start") and not is_business:
             await self._api_call(
                 session,
                 token,
                 "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": (
-                        "Assalomu alaykum! DELCOM aqlli qidiruv botiga xush kelibsiz.\n\n"
-                        "Istalgan mahsulot modelini yozing (masalan: TP-Link Archer AX73 yoki RTX 5060) "
-                        "— sizga tasdiqlangan rasmli kartochka, parametrlar va so'mdagi amaldagi narxni yuboraman.\n\nDELCOM"
-                    ),
-                },
+                _reply_payload(
+                    {
+                        "text": (
+                            "Assalomu alaykum! DELCOM aqlli qidiruv botiga xush kelibsiz.\n\n"
+                            "Istalgan mahsulot modelini yozing yoki ovozli xabar yuboring "
+                            "(masalan: i5 14400F, TP-Link AX73 yoki RTX 5060) "
+                            "— sizga tasdiqlangan rasmli kartochka, parametrlar va so'mdagi amaldagi narxni yuboraman.\n\nDELCOM"
+                        ),
+                    }
+                ),
             )
             return
 
@@ -317,20 +476,21 @@ class TelegramBotAPIRunner:
                         session,
                         token,
                         "sendMessage",
-                        {
-                            "chat_id": chat_id,
-                            "text": (
-                                f"✅ Buyurtmangiz qabul qilindi! (#{order['order_no']})\n\n"
-                                f"• Mahsulot: {prod['display_name']}\n"
-                                f"• Narxi: {format_int(live_uzs)} so'm\n"
-                                f"• Telefon: {text[:40]}\n\n"
-                                "Menejerimiz tez orada bog'lanadi.\n\nDELCOM"
-                            ),
-                        },
+                        _reply_payload(
+                            {
+                                "text": (
+                                    f"✅ Buyurtmangiz qabul qilindi! (#{order['order_no']})\n\n"
+                                    f"• Mahsulot: {prod['display_name']}\n"
+                                    f"• Narxi: {format_int(live_uzs)} so'm\n"
+                                    f"• Telefon: {text[:40]}\n\n"
+                                    "Menejerimiz tez orada bog'lanadi.\n\nDELCOM"
+                                ),
+                            }
+                        ),
                     )
                     if self.notify_admin_cb:
                         await self.notify_admin_cb(
-                            f"🛒 YANGI BUYURTMA #{order['order_no']} (Bot API)\n"
+                            f"🛒 YANGI BUYURTMA #{order['order_no']} ({'Business' if is_business else 'Bot API'})\n"
                             f"👤 {order['customer_name']} (@{order['tg_username']})\n"
                             f"📞 {order['phone']}\n"
                             f"📦 {prod['display_name']} — {format_int(live_uzs)} so'm"
@@ -339,7 +499,7 @@ class TelegramBotAPIRunner:
             else:
                 self._awaiting_phone.pop(chat_id, None)
 
-        sid = f"bot:{chat_id}"
+        sid = f"biz:{chat_id}" if is_business else f"bot:{chat_id}"
         zt = self.search_engine.process_message(text, session_id=sid, include_admin=False, is_bot_api=True)
 
         if zt.mode in ("single_card", "priced_card") and zt.product:
@@ -350,6 +510,7 @@ class TelegramBotAPIRunner:
                 zt.product,
                 zt.caption,
                 include_price_in_image=zt.include_price_in_image,
+                business_connection_id=biz_id,
             )
             return
 
@@ -358,11 +519,12 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": zt.text_reply,
-                    "reply_markup": build_disambiguation_keyboard(zt.candidates),
-                },
+                _reply_payload(
+                    {
+                        "text": zt.text_reply,
+                        "reply_markup": build_disambiguation_keyboard(zt.candidates),
+                    }
+                ),
             )
             return
 
@@ -371,6 +533,8 @@ class TelegramBotAPIRunner:
             media = []
             form = aiohttp.FormData()
             form.add_field("chat_id", str(chat_id))
+            if biz_id:
+                form.add_field("business_connection_id", biz_id)
             for idx, p in enumerate(zt.album_products[:10]):
                 fid = (p.get("telegram_file_id") or "").strip()
                 item_meta: Dict[str, Any] = {"type": "photo"}
@@ -389,7 +553,7 @@ class TelegramBotAPIRunner:
             return
 
         if zt.mode == "action_reply" and zt.text_reply:
-            await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": zt.text_reply})
+            await self._api_call(session, token, "sendMessage", _reply_payload({"text": zt.text_reply}))
             return
 
         if zt.mode == "delegate_legacy":
@@ -401,7 +565,7 @@ class TelegramBotAPIRunner:
                 reply_on_no_match=True,
             )
             if res.get("should_reply") and res.get("reply"):
-                await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": str(res["reply"])})
+                await self._api_call(session, token, "sendMessage", _reply_payload({"text": str(res["reply"])}))
 
     async def _poll_loop(self) -> None:
         async with aiohttp.ClientSession() as session:
@@ -416,7 +580,7 @@ class TelegramBotAPIRunner:
                     if me and me.get("ok"):
                         self.active = True
                         self.bot_username = (me.get("result") or {}).get("username") or ""
-                        logger.info("Interactive Telegram Bot API listener LIVE: @%s", self.bot_username)
+                        logger.info("Interactive Telegram Bot API listener LIVE: @%s (DM + Business + Voice)", self.bot_username)
                     else:
                         await asyncio.sleep(60)
                         continue
@@ -425,15 +589,23 @@ class TelegramBotAPIRunner:
                         session,
                         token,
                         "getUpdates",
-                        {"offset": self._offset, "timeout": 25, "allowed_updates": ["message", "callback_query"]},
+                        {
+                            "offset": self._offset,
+                            "timeout": 25,
+                            "allowed_updates": ["message", "business_message", "business_connection", "callback_query"],
+                        },
                     )
                     if updates and updates.get("ok"):
                         for upd in updates.get("result") or []:
                             self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
-                            if "callback_query" in upd:
+                            if "business_connection" in upd:
+                                self._update_business_connection(upd["business_connection"])
+                            elif "callback_query" in upd:
                                 await self._handle_callback(session, token, upd["callback_query"])
+                            elif "business_message" in upd:
+                                await self._handle_message(session, token, upd["business_message"], is_business=True)
                             elif "message" in upd:
-                                await self._handle_message(session, token, upd["message"])
+                                await self._handle_message(session, token, upd["message"], is_business=False)
                     else:
                         await asyncio.sleep(5)
                 except asyncio.CancelledError:

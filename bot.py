@@ -389,6 +389,34 @@ def _backfill_age_xlsx_date(
     return changed
 
 
+_VOICE_AUDIO_EXTS = (".ogg", ".oga", ".opus", ".mp3", ".wav", ".m4a", ".webm", ".flac")
+
+
+def _extract_telethon_voice_filename(event: Any) -> Optional[str]:
+    """
+    Detect Telegram voice notes (OGG/OPUS), audio messages, or audio documents on Telethon events.
+    Returns a clean filename (e.g. 'voice.ogg') or None if the event is not voice/audio.
+    """
+    if getattr(event, "voice", None):
+        return "voice.ogg"
+    if getattr(event, "audio", None):
+        fobj = getattr(event, "file", None)
+        fname = str(getattr(fobj, "name", "") or "").strip()
+        if fname:
+            return fname
+        ext = str(getattr(fobj, "ext", "") or ".ogg").strip()
+        return f"audio{ext if ext.startswith('.') else '.' + ext}"
+    doc = getattr(event, "document", None)
+    if doc is not None:
+        mime = str(getattr(doc, "mime_type", "") or "").lower()
+        fobj = getattr(event, "file", None)
+        fname = str(getattr(fobj, "name", "") or "").strip()
+        low_name = fname.lower()
+        if mime.startswith("audio/") or any(low_name.endswith(e) for e in _VOICE_AUDIO_EXTS):
+            return fname or "voice.ogg"
+    return None
+
+
 def format_bot_status_text() -> str:
     """Build real-time .bot status output with automatic version, commit ID, deploy date, and V6 health."""
     binfo = get_build_info()
@@ -406,12 +434,16 @@ def format_bot_status_text() -> str:
     )
     crm_kpis = v6_engine.crm.dashboard_kpis()
     demand_sum = v6_engine.demand.get_summary()
+    vst = v6_engine.voice.status()
+    v_label = ", ".join(vst.get("backends") or []) or "Tayyor emas"
 
     return (
         f"🤖 {binfo['product_name']} (v{binfo['version']})\n"
         f"🔖 Commit: {binfo['commit_short']} ({binfo['branch']}) | Deploy: {binfo['deployed_at_uzt']}\n"
         f"⚡ Avto-javob: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'} | "
-        f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'}\n"
+        f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'} | "
+        f"🚫 O'chirilgan chatlar: {len(store.disabled_chats)}\n"
+        f"🎙 Smart Voice: {'FAOL ✅' if vst.get('ready') else 'SOZLANMAGAN ⚠️'} ({v_label})\n"
         f"🧠 Router: {mon['non_ai_pct']}% AI'siz | Cache: {mon['cache_hit_rate_pct']}% | Tejash: {mon['token_savings_pct']}%\n"
         f"📊 Jami baza: {c['total']} ta mahsulot\n"
         f"{format_freshness_lines(store)}\n"
@@ -1880,6 +1912,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
+                "disabled_chats_count": len(store.disabled_chats),
                 "markup_mode": store.markup_mode,
                 "markup_percent": store.markup_percent,
                 "markup_fixed_usd": store.markup_fixed_usd,
@@ -2243,6 +2276,12 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             store.auto_reply_enabled = bool(body["auto_reply_enabled"])
         if "admin_notify_enabled" in body:
             store.admin_notify_enabled = bool(body["admin_notify_enabled"])
+        if "disabled_chats" in body and isinstance(body["disabled_chats"], list):
+            store.disabled_chats = {int(cid) for cid in body["disabled_chats"] if str(cid).lstrip("-").isdigit()}
+        if "disable_chat_id" in body:
+            store.disable_chat(body["disable_chat_id"], persist=False)
+        if "enable_chat_id" in body:
+            store.enable_chat(body["enable_chat_id"], persist=False)
         store.save_state()
         v6_engine._sync_profit_config_from_store()
         return web.json_response(
@@ -2256,6 +2295,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "currency_display": store.currency_display,
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
+                "disabled_chats": store.list_disabled_chats(),
             }
         )
 
@@ -2498,6 +2538,7 @@ async def main() -> None:
         search_engine=zero_search,
         notify_admin_cb=_notify_admin_saved,
         public_base_url=PUBLIC_BASE_URL,
+        voice_engine=v6_engine.voice,
     )
 
     # Start HTTP health & V6 API server
@@ -2956,6 +2997,40 @@ async def main() -> None:
                     return
 
             text = (event.raw_text or "").strip()
+
+            # Saved Messages voice test support (transcribes OGG/OPUS -> Smart Search, never executes dot-commands)
+            saved_voice_fname = _extract_telethon_voice_filename(event) if not text else None
+            if saved_voice_fname:
+                try:
+                    audio_bytes = await event.download_media(bytes)
+                    if audio_bytes:
+                        tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename=saved_voice_fname)
+                        if not tr.get("ok"):
+                            await _safe_reply(event, str(tr.get("error")), is_saved=True)
+                            _record_tg_reply("saved_messages", True)
+                            return
+                        v_text = str(tr.get("text") or "").strip().lstrip(". ")
+                        logger.info(
+                            "V6 Saved Voice transcribed via %s (lang=%s, fallback=%s): %s",
+                            tr.get("backend"),
+                            tr.get("language") or "auto",
+                            bool(tr.get("fallback_used")),
+                            v_text[:100],
+                        )
+                        if v_text:
+                            await _handle_telegram_product_query(
+                                event,
+                                v_text,
+                                chat_id=me.id,
+                                cust_name=tg_user_name or "Saved Messages",
+                                cust_username=str(getattr(me, "username", "") or ""),
+                                is_saved_messages=True,
+                            )
+                except Exception as exc:
+                    logger.error("V6 Saved Voice error: %s", exc)
+                    v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
+                return
+
             if not text:
                 return
 
@@ -2986,6 +3061,46 @@ async def main() -> None:
                 store.auto_reply_enabled = False
                 store.save_state()
                 await _safe_reply(event, "⏸️ Avto-javob O'CHIRILDI.", is_saved=True)
+                return
+            if low.startswith(".chat off "):
+                cid_raw = text[10:].strip()
+                if store.disable_chat(cid_raw):
+                    await _safe_reply(event, f"⏸️ Chat {cid_raw} uchun bot O'CHIRILDI.", is_saved=True)
+                else:
+                    await _safe_reply(event, "⚠️ Chat ID raqam bo'lishi kerak. Masalan: .chat off 123456789", is_saved=True)
+                return
+            if low.startswith(".chat on "):
+                cid_raw = text[9:].strip()
+                if store.enable_chat(cid_raw):
+                    await _safe_reply(event, f"✅ Chat {cid_raw} uchun bot YOQILDI.", is_saved=True)
+                else:
+                    await _safe_reply(event, "⚠️ Chat ID raqam bo'lishi kerak. Masalan: .chat on 123456789", is_saved=True)
+                return
+            if low == ".chats":
+                dis = store.list_disabled_chats()
+                if dis:
+                    await _safe_reply(
+                        event,
+                        "🚫 Bot o'chirilgan shaxsiy chatlar:\n" + "\n".join(f"• {c}" for c in dis),
+                        is_saved=True,
+                    )
+                else:
+                    await _safe_reply(event, "✅ Hozirda o'chirilgan shaxsiy chatlar yo'q.", is_saved=True)
+                return
+            if low == ".voice":
+                vst = v6_engine.voice.status()
+                b_lines = "\n".join(f"  • {b}" for b in (vst.get("backends") or ["Tayyor emas"]))
+                await _safe_reply(
+                    event,
+                    f"🎙 Smart Voice holati: {'FAOL ✅' if vst.get('ready') else 'SOZLANMAGAN ⚠️'}\n"
+                    f"• Asosiy: {vst.get('primary_backend')}\n"
+                    f"• Zaxira: {vst.get('fallback_backend')}\n"
+                    f"• Backendlar:\n{b_lines}\n"
+                    f"• GROQ_API_KEY: {'Ulangan ✅' if vst.get('groq_configured') else 'Kiritilmagan ⚠️ (Railway Variables)'}\n"
+                    f"• RAM: {vst.get('process_ram_mb')} MB / guard {vst.get('ram_guard_mb')} MB"
+                    + (f" (bo'sh: {vst.get('container_memory_free_mb')} MB)" if vst.get("container_memory_free_mb") is not None else ""),
+                    is_saved=True,
+                )
                 return
             if low == ".log on":
                 store.admin_notify_enabled = True
@@ -3133,7 +3248,20 @@ async def main() -> None:
                 return
             return
 
-        # Track manual owner messages to customers (ignore our own auto-replies within 2.5s)
+        # Per-chat quick toggle from owner inside a personal chat (silent confirm to Saved Messages)
+        out_txt = (event.raw_text or "").strip().lower()
+        if out_txt == ".chat off":
+            store.disable_chat(event.chat_id)
+            await _safe_send_saved(f"⏸️ Shaxsiy chat {event.chat_id} uchun bot O'CHIRILDI.")
+            return
+        if out_txt == ".chat on":
+            store.enable_chat(event.chat_id)
+            await _safe_send_saved(f"✅ Shaxsiy chat {event.chat_id} uchun bot YOQILDI.")
+            return
+
+        # Track manual owner messages to customers (ignore our own auto-replies & Business Bot replies)
+        if getattr(getattr(event, "message", None), "via_business_bot_id", None):
+            return
         now = time.time()
         if now - last_bot_reply.get(event.chat_id, 0) > 2.5:
             last_owner_reply[event.chat_id] = now
@@ -3147,6 +3275,9 @@ async def main() -> None:
             logger.debug("Skipping incoming chat=%s (auto_reply_enabled=False)", event.chat_id)
             return
         if not event.is_private:
+            return
+        if store.is_chat_disabled(event.chat_id):
+            logger.info("Skipping incoming chat=%s (bot disabled for this personal chat)", event.chat_id)
             return
 
         sender = await event.get_sender()
@@ -3174,19 +3305,27 @@ async def main() -> None:
         cust_username = str(getattr(sender, "username", "") or "") if sender is not None else ""
         text = (event.raw_text or "").strip()
 
-        # === AIDelcom V6: Smart Voice (UZ/RU/mixed) ===
-        if getattr(event, "voice", None) or (getattr(event, "audio", None) and not text):
+        # === AIDelcom V6: Smart Voice (Groq Whisper primary + RAM-safe local faster-whisper fallback, UZ/RU/EN) ===
+        voice_fname = _extract_telethon_voice_filename(event)
+        if voice_fname and not text:
             try:
                 audio_bytes = await event.download_media(bytes)
                 if audio_bytes:
-                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename="voice.ogg")
+                    tr = await v6_engine.voice.transcribe_bytes(audio_bytes, filename=voice_fname)
                     if not tr.get("ok"):
                         last_bot_reply[chat_id] = time.time()
                         await _safe_reply(event, str(tr.get("error")), is_saved=False)
                         _record_tg_reply("dm", True)
                         return
                     text = str(tr["text"]).strip()
-                    logger.info("V6 Voice transcribed chat=%s via %s: %s", chat_id, tr.get("backend"), text[:100])
+                    logger.info(
+                        "V6 Voice transcribed chat=%s via %s (lang=%s, fallback=%s): %s",
+                        chat_id,
+                        tr.get("backend"),
+                        tr.get("language") or "auto",
+                        bool(tr.get("fallback_used")),
+                        text[:100],
+                    )
             except Exception as exc:
                 logger.error("V6 Voice error chat=%s: %s", chat_id, exc)
                 v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
