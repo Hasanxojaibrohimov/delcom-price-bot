@@ -6,6 +6,7 @@ ENV DATA_DIR=/app/data
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-dejavu-core \
+    libgomp1 \
     tesseract-ocr \
     tesseract-ocr-rus \
     && rm -rf /var/lib/apt/lists/*
