@@ -352,6 +352,29 @@ class AIDelcomV6Engine:
                     if hits:
                         return {"ok": True, "reply": f"🔊 {title}\nAniq variantni topish uchun qutidagi model kodini yuboring."}
                 return {"ok": True, "reply": f"🔊 {title}\nKatalogda aniq mos narx topilmadi."}
+
+            # Only route photos to tender analysis when multiple rows have explicit quantities.
+            qty = re.compile(r"^\s*\d{1,3}\s*[xх×]\s+(?=\S)|\b\d{1,3}\s*(?:шт|dona|pcs|ta)\.?\s*$", re.I)
+            rows = [line for line in cand_lines if qty.search(line) and re.search(r"[a-zа-я]{3,}", line, re.I)]
+            if len(rows) >= 2:
+                cand_lines = rows
+            else:
+                # Ignore keypad digits, dates and display captions. Never quote fuzzy matches.
+                grandstream = bool(re.search(r"\bgrand\s*stream\b", label, re.I))
+                codes = set(re.findall(r"\b(?:[A-Z]{2,6}-?|(?:GXP|GRP|GXV|DP|WP) )\d{3,6}[A-Z]{0,3}\b", label.upper()))
+                if len(codes) == 1:
+                    code = codes.pop()
+                    prefix, suffix = re.fullmatch(r"([A-Z]+)[- ]?(\d+[A-Z]*)", code).groups()
+                    pattern = re.compile(r"\b" + prefix + r"[- ]?" + suffix + r"\b", re.I)
+                    hits = [row for row in self.store.search_public(prefix + suffix, limit=10)
+                            if pattern.search(row["name"])
+                            and (not grandstream or re.search(r"grand\s*stream", row["name"], re.I))
+                            and not re.search(r"\b(?:adapter|адаптер|case|кабель|cable|stand|чехол|крепление)\b", row["name"], re.I)]
+                    if len(hits) == 1 and hits[0].get("price_uzs", 0) > 0:
+                        price = f"{hits[0]['price_uzs']:,}".replace(",", " ")
+                        return {"ok": True, "reply": f"{hits[0]['name']}\nNarxi: {price} so‘m"}
+                hint = "Grandstream qurilmasi. " if grandstream else ""
+                return {"ok": True, "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki qurilma tagidagi Model yozuvini yaqinroq suratga olib yuboring."}
         if not cand_lines:
             return {
                 "ok": False,
