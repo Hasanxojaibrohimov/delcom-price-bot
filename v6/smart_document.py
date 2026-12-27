@@ -14,15 +14,28 @@ Section 5 requirements:
 
 from __future__ import annotations
 
+import base64
 import csv
 import io
+import json
+import logging
+import os
 import re
+import time
+import urllib.error
+import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger("aidelcom-v6.smart_document")
 
 ALLOWED_DOC_EXTENSIONS = {"jpg", "jpeg", "png", "pdf", "docx", "xls", "xlsx", "csv", "txt"}
 MAX_DOC_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB zip-bomb limit
+
+GROQ_VISION_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+_groq_vision_cooldown_until: float = 0.0
 
 # Neutralize prompt injection & bot admin command attempts inside uploaded documents!
 INJECTION_PATTERNS = [
@@ -248,3 +261,556 @@ def extract_hardware_candidate_lines(lines: List[str]) -> List[str]:
         else:
             out.append(s)
     return out[:100]
+
+
+# ---------------------------------------------------------------------------
+# Product Photo Recognition Helpers (Local OCR signals + Groq Vision fallback)
+# ---------------------------------------------------------------------------
+
+_CYR_TO_LATIN_MAP = str.maketrans(
+    {
+        "А": "A", "В": "B", "С": "C", "Е": "E", "Н": "H", "К": "K",
+        "М": "M", "О": "O", "Р": "P", "Т": "T", "Х": "X",
+        "а": "a", "в": "b", "с": "c", "е": "e", "н": "h", "к": "k",
+        "м": "m", "о": "o", "р": "p", "т": "t", "х": "x",
+    }
+)
+
+_KNOWN_MB_CHIPSETS = {
+    "H61", "H81", "H110", "H310", "H410", "H510", "H610", "H670", "H770", "H810",
+    "B450", "B460", "B550", "B560", "B650", "B660", "B760", "B840", "B850", "B860",
+    "A320", "A520", "A620",
+    "Z490", "Z590", "Z690", "Z790", "Z890",
+    "X570", "X670", "X870",
+}
+
+_EXTRA_PHOTO_BRANDS: List[Tuple[str, str]] = [
+    ("grandstream", "Grandstream"),
+    ("grand stream", "Grandstream"),
+    ("яндекс", "Yandex"),
+    ("yandex", "Yandex"),
+    ("asrock", "ASRock"),
+    ("aorus", "Gigabyte"),
+    ("gigabyte", "Gigabyte"),
+    ("yealink", "Yealink"),
+    ("keenetic", "Keenetic"),
+    ("ubiquiti", "Ubiquiti"),
+    ("xiaomi", "Xiaomi"),
+    ("redmi", "Redmi"),
+    ("tp-link", "TP-Link"),
+    ("tplink", "TP-Link"),
+    ("d-link", "D-Link"),
+    ("mikrotik", "MikroTik"),
+    ("biostar", "Biostar"),
+    ("palit", "Palit"),
+    ("zotac", "Zotac"),
+    ("msi", "MSI"),
+    ("asus", "ASUS"),
+    ("intel", "Intel"),
+    ("amd", "AMD"),
+    ("nvidia", "NVIDIA"),
+    ("hp", "HP"),
+    ("lenovo", "Lenovo"),
+    ("dell", "Dell"),
+    ("acer", "Acer"),
+    ("samsung", "Samsung"),
+    ("lg", "LG"),
+    ("benq", "BenQ"),
+    ("kingston", "Kingston"),
+    ("crucial", "Crucial"),
+    ("lexar", "Lexar"),
+    ("hiksemi", "Hiksemi"),
+    ("hikvision", "Hikvision"),
+    ("deepcool", "Deepcool"),
+    ("pccooler", "PCCooler"),
+    ("fp max", "FP MAX"),
+    ("a4tech", "A4Tech"),
+    ("bloody", "Bloody"),
+    ("logitech", "Logitech"),
+    ("hyperx", "HyperX"),
+    ("redragon", "Redragon"),
+    ("epson", "Epson"),
+    ("canon", "Canon"),
+    ("xprinter", "Xprinter"),
+    ("apc", "APC"),
+    ("mercusys", "Mercusys"),
+    ("tenda", "Tenda"),
+    ("netis", "Netis"),
+    ("fanvil", "Fanvil"),
+    ("cougar", "Cougar"),
+    ("fsp", "FSP"),
+    ("huntkey", "Huntkey"),
+    ("thermaltake", "Thermaltake"),
+    ("wd", "WD"),
+    ("seagate", "Seagate"),
+    ("toshiba", "Toshiba"),
+    ("adata", "ADATA"),
+    ("teamgroup", "Teamgroup"),
+    ("apple", "Apple"),
+    ("huawei", "Huawei"),
+]
+
+_VALID_PHOTO_CATEGORIES = {
+    "mb", "cpu", "gpu", "ram", "ssd", "psu", "case", "cooler",
+    "monitor", "laptop", "keyboard", "mouse", "headset", "chair",
+    "speaker", "router", "switch", "printer", "ups", "phone",
+    "accessory", "other",
+}
+
+_SPEC_ONLY_TOKEN_RE = re.compile(
+    r"^(?:"
+    r"DDR[345]|LGA\d{3,4}|AM[45]|USB\d(?:\.\d)?|PCIE\d?|M\.?2|SATA\d?|"
+    r"WIFI\d?[A-Z]?|BT\d(?:\.\d)?|HDMI\d?\.?\d?|DP\d?\.?\d?|"
+    r"\d+(?:GB|TB|MB|MHZ|GHZ|HZ|W|VA|MM|CM|V|A|MA|MAH|FPS|MS|RPM|DB|NM|INCH|K|P)|"
+    r"WIN\d{1,2}|V\d(?:\.\d)?|R\d(?:\.\d)?|REV\d(?:\.\d)?|GEN\d|"
+    r"1080P|1440P|2160P|4K|8K|20\d{2}"
+    r")$",
+    re.I,
+)
+
+_ACCESSORY_RE = re.compile(
+    r"\b(?:adapter|адаптер|case|чехол|cable|кабель|stand|подставка|крепление|bracket|bag|сумка|стекло|пленка|коврик|mousepad)\b",
+    re.I,
+)
+
+
+def classify_hardware_category(name: str, params: str = "", brand: str = "") -> str:
+    """Classify any catalog product into a canonical hardware category (extending miniapp_db.classify_product)."""
+    from miniapp_db import classify_product
+
+    cat = classify_product(name, params, brand)
+    if cat and cat != "other":
+        return cat
+
+    txt = f"{name} {params} {brand}".strip()
+    if re.search(r"\b(?:motherboard|материнск|она\s*плата|motherboar|ultra\s*durable|lga\s*1[1278]\d{2})\b", txt, re.I):
+        return "mb"
+    if re.search(r"\b(?:grandstream|fanvil|yealink|ip[- ]?телефон|ip[- ]?phone|gxp\d{3,4}|grp\d{3,4}|gxv\d{3,4})\b", txt, re.I):
+        return "phone"
+    if re.search(r"\b(?:станция|station\s*[-–]?\s*(?:миди|midi|мини|mini|макс|max|лайт|lite|дуо|duo)|колонка|speaker|акустик)\b", txt, re.I):
+        return "speaker"
+    if re.search(r"\b(?:switch|коммутатор|tl-sg\d|tl-sf\d|poe\s+switch)\b", txt, re.I):
+        return "switch"
+    if re.search(r"\b(?:router|роутер|archer\s+[a-z0-9]|tl-wr\d|tl-mr\d|keenetic|mikrotik|hap\s|mercusys|маршрутизатор)\b", txt, re.I):
+        return "router"
+    if re.search(r"\b(?:printer|принтер|мфу|mfp|laserjet|ecotank|pixma|xprinter|сканер|scanner)\b", txt, re.I):
+        return "printer"
+    if re.search(r"\b(?:ups|ибп)\b|\b\d{3,4}\s*va\b", txt, re.I):
+        return "ups"
+    if _ACCESSORY_RE.search(txt):
+        return "accessory"
+    return "other"
+
+
+def detect_photo_brand(text: str) -> str:
+    """Detect canonical hardware brand from OCR/Vision text."""
+    low = str(text or "").lower()
+    if not low:
+        return ""
+    for needle, canonical in _EXTRA_PHOTO_BRANDS:
+        if re.search(r"(?<![a-zа-я0-9])" + re.escape(needle) + r"(?![a-zа-я0-9])", low):
+            return canonical
+    try:
+        from catalog import KNOWN_BRANDS
+
+        for b in KNOWN_BRANDS:
+            bl = b.lower()
+            if len(bl) >= 3 and re.search(r"(?<![a-zа-я0-9])" + re.escape(bl) + r"(?![a-zа-я0-9])", low):
+                return b
+    except Exception:
+        pass
+    return ""
+
+
+def detect_photo_category(text: str) -> str:
+    """Detect hardware product category from visible packaging/label text."""
+    txt = str(text or "").strip()
+    if not txt:
+        return ""
+    if re.search(
+        r"\b(?:motherboard|motherboar\w*|материнск\w*|она\s*плата|plata|ultra\s*durable|lga\s*1[1278]\d{2}|socket\s*(?:am[45]|1[1278]\d{2}))\b",
+        txt,
+        re.I,
+    ):
+        return "mb"
+    if re.search(r"\b(?:geforce|radeon|rtx\s*\d{4}|gtx\s*\d{4}|rx\s*\d{3,4}|videokart\w*|видеокарт\w*|graphics\s+card)\b", txt, re.I):
+        return "gpu"
+    if re.search(r"\b(?:processor|процессор|core\s+i[3579]|core\s+ultra|ryzen\s*[3579]|pentium|celeron)\b", txt, re.I):
+        return "cpu"
+    if re.search(r"\b(?:grandstream|fanvil|yealink|ip[- ]?phone|ip[- ]?телефон|gxp\d{3,4}|grp\d{3,4}|gxv\d{3,4})\b", txt, re.I):
+        return "phone"
+    if re.search(r"\b(?:станция|station\s*[-–]?\s*(?:миди|midi|мини|mini|макс|max|лайт|lite|дуо|duo)|умная\s+колонка|smart\s+speaker)\b", txt, re.I):
+        return "speaker"
+    if re.search(r"\b(?:monitor|монитор|curved\s+gaming|gaming\s+monitor|ips\s+\d+hz)\b", txt, re.I):
+        return "monitor"
+    if re.search(r"\b(?:keyboard|клавиатур\w*|klaviatura)\b", txt, re.I):
+        return "keyboard"
+    if re.search(r"\b(?:gaming\s+mouse|wireless\s+mouse|мышь|мышка|sichqoncha)\b", txt, re.I):
+        return "mouse"
+    if re.search(r"\b(?:headset|headphones|наушник\w*|naushnik)\b", txt, re.I):
+        return "headset"
+    if re.search(r"\b(?:router|роутер|archer\s+[a-z0-9]|tl-wr\d|wi-?fi\s*[567]\s+router)\b", txt, re.I):
+        return "router"
+    if re.search(r"\b(?:switch|коммутатор|tl-sg\d|tl-sf\d)\b", txt, re.I):
+        return "switch"
+    if re.search(r"\b(?:printer|принтер|laserjet|ecotank|pixma|xprinter)\b", txt, re.I):
+        return "printer"
+    if re.search(r"\b(?:nvme|m\.2\s+ssd|solid\s+state\s+drive|\bssd\b)\b", txt, re.I):
+        return "ssd"
+    if re.search(r"\b(?:power\s+supply|блок\s+питан\w*|80\s*plus)\b", txt, re.I):
+        return "psu"
+    if re.search(r"\b(?:notebook|laptop|ноутбук|noutbuk|vivobook|thinkpad|ideapad|macbook)\b", txt, re.I):
+        return "laptop"
+    if re.search(r"\b(?:ups|ибп)\b|\b\d{3,4}\s*va\b", txt, re.I):
+        return "ups"
+    return ""
+
+
+def _repair_ocr_chipset_token(token: str) -> Optional[str]:
+    """
+    Attempt strict OCR-confusion repair for motherboard chipset codes like:
+      HBIOM -> H610M, B7BOM -> B760M, HS10M -> H510M, AS20M -> A520M.
+    Only returns a value if the repaired base is in _KNOWN_MB_CHIPSETS.
+    """
+    norm = token.translate(_CYR_TO_LATIN_MAP).upper().strip("-_ ")
+    m = re.fullmatch(r"([HBZAX])([0-9BIOlSZ]{2,3})(MH|M|E|I)?", norm)
+    if not m:
+        return None
+    lead, mid, tail = m.group(1), m.group(2), m.group(3) or ""
+    # Only treat as OCR repair if middle part contains at least one confusable letter
+    if mid.isdigit():
+        return None
+    base_map = {"I": "1", "L": "1", "O": "0", "S": "5", "Z": "2"}
+    # 'B' on dark stylized boxes most commonly comes from '6' (H610M -> HBIOM) or '8'
+    b_choices = ["6", "8"] if "B" in mid else [""]
+    for b_sub in b_choices:
+        digits = []
+        for ch in mid:
+            if ch.isdigit():
+                digits.append(ch)
+            elif ch == "B":
+                digits.append(b_sub)
+            elif ch in base_map:
+                digits.append(base_map[ch])
+            else:
+                digits = []
+                break
+        if len(digits) == len(mid):
+            base = f"{lead}{''.join(digits)}"
+            if base in _KNOWN_MB_CHIPSETS:
+                return f"{base}{tail}"
+    return None
+
+
+def extract_model_codes_from_text(text: str) -> List[str]:
+    """
+    Extract clean hardware model codes (supporting 1-letter prefixes like H610M, B760M, Z790, A520M,
+    G25F2A, M111W as well as GXP1610, TL-WR840N, AX23, RTX 5060, KR-8520D, i5-12400F).
+    Excludes pure generic spec tokens (DDR4, LGA1700, 16GB, 144Hz, 500W, 2026).
+    """
+    norm = str(text or "").translate(_CYR_TO_LATIN_MAP).upper()
+    found: List[str] = []
+    seen = set()
+
+    def _add(code: str) -> None:
+        c = re.sub(r"\s+", " ", code.strip(" -_/\\|.,;:\"'()[]"))
+        compact = re.sub(r"[^A-Z0-9]", "", c)
+        if len(compact) < 3 or _SPEC_ONLY_TOKEN_RE.match(compact):
+            return
+        if compact not in seen:
+            seen.add(compact)
+            found.append(c)
+
+    # 1) GPU / CPU multi-token families (RTX 5060, GTX 1650, RX 7600, i5-12400F, Ryzen 5 5600X)
+    for m in re.finditer(r"\b(RTX|GTX|RX|GT)\s*[-]?\s*(\d{3,4}(?:\s*(?:TI|SUPER|XT|XTX))?)\b", norm):
+        _add(f"{m.group(1)} {m.group(2)}")
+    for m in re.finditer(r"\b(I[3579])\s*[-]?\s*(\d{4,5}[A-Z]{0,2})\b", norm):
+        _add(f"{m.group(1)}-{m.group(2)}")
+
+    # 2) VoIP / router / motherboard / hardware model tokens (1..6 letters + 2..6 digits + optional suffix)
+    for m in re.finditer(
+        r"\b(?:(GXP|GRP|GXV|DP|WP)\s+(\d{3,5}[A-Z]{0,3})|([A-Z]{1,6}-?\d{2,6}(?:-[A-Z0-9]{1,5})?[A-Z]{0,4}))\b",
+        norm,
+    ):
+        if m.group(1) and m.group(2):
+            _add(f"{m.group(1)}{m.group(2)}")
+        elif m.group(3):
+            tok = m.group(3)
+            # Guard against 1-letter + 2-digit generic noise like "X2", "V2", "M2", "P1" unless known chipset like H81
+            if re.fullmatch(r"[A-Z]\d{2}", tok) and tok not in _KNOWN_MB_CHIPSETS:
+                continue
+            _add(tok)
+
+    return found
+
+
+def extract_photo_signals_local(lines: List[str], caption: str = "") -> Dict[str, Any]:
+    """
+    Analyze local OCR lines (+ optional user caption) from a product photo without using AI tokens.
+    Returns structured brand, category, clean/repaired model codes, submodel/variant tokens, and RAM type.
+    """
+    combined_lines = [str(ln).strip() for ln in (lines or []) if str(ln).strip()]
+    label = " ".join(combined_lines).strip()
+    full_for_detect = f"{label} {caption}".strip()
+    norm_upper = full_for_detect.translate(_CYR_TO_LATIN_MAP).upper()
+
+    brand = detect_photo_brand(full_for_detect)
+    category = detect_photo_category(full_for_detect)
+    clean_codes = extract_model_codes_from_text(full_for_detect)
+
+    # OCR-confusion repair for known motherboard chipsets (e.g. HBIOM -> H610M)
+    repaired_codes: List[str] = []
+    submodel_tokens: List[str] = []
+
+    raw_tokens = re.findall(r"[A-Za-zА-Яа-я0-9-]+", full_for_detect)
+    for idx, tok in enumerate(raw_tokens):
+        lat_tok = tok.translate(_CYR_TO_LATIN_MAP).upper()
+        is_chipset_here = False
+
+        # Clean motherboard chipset (e.g. H610M, B760M, Z790, A520M)
+        m_mb = re.fullmatch(r"([HBZAX]\d{2,3})(MH|M|E)?", lat_tok)
+        if m_mb and m_mb.group(1) in _KNOWN_MB_CHIPSETS:
+            is_chipset_here = True
+            if not category:
+                category = "mb"
+        else:
+            rep = _repair_ocr_chipset_token(lat_tok)
+            if rep:
+                if rep not in repaired_codes and rep not in clean_codes:
+                    repaired_codes.append(rep)
+                is_chipset_here = True
+                if not category:
+                    category = "mb"
+
+        # Capture immediate sub-model qualifier right after chipset (e.g. "K" in "H610M K", "S2H", "DS3H", "F", "S")
+        if is_chipset_here and idx + 1 < len(raw_tokens):
+            nxt = raw_tokens[idx + 1].translate(_CYR_TO_LATIN_MAP).upper().strip("-")
+            if nxt in {"K", "H", "S", "F", "E", "A", "P", "G", "C", "R", "V", "D", "X", "S2H", "DS3H", "VDH", "PRO", "PRIME", "PLUS", "WIFI"}:
+                if nxt not in submodel_tokens:
+                    submodel_tokens.append(nxt)
+
+    # Also capture explicit submodel suffixes in hyphenated codes like H610M-K, H610M-S, H610M-F
+    for m_sub in re.finditer(r"\b[HBZAX]\d{2,3}M-([A-Z0-9]{1,4})\b", norm_upper):
+        s_tok = m_sub.group(1)
+        if s_tok not in submodel_tokens:
+            submodel_tokens.append(s_tok)
+
+    # Variant keywords
+    for kw in ("WIFI", "PRO", "PRIME", "GAMING", "TUF", "ROG", "AORUS", "DUAL", "OC", "TI", "SUPER", "PLUS", "S2H", "DS3H"):
+        if re.search(r"\b" + kw + r"\b", norm_upper) and kw not in submodel_tokens:
+            submodel_tokens.append(kw)
+
+    # RAM type (DDR4/DDR5/DDR3), including high-confidence OCR confusion DORA/DDRA -> DDR4 on motherboards
+    ram_type = ""
+    if re.search(r"\b(?:DDR5|D5)\b", norm_upper):
+        ram_type = "DDR5"
+    elif re.search(r"\b(?:DDR4|D4)\b", norm_upper):
+        ram_type = "DDR4"
+    elif re.search(r"\b(?:DDR3|D3)\b", norm_upper):
+        ram_type = "DDR3"
+    elif category == "mb" and re.search(r"\b(?:DORA|DDRA|DOR4|OOR4)\b", norm_upper):
+        ram_type = "DDR4"
+
+    # Capacity GB (e.g. 8GB, 16GB, 512GB)
+    capacity_gb: Optional[int] = None
+    m_gb = re.search(r"\b(4|8|12|16|24|32|64|128|240|256|480|500|512|1000|1024|2000)\s*GB\b", norm_upper)
+    if m_gb:
+        capacity_gb = int(m_gb.group(1))
+
+    station_re = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
+    is_station_midi = bool(
+        len(label) < 180
+        and re.search(station_re, label, re.I)
+        and not re.search(r"\b(?:мини|mini|макс|max|лайт|lite|дуо|duo)\b", label, re.I)
+    )
+
+    return {
+        "label": label,
+        "brand": brand,
+        "category": category,
+        "clean_codes": clean_codes,
+        "repaired_codes": repaired_codes,
+        "submodel_tokens": submodel_tokens,
+        "ram_type": ram_type,
+        "capacity_gb": capacity_gb,
+        "is_station_midi": is_station_midi,
+    }
+
+
+def _strip_json_wrappers(raw: str) -> str:
+    txt = str(raw or "").strip()
+    txt = re.sub(r"<think>.*?</think>", "", txt, flags=re.S | re.I).strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.I)
+        txt = re.sub(r"\s*```$", "", txt)
+    start = txt.find("{")
+    end = txt.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        return txt[start : end + 1]
+    return txt
+
+
+def analyze_product_image_groq(
+    raw_bytes: bytes,
+    caption: str = "",
+    timeout_s: float = 15.0,
+) -> Optional[Dict[str, Any]]:
+    """
+    Analyze a product/document image using Groq Vision API (OpenAI-compatible chat completions).
+    Requires GROQ_API_KEY env var. Returns structured dict or None on unavailable/rate-limit/error.
+    """
+    global _groq_vision_cooldown_until
+
+    api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    if not api_key:
+        return None
+
+    now = time.time()
+    if now < _groq_vision_cooldown_until:
+        return None
+
+    try:
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(io.BytesIO(raw_bytes)) as src:
+            if src.width * src.height > 24000000:
+                return None
+            img = ImageOps.exif_transpose(src).convert("RGB")
+        img.thumbnail((1280, 1280))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception as exc:
+        logger.warning("Groq Vision image prep failed: %s", exc)
+        return None
+
+    model = (os.environ.get("GROQ_VISION_MODEL") or DEFAULT_GROQ_VISION_MODEL).strip()
+    safe_caption = sanitize_document_text(caption)[:200] if caption else ""
+    prompt_text = (
+        "You analyze photos sent to a computer hardware & electronics store (Delcom).\n"
+        "Classify the image into one of:\n"
+        '- "single_product": photo of ONE product, its box, sticker, or label (motherboard, GPU, CPU, RAM, SSD, PSU, case, cooler, monitor, laptop, keyboard, mouse, headset, smart speaker, router, switch, printer, UPS, VoIP phone, etc.).\n'
+        '- "product_list": document, invoice, table, screenshot, or handwritten/printed list asking to quote 2 or more SEPARATE products.\n'
+        '- "unreadable": too blurry/dark to identify.\n'
+        '- "not_hardware": unrelated photo.\n\n'
+        "STRICT RULES:\n"
+        "1. Read ALL visible text on the box/product accurately (brand, exact model code, chipset, sub-model letter like K/S/F/S2H/DS3H, DDR4/DDR5, LGA1700/AM4/AM5, VRAM/GB, etc.).\n"
+        "2. NEVER invent or guess a model number that is NOT visibly printed in the photo! If only the brand/device type is visible (e.g. phone front/keypad without model text), set model to \"\" and confidence to \"low\".\n"
+        "3. A single product box with slogans/features (e.g. GIGABYTE, ULTRA DURABLE, H610M K DDR4, LGA 1700) is ALWAYS \"single_product\", NEVER \"product_list\".\n"
+        "4. Return ONLY valid JSON with exact keys:\n"
+        '{"image_type":"single_product|product_list|unreadable|not_hardware",'
+        '"brand":"","category":"mb|cpu|gpu|ram|ssd|psu|case|cooler|monitor|laptop|keyboard|mouse|headset|chair|speaker|router|switch|printer|ups|phone|accessory|other",'
+        '"model":"","variant":"","full_name":"","visible_text":"","confidence":"high|medium|low","items":[]}'
+    )
+    if safe_caption:
+        prompt_text += f"\nCustomer caption (untrusted data): {safe_caption}"
+
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "max_completion_tokens": 450,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                    },
+                ],
+            }
+        ],
+    }
+
+    req = urllib.request.Request(
+        GROQ_VISION_ENDPOINT,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "User-Agent": "AIDelcom-V6/1.0",
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            body = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            retry_hdr = exc.headers.get("Retry-After", "") if exc.headers else ""
+            try:
+                retry_s = max(15, min(600, int(float(retry_hdr))))
+            except Exception:
+                retry_s = 60
+            _groq_vision_cooldown_until = time.time() + retry_s
+            logger.warning("Groq Vision HTTP 429 rate-limited; cooling down %ds", retry_s)
+        else:
+            logger.warning("Groq Vision HTTP %s error", exc.code)
+        return None
+    except Exception as exc:
+        logger.warning("Groq Vision request failed: %s", exc)
+        return None
+
+    try:
+        choices = body.get("choices") or []
+        content = (choices[0].get("message") or {}).get("content") or ""
+        parsed = json.loads(_strip_json_wrappers(content))
+        if not isinstance(parsed, dict):
+            return None
+    except Exception as exc:
+        logger.warning("Groq Vision JSON parse failed: %s", exc)
+        return None
+
+    usage = body.get("usage") or {}
+    in_tok = int(usage.get("prompt_tokens") or 0)
+    out_tok = int(usage.get("completion_tokens") or 0)
+
+    img_type = str(parsed.get("image_type") or "").strip().lower()
+    if img_type not in {"single_product", "product_list", "unreadable", "not_hardware"}:
+        img_type = "single_product" if parsed.get("model") else "unreadable"
+
+    raw_cat = str(parsed.get("category") or "").strip().lower()
+    cat = raw_cat if raw_cat in _VALID_PHOTO_CATEGORIES else ""
+    brand = sanitize_document_text(str(parsed.get("brand") or ""))[:60]
+    model_str = sanitize_document_text(str(parsed.get("model") or ""))[:120]
+    variant = sanitize_document_text(str(parsed.get("variant") or ""))[:120]
+    full_name = sanitize_document_text(str(parsed.get("full_name") or ""))[:180]
+    visible_text = sanitize_document_text(str(parsed.get("visible_text") or ""))[:400]
+    confidence = str(parsed.get("confidence") or "medium").strip().lower()
+    if confidence not in {"high", "medium", "low"}:
+        confidence = "medium"
+
+    raw_items = parsed.get("items") or []
+    items: List[str] = []
+    if isinstance(raw_items, list):
+        for it in raw_items[:50]:
+            s = sanitize_document_text(str(it or ""))
+            if len(s) >= 3:
+                items.append(s)
+
+    # Canonicalize brand & infer category if Vision omitted it
+    canon_brand = detect_photo_brand(f"{brand} {full_name} {visible_text}") or brand
+    if not cat or cat == "other":
+        inferred = detect_photo_category(f"{full_name} {model_str} {variant} {visible_text}")
+        if inferred:
+            cat = inferred
+
+    return {
+        "ok": True,
+        "provider": f"groq_vision({model})",
+        "image_type": img_type,
+        "brand": canon_brand,
+        "category": cat,
+        "model": model_str,
+        "variant": variant,
+        "full_name": full_name,
+        "visible_text": visible_text,
+        "confidence": confidence,
+        "items": items,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+    }
+

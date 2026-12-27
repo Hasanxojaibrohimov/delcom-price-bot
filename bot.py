@@ -3332,27 +3332,41 @@ async def main() -> None:
                 v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
                 return
 
-        # === AIDelcom V6: Smart Document (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
-        elif (event.document or event.photo) and not text:
-            try:
-                fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if event.photo else "file.bin"))
-                raw_doc = await event.download_media(bytes)
-                if raw_doc:
-                    doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
-                    if doc_res.get("ok") and doc_res.get("reply"):
-                        last_bot_reply[chat_id] = time.time()
-                        await _safe_reply(event, str(doc_res["reply"])[:4000], is_saved=False)
-                        _record_tg_reply("dm", True)
-                        return
-                    elif doc_res.get("error"):
-                        last_bot_reply[chat_id] = time.time()
-                        await _safe_reply(event, f"📄 {doc_res['error']}", is_saved=False)
-                        _record_tg_reply("dm", True)
-                        return
-            except Exception as exc:
-                logger.error("V6 Document error chat=%s: %s", chat_id, exc)
-                v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
-                return
+        # === AIDelcom V6: Smart Document & Product Photo (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
+        elif (event.document or event.photo) and not text.startswith("."):
+            is_photo = bool(event.photo)
+            fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if is_photo else "file.bin"))
+            doc_ext = fname.rsplit(".", 1)[-1].lower().strip() if "." in fname else ""
+            is_non_doc_media = bool(
+                not is_photo and (getattr(event, "sticker", None) or getattr(event, "gif", None) or getattr(event, "video", None))
+            )
+            should_process_media = is_photo or (doc_ext in {"jpg", "jpeg", "png", "pdf", "docx", "xls", "xlsx", "csv", "txt"}) or (not text and not is_non_doc_media)
+            if should_process_media:
+                try:
+                    raw_doc = await event.download_media(bytes)
+                    if raw_doc:
+                        doc_res = await asyncio.to_thread(
+                            v6_engine.process_document_bytes,
+                            fname,
+                            raw_doc,
+                            session_id=sid,
+                            customer_name=cust_name,
+                            caption=text,
+                        )
+                        if doc_res.get("ok") and doc_res.get("reply"):
+                            last_bot_reply[chat_id] = time.time()
+                            await _safe_reply(event, str(doc_res["reply"])[:4000], is_saved=False)
+                            _record_tg_reply("dm", True)
+                            return
+                        elif doc_res.get("error"):
+                            last_bot_reply[chat_id] = time.time()
+                            await _safe_reply(event, f"📄 {doc_res['error']}", is_saved=False)
+                            _record_tg_reply("dm", True)
+                            return
+                except Exception as exc:
+                    logger.error("V6 Document error chat=%s: %s", chat_id, exc)
+                    v6_engine.healing.log_event("ERROR", "smart_document", str(exc))
+                    return
 
         if len(text) < 1:
             return

@@ -39,7 +39,15 @@ from v6.db import V6Database
 from v6.price_monitor import SmartPriceMonitor, parse_r23_price_file
 from v6.self_healing import SelfHealingManager
 from v6.smart_demand import SmartDemandTracker
-from v6.smart_document import extract_hardware_candidate_lines, extract_text_local
+from v6.smart_document import (
+    analyze_product_image_groq,
+    classify_hardware_category,
+    extract_hardware_candidate_lines,
+    extract_model_codes_from_text,
+    extract_photo_signals_local,
+    extract_text_local,
+    validate_document_security,
+)
 from v6.smart_marketing import SmartMarketingEngine
 from v6.smart_memory import DISCOUNT_ASK_RE, SmartMemoryManager, serialize_build, serialize_custom_list
 from v6.smart_profit import SmartProfitEngine
@@ -320,61 +328,529 @@ class AIDelcomV6Engine:
             "reply": reply,
         }
 
+    def _lookup_station_midi(self) -> Dict[str, Any]:
+        station = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
+        title = "Yandex Station Midi (Яндекс Станция Миди)"
+        for query in ("yandex station midi", "яндекс станция миди", "станция миди"):
+            hits = [
+                row
+                for row in self.store.search_public(query, limit=10)
+                if re.search(station, str(row.get("name") or ""), re.I)
+                and not re.search(
+                    r"\b(?:чехол|подставка|крепление|кабель|case|stand|adapter|адаптер)\b",
+                    str(row.get("name") or ""),
+                    re.I,
+                )
+            ]
+            if len(hits) == 1 and int(hits[0].get("price_uzs") or 0) > 0:
+                price = f"{int(hits[0]['price_uzs']):,}".replace(",", " ")
+                return {"ok": True, "reply": f"🔊 {hits[0]['name']}\nNarxi: {price} so‘m"}
+            if hits:
+                return {"ok": True, "reply": f"🔊 {title}\nAniq variantni topish uchun qutidagi model kodini yuboring."}
+        return {"ok": True, "reply": f"🔊 {title}\nKatalogda aniq mos narx topilmadi."}
+
+    def _match_photo_product_in_catalog(
+        self,
+        *,
+        brand: str,
+        category: str,
+        model_codes: List[str],
+        submodel_tokens: Optional[List[str]] = None,
+        ram_type: str = "",
+        capacity_gb: Optional[int] = None,
+        raw_query: str = "",
+    ) -> List[Dict[str, Any]]:
+        """
+        Strictly match an identified product photo against the live catalog.
+        Never returns products from a different hardware category, different brand,
+        or conflicting model/DDR/sub-model variant.
+        """
+        codes = [c.strip() for c in (model_codes or []) if c and c.strip()]
+        if not codes:
+            return []
+
+        submodels = [s.strip().upper() for s in (submodel_tokens or []) if s and s.strip()]
+        cat_norm = (category or "").strip().lower()
+        brand_norm = (brand or "").strip().lower()
+        ram_norm = (ram_type or "").strip().upper()
+
+        accessory_re = re.compile(
+            r"\b(?:adapter|адаптер|case|чехол|cable|кабель|stand|подставка|крепление|bracket|bag|сумка|стекло|пленка|коврик)\b",
+            re.I,
+        )
+        strict_pc_cats = {
+            "mb", "cpu", "gpu", "ram", "ssd", "psu", "case", "cooler",
+            "monitor", "laptop", "keyboard", "mouse", "headset", "chair",
+        }
+
+        # Collect candidates from both live store products and search_public (supports tests that stub search_public)
+        candidates: List[Dict[str, Any]] = []
+        seen_keys = set()
+
+        for p in self.store.fresh_products():
+            clean_name = strip_supplier_artifacts(p.name)
+            _, sell_uzs = self.store.compute_unit_prices(p.price, p.currency, product=p, category=cat_norm)
+            if sell_uzs <= 0:
+                continue
+            key = (clean_name.lower(), int(sell_uzs))
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            candidates.append(
+                {
+                    "name": clean_name,
+                    "params": p.params or "",
+                    "brand": p.brand or "",
+                    "price_uzs": int(sell_uzs),
+                    "product": p,
+                }
+            )
+
+        search_queries: List[str] = []
+        if brand and codes:
+            search_queries.append(f"{brand} {codes[0]}")
+        for c in codes[:2]:
+            search_queries.append(c)
+            compact = re.sub(r"[^A-Za-z0-9]", "", c)
+            if compact and compact != c:
+                search_queries.append(compact)
+        if raw_query:
+            search_queries.append(raw_query)
+
+        seen_q = set()
+        for q in search_queries:
+            qn = q.strip().lower()
+            if not qn or qn in seen_q:
+                continue
+            seen_q.add(qn)
+            try:
+                rows = self.store.search_public(q, limit=25)
+            except Exception:
+                rows = []
+            for row in rows:
+                rname = str(row.get("name") or "").strip()
+                rprice = int(row.get("price_uzs") or 0)
+                if not rname or rprice <= 0:
+                    continue
+                key = (rname.lower(), rprice)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                candidates.append(
+                    {
+                        "name": rname,
+                        "params": "",
+                        "brand": "",
+                        "price_uzs": rprice,
+                        "product": None,
+                    }
+                )
+
+        # Build flexible token-boundary regex for each core model code
+        code_patterns: List[re.Pattern[str]] = []
+        for c in codes:
+            runs = re.findall(r"[A-Za-z]+|\d+", c.upper())
+            if not runs:
+                continue
+            pat_str = r"(?<![A-Z0-9])" + r"[- ]?".join(re.escape(r) for r in runs) + r"(?![A-Z0-9])"
+            code_patterns.append(re.compile(pat_str, re.I))
+        if not code_patterns:
+            return []
+
+        def _brand_matches(cand_name: str, cand_brand: str) -> bool:
+            if not brand_norm:
+                return True
+            hay = f"{cand_name} {cand_brand}".lower()
+            if brand_norm == "grandstream":
+                return bool(re.search(r"\bgrand\s*stream\b", hay))
+            if brand_norm == "tp-link":
+                return bool(re.search(r"\btp[- ]?link\b", hay))
+            if brand_norm == "d-link":
+                return bool(re.search(r"\bd[- ]?link\b", hay))
+            if brand_norm == "yandex":
+                return bool(re.search(r"\b(?:yandex|яндекс)\b", hay))
+            if brand_norm == "gigabyte":
+                return bool(re.search(r"\b(?:gigabyte|aorus)\b", hay))
+            return bool(re.search(r"(?<![a-zа-я0-9])" + re.escape(brand_norm) + r"(?![a-zа-я0-9])", hay))
+
+        # Distinguishing sub-model tokens (must match if present in photo, e.g. "K" in "H610M K", "S2H", "DS3H", "TI", "SUPER")
+        strict_submodels = [
+            t for t in submodels
+            if t in {"K", "H", "S", "F", "E", "A", "P", "G", "C", "R", "V", "D", "X", "S2H", "DS3H", "VDH", "TI", "SUPER", "WIFI"}
+        ]
+        soft_submodels = [t for t in submodels if t not in strict_submodels]
+
+        verified: List[Tuple[int, int, Dict[str, Any]]] = []
+        for cand in candidates:
+            cname = cand["name"]
+            cparams = cand["params"]
+            cbrand = cand["brand"]
+            full_up = f"{cname} {cparams}".upper()
+
+            if cat_norm != "accessory" and accessory_re.search(cname):
+                continue
+
+            # 1) Strict Category Guard
+            cand_cat = classify_hardware_category(cname, cparams, cbrand)
+            if cat_norm and cat_norm != "other":
+                if cand_cat != "other" and cand_cat != cat_norm:
+                    continue
+                if cand_cat == "other" and cat_norm in strict_pc_cats:
+                    continue
+
+            # 2) Strict Brand Guard
+            if not _brand_matches(cname, cbrand):
+                continue
+
+            # 3) Strict Core Model Code Match
+            matched_codes = sum(1 for pat in code_patterns if pat.search(full_up))
+            if matched_codes == 0:
+                continue
+
+            # 4) Strict DDR RAM Type Guard
+            if ram_norm:
+                cand_ddr = (
+                    "DDR5"
+                    if re.search(r"\b(?:DDR5|D5)\b", full_up)
+                    else ("DDR4" if re.search(r"\b(?:DDR4|D4)\b", full_up) else ("DDR3" if re.search(r"\b(?:DDR3|D3)\b", full_up) else ""))
+                )
+                if cand_ddr and cand_ddr != ram_norm:
+                    continue
+
+            # 5) Strict Capacity GB Guard (for GPU/RAM/SSD/Laptop)
+            if capacity_gb and cat_norm in {"gpu", "ram", "ssd", "laptop"}:
+                cand_gbs = [int(x) for x in re.findall(r"\b(\d{1,4})\s*GB\b", full_up)]
+                if cand_gbs and capacity_gb not in cand_gbs:
+                    continue
+
+            # 6) Distinguishing Sub-Model Check (e.g. H610M K must not match H610M S2H or H610M H)
+            if strict_submodels:
+                all_strict_ok = True
+                for st in strict_submodels:
+                    # Match standalone token (e.g. "H610M K", "H610M-K") or attached after M (e.g. "H610MK")
+                    st_pat = re.compile(
+                        r"(?:(?<![A-Z0-9])" + re.escape(st) + r"(?![A-Z0-9])|[HBZAX]\d{2,3}M[-]?" + re.escape(st) + r"(?![A-Z0-9]))",
+                        re.I,
+                    )
+                    if not st_pat.search(full_up):
+                        all_strict_ok = False
+                        break
+                if not all_strict_ok:
+                    continue
+
+            soft_score = sum(
+                1 for t in soft_submodels if re.search(r"(?<![A-Z0-9])" + re.escape(t) + r"(?![A-Z0-9])", full_up)
+            )
+            ddr_bonus = 1 if (ram_norm and re.search(r"\b(?:" + ram_norm + r"|D" + ram_norm[-1] + r")\b", full_up)) else 0
+            score = matched_codes * 10 + soft_score * 3 + ddr_bonus * 2
+            verified.append((score, cand["price_uzs"], cand))
+
+        if not verified:
+            return []
+
+        max_score = max(v[0] for v in verified)
+        # Keep top-scoring exact tier
+        top_tier = [v[2] for v in sorted(verified, key=lambda x: (-x[0], x[1])) if v[0] >= max_score - 2]
+
+        # Deduplicate by clean name keeping cheapest/latest
+        deduped: List[Dict[str, Any]] = []
+        seen_names = set()
+        for item in top_tier:
+            k = item["name"].lower()
+            if k not in seen_names:
+                seen_names.add(k)
+                deduped.append(item)
+        return deduped[:5]
+
+    def _format_photo_matches_reply(
+        self,
+        matches: List[Dict[str, Any]],
+        qty: int = 1,
+        detected_label: str = "",
+    ) -> str:
+        """Format verified product photo matches cleanly in UZS (never leaks cost/supplier)."""
+        q = max(1, int(qty or 1))
+        if len(matches) == 1:
+            m = matches[0]
+            price_uzs = int(m["price_uzs"])
+            price_fmt = f"{price_uzs:,}".replace(",", " ")
+            lines = [f"📦 {m['name']}"]
+            if q > 1:
+                tot_fmt = f"{price_uzs * q:,}".replace(",", " ")
+                lines.append(f"💰 Narxi: {price_fmt} so‘m ({q} dona = {tot_fmt} so‘m)")
+            else:
+                lines.append(f"💰 Narxi: {price_fmt} so‘m")
+            if m.get("product") is not None:
+                stk = self.stock.check_stock(m["product"], requested_qty=q)
+                lines.append(stk.customer_status_uz)
+            else:
+                lines.append("✅ Mavjud")
+            return "\n".join(lines)
+
+        header = f"📦 Rasmdagi mahsulot bo‘yicha mos variantlar ({detected_label}):\n" if detected_label else "📦 Rasmdagi mahsulot bo‘yicha mos variantlar:\n"
+        lines = [header]
+        for idx, m in enumerate(matches[:4], 1):
+            price_uzs = int(m["price_uzs"])
+            price_fmt = f"{price_uzs:,}".replace(",", " ")
+            if q > 1:
+                tot_fmt = f"{price_uzs * q:,}".replace(",", " ")
+                lines.append(f"{idx}. {m['name']}\n   💰 {price_fmt} so‘m ({q} dona = {tot_fmt} so‘m)")
+            else:
+                lines.append(f"{idx}. {m['name']}\n   💰 {price_fmt} so‘m")
+        return "\n".join(lines)
+
+    def _process_photo_bytes(
+        self,
+        filename: str,
+        raw_bytes: bytes,
+        ext_res: Dict[str, Any],
+        t0: float,
+        session_id: str = "",
+        customer_name: str = "",
+        caption: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Process an uploaded JPG/PNG photo:
+          1. Route to Smart Tender ONLY when image clearly contains a multi-item list (2+ explicit qty rows or Vision product_list).
+          2. Otherwise treat as a product photo:
+             a) Fast 0-token local match for clean unambiguous labels (Station Midi, crisp model stickers).
+             b) Groq Vision (qwen/qwen3.8-27b) when available & local OCR didn't yield an exact match.
+             c) Local OCR-repaired fallback (e.g. HBIOM -> H610M) strictly verified against catalog brand+category+model.
+             d) Never quote wrong-category products or dump OCR box noise into Smart Tender.
+        """
+        ocr_lines = ext_res.get("lines") or []
+        req_qty, _ = extract_quantity(caption) if caption else (1, "")
+
+        # 1) Explicit multi-row quantity list from local OCR -> Smart Tender (0 AI tokens)
+        qty_row_re = re.compile(r"^\s*\d{1,3}\s*[xх×]\s+(?=\S)|\b\d{1,3}\s*(?:шт|dona|pcs|ta)\.?\s*$", re.I)
+        qty_rows = [ln for ln in ocr_lines if qty_row_re.search(ln) and re.search(r"[a-zа-я]{3,}", ln, re.I)]
+        if len(qty_rows) >= 2:
+            tender_res = self.tender.analyze_spec(
+                "\n".join(qty_rows),
+                title=f"Hujjat hisob-kitobi: {filename}",
+                source_filename=filename,
+                save=True,
+            )
+            if session_id:
+                self.crm.record_proposal(session_id, f"Hujjat: {filename}", tender_res["total_uzs"], tender_res["items_count"])
+            ms = (time.perf_counter() - t0) * 1000.0
+            self.zero_token.log_query("smart_document", used_ai=False, provider=ext_res.get("method", "local_ocr"), latency_ms=ms, session_id=session_id)
+            return {
+                "ok": True,
+                "method": ext_res.get("method", "local_ocr"),
+                "extracted_lines": len(qty_rows),
+                "tender": tender_res,
+                "reply": self.tender.format_telegram_table(tender_res),
+            }
+
+        local_sig = extract_photo_signals_local(ocr_lines, caption=caption)
+
+        # 2) Clean Station Midi shortcut (0 AI tokens)
+        if local_sig["is_station_midi"]:
+            ms = (time.perf_counter() - t0) * 1000.0
+            self.zero_token.log_query("smart_document_photo", used_ai=False, provider="local_ocr_station", latency_ms=ms, session_id=session_id)
+            return self._lookup_station_midi()
+
+        # 3) Fast 0-token local match ONLY when local OCR extracted clean, un-repaired model code(s)
+        if local_sig["clean_codes"]:
+            clean_hits = self._match_photo_product_in_catalog(
+                brand=local_sig["brand"],
+                category=local_sig["category"],
+                model_codes=local_sig["clean_codes"],
+                submodel_tokens=local_sig["submodel_tokens"],
+                ram_type=local_sig["ram_type"],
+                capacity_gb=local_sig["capacity_gb"],
+                raw_query=f"{local_sig['brand']} {' '.join(local_sig['clean_codes'])}".strip(),
+            )
+            if len(clean_hits) == 1:
+                ms = (time.perf_counter() - t0) * 1000.0
+                self.zero_token.log_query("smart_document_photo", used_ai=False, provider=ext_res.get("method", "local_ocr"), latency_ms=ms, session_id=session_id)
+                return {
+                    "ok": True,
+                    "method": ext_res.get("method", "local_ocr"),
+                    "reply": self._format_photo_matches_reply(clean_hits, qty=req_qty),
+                }
+
+        # 4) Multimodal Groq Vision analysis (when GROQ_API_KEY is configured and AI budget allows)
+        vis: Optional[Dict[str, Any]] = None
+        can_ai, _ = self.zero_token.can_use_ai()
+        if can_ai:
+            vis = analyze_product_image_groq(raw_bytes, caption=caption)
+            if vis and vis.get("ok"):
+                ms_v = (time.perf_counter() - t0) * 1000.0
+                in_t = int(vis.get("input_tokens") or 0)
+                out_t = int(vis.get("output_tokens") or 0)
+                est_cost = (in_t * 0.80 + out_t * 4.00) / 1_000_000.0
+                self.zero_token.log_query(
+                    "smart_document_vision",
+                    used_ai=True,
+                    provider=str(vis.get("provider") or "groq_vision"),
+                    input_tokens=in_t,
+                    output_tokens=out_t,
+                    cost_usd=est_cost,
+                    latency_ms=ms_v,
+                    session_id=session_id,
+                )
+
+                img_type = vis.get("image_type")
+                if img_type == "product_list" and len(vis.get("items") or []) >= 2:
+                    items = list(vis["items"])
+                    tender_res = self.tender.analyze_spec(
+                        "\n".join(items),
+                        title=f"Hujjat hisob-kitobi: {filename}",
+                        source_filename=filename,
+                        save=True,
+                    )
+                    if session_id:
+                        self.crm.record_proposal(session_id, f"Hujjat: {filename}", tender_res["total_uzs"], tender_res["items_count"])
+                    return {
+                        "ok": True,
+                        "method": vis["provider"],
+                        "extracted_lines": len(items),
+                        "tender": tender_res,
+                        "reply": self.tender.format_telegram_table(tender_res),
+                    }
+
+                if img_type == "not_hardware":
+                    return {
+                        "ok": True,
+                        "method": vis["provider"],
+                        "reply": "Rasmda kompyuter texnikasi yoki mahsulot modeli aniqlanmadi. Mahsulot qutisi yoki model yozuvini yuboring.",
+                    }
+
+                vis_brand = str(vis.get("brand") or "").strip() or local_sig["brand"]
+                vis_cat = str(vis.get("category") or "").strip() or local_sig["category"]
+                vis_model = str(vis.get("model") or "").strip()
+                vis_variant = str(vis.get("variant") or "").strip()
+                vis_full = str(vis.get("full_name") or "").strip()
+                vis_text = str(vis.get("visible_text") or "").strip()
+                vis_conf = str(vis.get("confidence") or "medium")
+
+                # Station Midi via Vision
+                station_re = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
+                if re.search(station_re, f"{vis_model} {vis_full} {vis_text}", re.I) and not re.search(
+                    r"\b(?:мини|mini|макс|max|лайт|lite|дуо|duo)\b",
+                    f"{vis_model} {vis_full}",
+                    re.I,
+                ):
+                    return self._lookup_station_midi()
+
+                if vis_conf == "low" or not vis_model:
+                    hint = f"{vis_brand} qurilmasi. " if vis_brand else ""
+                    return {
+                        "ok": True,
+                        "method": vis["provider"],
+                        "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki quti/qurilmadagi model yozuvini yaqinroq suratga olib yuboring.",
+                    }
+
+                vis_signals = extract_photo_signals_local([vis_brand, vis_model, vis_variant, vis_full], caption=caption)
+                vis_codes = extract_model_codes_from_text(f"{vis_model} {vis_full}") or vis_signals["clean_codes"] or vis_signals["repaired_codes"]
+                vis_submodels = vis_signals["submodel_tokens"]
+                vis_ram = vis_signals["ram_type"]
+                vis_gb = vis_signals["capacity_gb"]
+
+                hits = self._match_photo_product_in_catalog(
+                    brand=vis_brand,
+                    category=vis_cat,
+                    model_codes=vis_codes,
+                    submodel_tokens=vis_submodels,
+                    ram_type=vis_ram,
+                    capacity_gb=vis_gb,
+                    raw_query=f"{vis_brand} {vis_model} {vis_variant}".strip(),
+                )
+                detected_display = vis_full or f"{vis_brand} {vis_model}".strip()
+                if hits:
+                    return {
+                        "ok": True,
+                        "method": vis["provider"],
+                        "detected_product": detected_display,
+                        "reply": self._format_photo_matches_reply(hits, qty=req_qty, detected_label=detected_display),
+                    }
+
+                # Product clearly read from photo, but exact model is not in catalog (never quote wrong products!)
+                if session_id and detected_display:
+                    self.demand.record_missing_product(
+                        query=detected_display,
+                        telegram_id=session_id,
+                        customer_name=customer_name,
+                        notify_consent=False,
+                    )
+                return {
+                    "ok": True,
+                    "method": vis["provider"],
+                    "detected_product": detected_display,
+                    "reply": f"📦 Rasmda aniqlandi: {detected_display}\nKatalogda ushbu aniq model topilmadi. Boshqa o‘xshash variant kerak bo‘lsa yozing.",
+                }
+
+        # 5) Offline / Vision-unavailable fallback: try local OCR signals including repaired motherboard chipsets (strict catalog verification!)
+        all_local_codes = list(local_sig["clean_codes"]) + [c for c in local_sig["repaired_codes"] if c not in local_sig["clean_codes"]]
+        if all_local_codes:
+            local_hits = self._match_photo_product_in_catalog(
+                brand=local_sig["brand"],
+                category=local_sig["category"],
+                model_codes=all_local_codes,
+                submodel_tokens=local_sig["submodel_tokens"],
+                ram_type=local_sig["ram_type"],
+                capacity_gb=local_sig["capacity_gb"],
+                raw_query=f"{local_sig['brand']} {' '.join(all_local_codes)}".strip(),
+            )
+            if local_hits:
+                ms = (time.perf_counter() - t0) * 1000.0
+                self.zero_token.log_query("smart_document_photo", used_ai=False, provider=ext_res.get("method", "local_ocr"), latency_ms=ms, session_id=session_id)
+                detected_lbl = f"{local_sig['brand']} {all_local_codes[0]}".strip()
+                return {
+                    "ok": True,
+                    "method": ext_res.get("method", "local_ocr"),
+                    "reply": self._format_photo_matches_reply(local_hits, qty=req_qty, detected_label=detected_lbl),
+                }
+
+        if not ocr_lines:
+            return {
+                "ok": False,
+                "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing.",
+            }
+
+        cat_noun = "ona platasi" if local_sig["category"] == "mb" else "qurilmasi"
+        hint = f"{local_sig['brand']} {cat_noun}. " if local_sig["brand"] else ""
+        return {
+            "ok": True,
+            "method": ext_res.get("method", "local_ocr"),
+            "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki quti/qurilmadagi model yozuvini yaqinroq suratga olib yuboring.",
+        }
+
     def process_document_bytes(
         self,
         filename: str,
         raw_bytes: bytes,
         session_id: str = "",
         customer_name: str = "",
+        caption: str = "",
     ) -> Dict[str, Any]:
-        """Process uploaded JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT locally -> Smart Tender quote in so'm."""
+        """Process uploaded JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT -> Product Photo match or Smart Tender quote in so'm."""
         t0 = time.perf_counter()
+        sec_ok, sec_ext, sec_err = validate_document_security(filename, raw_bytes)
+        if not sec_ok:
+            return {"ok": False, "error": sec_err}
+
         ext_res = extract_text_local(filename, raw_bytes)
+        if sec_ext in {"jpg", "jpeg", "png"}:
+            # Even if local OCR fails (e.g. Tesseract missing/timeout), still allow Groq Vision to inspect the photo!
+            if not ext_res.get("ok"):
+                ext_res = {"ok": True, "ext": sec_ext, "method": "ocr_unavailable", "text": "", "lines": []}
+            return self._process_photo_bytes(
+                filename=filename,
+                raw_bytes=raw_bytes,
+                ext_res=ext_res,
+                t0=t0,
+                session_id=session_id,
+                customer_name=customer_name,
+                caption=caption,
+            )
+
         if not ext_res.get("ok"):
             return {"ok": False, "error": ext_res.get("error", "Faylni o'qib bo'lmadi")}
 
         cand_lines = extract_hardware_candidate_lines(ext_res["lines"])
-        if ext_res.get("ext") in {"jpg", "jpeg", "png"}:
-            label = " ".join(ext_res["lines"]).strip()
-            if not cand_lines:
-                return {"ok": False, "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing."}
-
-            # A short packaging label may be repeated on several boxes.
-            station = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
-            if len(label) < 160 and re.search(station, label, re.I) and not re.search(r"\b(?:мини|mini|макс|max|лайт|lite|дуо|duo)\b", label, re.I):
-                title = "Yandex Station Midi (Яндекс Станция Миди)"
-                for query in ("yandex station midi", "яндекс станция миди", "станция миди"):
-                    hits = [row for row in self.store.search_public(query, limit=10)
-                            if re.search(station, row["name"], re.I)
-                            and not re.search(r"\b(?:чехол|подставка|крепление|кабель|case|stand|adapter|адаптер)\b", row["name"], re.I)]
-                    if len(hits) == 1:
-                        return {"ok": True, "reply": f"🔊 {hits[0]['name']}\nNarxi: {hits[0]['price_uzs']:,} so‘m".replace(",", " ")}
-                    if hits:
-                        return {"ok": True, "reply": f"🔊 {title}\nAniq variantni topish uchun qutidagi model kodini yuboring."}
-                return {"ok": True, "reply": f"🔊 {title}\nKatalogda aniq mos narx topilmadi."}
-
-            # Only route photos to tender analysis when multiple rows have explicit quantities.
-            qty = re.compile(r"^\s*\d{1,3}\s*[xх×]\s+(?=\S)|\b\d{1,3}\s*(?:шт|dona|pcs|ta)\.?\s*$", re.I)
-            rows = [line for line in cand_lines if qty.search(line) and re.search(r"[a-zа-я]{3,}", line, re.I)]
-            if len(rows) >= 2:
-                cand_lines = rows
-            else:
-                # Ignore keypad digits, dates and display captions. Never quote fuzzy matches.
-                grandstream = bool(re.search(r"\bgrand\s*stream\b", label, re.I))
-                codes = set(re.findall(r"\b(?:[A-Z]{2,6}-?|(?:GXP|GRP|GXV|DP|WP) )\d{3,6}[A-Z]{0,3}\b", label.upper()))
-                if len(codes) == 1:
-                    code = codes.pop()
-                    prefix, suffix = re.fullmatch(r"([A-Z]+)[- ]?(\d+[A-Z]*)", code).groups()
-                    pattern = re.compile(r"\b" + prefix + r"[- ]?" + suffix + r"\b", re.I)
-                    hits = [row for row in self.store.search_public(prefix + suffix, limit=10)
-                            if pattern.search(row["name"])
-                            and (not grandstream or re.search(r"grand\s*stream", row["name"], re.I))
-                            and not re.search(r"\b(?:adapter|адаптер|case|кабель|cable|stand|чехол|крепление)\b", row["name"], re.I)]
-                    if len(hits) == 1 and hits[0].get("price_uzs", 0) > 0:
-                        price = f"{hits[0]['price_uzs']:,}".replace(",", " ")
-                        return {"ok": True, "reply": f"{hits[0]['name']}\nNarxi: {price} so‘m"}
-                hint = "Grandstream qurilmasi. " if grandstream else ""
-                return {"ok": True, "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki qurilma tagidagi Model yozuvini yaqinroq suratga olib yuboring."}
         if not cand_lines:
             return {
                 "ok": False,
