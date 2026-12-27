@@ -336,8 +336,10 @@ class AIDelcomV6Engine:
         cand_lines = extract_hardware_candidate_lines(ext_res["lines"])
         if ext_res.get("ext") in {"jpg", "jpeg", "png"}:
             label = " ".join(ext_res["lines"]).strip()
-            if not cand_lines:
-                return {"ok": False, "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing."}
+            from .parts_photo import parts_reply
+            parts = parts_reply(ext_res["lines"])
+            if not cand_lines and not parts:
+                return {"try_handwriting": True, "ok": False, "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing."}
 
             # A short packaging label may be repeated on several boxes.
             station = r"(?:станция|station|stansiya)\s*[-–]?\s*(?:миди|midi)\b"
@@ -359,6 +361,8 @@ class AIDelcomV6Engine:
             if len(rows) >= 2:
                 cand_lines = rows
             else:
+                if parts:
+                    return {"ok": True, "reply": parts, "try_handwriting": True}
                 # Ignore keypad digits, dates and display captions. Never quote fuzzy matches.
                 grandstream = bool(re.search(r"\bgrand\s*stream\b", label, re.I))
                 codes = set(re.findall(r"\b(?:[A-Z]{2,6}-?|(?:GXP|GRP|GXV|DP|WP) )\d{3,6}[A-Z]{0,3}\b", label.upper()))
@@ -374,7 +378,7 @@ class AIDelcomV6Engine:
                         price = f"{hits[0]['price_uzs']:,}".replace(",", " ")
                         return {"ok": True, "reply": f"{hits[0]['name']}\nNarxi: {price} so‘m"}
                 hint = "Grandstream qurilmasi. " if grandstream else ""
-                return {"ok": True, "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki qurilma tagidagi Model yozuvini yaqinroq suratga olib yuboring."}
+                return {"try_handwriting": True, "ok": True, "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki qurilma tagidagi Model yozuvini yaqinroq suratga olib yuboring."}
         if not cand_lines:
             return {
                 "ok": False,

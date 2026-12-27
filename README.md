@@ -96,3 +96,11 @@ Telegram shaxsiy chat, Business va bot orqali kelgan ovozli xabarlar avtomatik m
 - **Railway Variables:** `GROQ_API_KEY` ni qo'shing (Groq console'dan olinadi). Kalitni GitHub'ga yoki loglarga yozmang. Qo'shimcha sozlamalar: `WHISPER_MODEL=tiny`, `VOICE_MAX_RAM_MB=550`, `VOICE_LANGUAGE` (bo'sh qoldirsangiz til avtomatik aniqlanadi).
 - **Holatni tekshirish:** `GET /health` javobidagi `voice_status` (`ready`, `backends`, `groq_configured`, `local_installed`).
 - **Xavfsizlik:** Botda avto-javob o'chirilgan bo'lsa, shaxsiy chatlardagi ovozli xabarlar qayta ishlanmaydi. Vaqtinchalik audio fayllar avtomatik o'chiriladi.
+
+### Telegram PC parts photos
+
+For uncaptioned photos, local OCR checks for multiple component categories.
+To enable Gemini handwriting recognition, set AIDELCOM_PHOTO_VISION=1
+and GEMINI_API_KEY, then restart. This sends a resized copy of unresolved
+photos (including local parts list guesses) to Google and can incur API charges.
+Leave the flag unset for local-only processing.

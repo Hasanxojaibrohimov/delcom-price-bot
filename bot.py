@@ -20,6 +20,7 @@ Live data sources (delta-synced with SHA-256 file hash & Telegram last_post_id c
 from __future__ import annotations
 
 import asyncio
+from v6.parts_photo import read_handwriting
 import base64
 import glob
 import io
@@ -3339,6 +3340,10 @@ async def main() -> None:
                 raw_doc = await event.download_media(bytes)
                 if raw_doc:
                     doc_res = v6_engine.process_document_bytes(fname, raw_doc, session_id=sid, customer_name=cust_name)
+                    if doc_res.get("try_handwriting"):
+                        parts = await read_handwriting(raw_doc)
+                        if parts:
+                            doc_res = {"ok": True, "reply": parts}
                     if doc_res.get("ok") and doc_res.get("reply"):
                         last_bot_reply[chat_id] = time.time()
                         await _safe_reply(event, str(doc_res["reply"])[:4000], is_saved=False)
