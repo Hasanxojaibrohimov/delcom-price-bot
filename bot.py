@@ -1537,7 +1537,11 @@ def run_search_health_probe() -> Dict[str, Any]:
     }
 
 
-async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_telegram: bool = False) -> Dict[str, Any]:
+async def run_v6_live_selftest(
+    client: Optional[TelegramClient] = None,
+    send_telegram: bool = False,
+    test_card_query: str = "",
+) -> Dict[str, Any]:
     """
     Execute real end-to-end V6 verification against the live catalog (0 AI tokens, zero DB pollution)
     including all 6 TP-Link 840 equivalence checks, not-found fallback, and live Telegram delivery.
