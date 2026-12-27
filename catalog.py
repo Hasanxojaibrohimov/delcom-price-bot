@@ -2333,6 +2333,13 @@ class CatalogStore:
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
 
+        rows = [line.strip() for line in text.splitlines() if line.strip()]
+        bullets = [re.fullmatch(r"(?:[•●▪*–-]|\d+[.)])\s*(.+)", row) for row in rows]
+        if len(rows) >= 2 and all(bullets):
+            items = [m.group(1).strip() for m in bullets if m]
+            if all(re.search(r"[^\W\d_]", item) for item in items) and re.search(r"\d", text):
+                return _finalize(self._quote_product_list(items), query_type="product_list")
+
         from ai_router import SmartModelRouter
         from pc_builder import (
             MAX_BUDGET_USD,
@@ -2796,37 +2803,16 @@ class CatalogStore:
 
         if not matches:
             if reply_on_no_match:
-                alts = self.find_smart_alternatives(
-                    stripped_qty_text,
-                    category_hint=cat_hint or str(alias_info.get("category") or ""),
-                    brand_hint=str(alias_info.get("brand") or ""),
-                    model_digits=str(alias_info.get("model_digits") or ""),
-                    limit=4,
-                )
-                canon_lbl = str(alias_info.get("canonical_label") or "")
-                nf_reply = self.format_not_found_reply(text, alts, canonical_label=canon_lbl)
                 nf_payload: Dict[str, object] = {
                     "should_reply": True,
-                    "reason": "not_found_with_alternatives" if alts else "not_found_reply",
+                    "reason": "not_found_reply",
                     "not_found": True,
-                    "canonical_target": canon_lbl or cleaned_corr,
+                    "canonical_target": alias_info.get("canonical_label") or cleaned_corr,
                     "matches_count": 0,
-                    "alternatives_count": len(alts),
-                    "alternatives": [
-                        {
-                            "name": strip_supplier_artifacts(a.name),
-                            "price_uzs": self.compute_unit_prices(a.price, a.currency, product=a, category=cat_hint or "")[1],
-                        }
-                        for a in alts
-                    ],
-                    "reply": nf_reply,
+                    "alternatives_count": 0,
+                    "alternatives": [],
+                    "reply": self.format_not_found_reply(text, []),
                 }
-                if include_admin and alts:
-                    nf_payload["admin_reply"] = self._format_admin_items(
-                        [(1, a) for a in alts],
-                        title=f"Topilmadi ({canon_lbl or text[:40]}) — Yaqin muqobillar",
-                        category=cat_hint or "",
-                    )
                 return _finalize(
                     nf_payload,
                     query_type="not_found_fallback",
@@ -3615,35 +3601,34 @@ class CatalogStore:
         alternatives: List[Product],
         canonical_label: str = "",
     ) -> str:
-        """
-        Format a polite, strictly UZS-only customer response when an exact product is not found.
-        Never exposes supplier names or USD prices, uses 0 AI tokens.
-        """
-        target = (canonical_label or raw_query or "").strip()
-        if alternatives:
-            lines: List[str] = [
-                "Assalomu alaykum!\n",
-                f"Hozirda «{target}» omborda mavjud emas.\n",
-                "🔄 Hozir mavjud eng yaqin va arzon variantlar (so'mda):",
-            ]
-            for idx, p in enumerate(alternatives[:4], 1):
-                clean = strip_supplier_artifacts(p.name)
-                _, sell_uzs = self.compute_unit_prices(p.price, p.currency, product=p)
-                lines.append(f"{idx}. {clean}")
-                lines.append(f"   💰 Narxi: {format_int(sell_uzs)} so'm  |  ✅ Mavjud")
-            lines.append(
-                "\nAgar aynan so'ralgan model kerak bo'lsa, buyurtma asosida yetkazib berishimiz mumkin. "
-                "Qaysi biri qiziqtirsa raqamini (1–" + str(len(alternatives[:4])) + ") yuboring.\n\nDELCOM"
-            )
-            return "\n".join(lines)
+        target = (raw_query or canonical_label).strip()
+        return f"Assalomu alaykum!\n\n«{target}» katalogda topilmadi."
 
-        return (
-            "Assalomu alaykum!\n\n"
-            f"Hozirda «{target}» bazamizda topilmadi yoki vaqtincha mavjud emas.\n"
-            "So'rovingiz qayd etildi — menejerimiz tekshirib, mavjudligi va narxi (so'mda) bo'yicha tez orada javob beradi.\n\n"
-            "Boshqa model nomi yoki parametrlarini yozsangiz, darhol hisoblab beraman.\n\n"
-            "DELCOM"
-        )
+    def _quote_product_list(self, items: List[str]) -> Dict[str, object]:
+        def terms(value: str) -> set:
+            value = value.casefold().replace("×", "x").replace("х", "x")
+            value = re.sub(r"(\d)\s*x\s*(?=\d)", r"\1x", value)
+            value = re.sub(r"(\d)\s+(gb|tb|hz|mhz)\b", r"\1\2", value)
+            return set(re.findall(r"[^\W_]+", value))
+
+        products = [(p, terms(" ".join([p.brand, p.model, p.name, p.params])))
+                    for p in self.fresh_products()]
+        lines = ["Assalomu alaykum!", ""]
+        found = 0
+        for i, item in enumerate(items, 1):
+            required = terms(item)
+            matches = [p for p, fields in products if required and required <= fields]
+            if matches:
+                price = min(self.compute_unit_prices(p.price, p.currency, product=p)[1]
+                            for p in matches)
+                result = f"{format_int(price)} so'm"
+                found += 1
+            else:
+                result = "Aniq mos mahsulot topilmadi"
+            lines.append(f"{i}. {item} — {result}")
+        return {"should_reply": True, "reason": "product_list", "matches_count": found,
+                "not_found": not found, "alternatives": [], "alternatives_count": 0,
+                "reply": "\n".join(lines)}
 
     def prefilter_candidates(self, query: str, limit: int = 8) -> List[Dict[str, Any]]:
         """
