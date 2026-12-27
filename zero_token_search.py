@@ -162,14 +162,14 @@ def format_product_caption(
 
       • Asosiy texnik parametrlar: ...
       • Narxi: ... so'm (or unit + qty total when qty > 1)
-      • Mavjudligi: ...
+      • Mavjudligi: ...  (ONLY included when stock availability is confirmed or explicitly out of stock!)
 
       DELCOM
-    Strictly UZS only, zero supplier leaks!
+    Strictly UZS only, zero unconfirmed warranty/availability claims, zero supplier leaks!
     """
     name = product.get("display_name") or product.get("model") or "Mahsulot"
     specs = product.get("specs") or []
-    specs_str = " • ".join(specs[:5]) if specs else (product.get("category_label") or "Original mahsulot")
+    specs_str = " • ".join(specs[:5]) if specs else (product.get("category_label") or "")
     price_uzs = int(live_price_uzs if live_price_uzs is not None else product.get("price_uzs") or 0)
     q = max(1, int(qty or 1))
     if price_uzs > 0:
@@ -179,7 +179,14 @@ def format_product_caption(
             price_str = f"{format_int(price_uzs)} so'm"
     else:
         price_str = "Aniqlashtiriladi"
-    stock_str = product.get("stock_status") or ("Mavjud (tasdiqlangan)" if product.get("in_stock", True) else "Hozirda mavjud emas")
+
+    raw_stock = str(product.get("stock_status") or "").strip()
+    in_stock_flag = bool(product.get("in_stock", True))
+    if not in_stock_flag:
+        stock_str = raw_stock or "Hozirda mavjud emas"
+    else:
+        # Only display availability when explicitly confirmed (e.g. numeric count from supplier)
+        stock_str = raw_stock if raw_stock else ""
 
     if include_full_specs:
         full_specs = product.get("full_specs") or []
@@ -190,29 +197,34 @@ def format_product_caption(
         elif specs:
             for sp in specs[:10]:
                 spec_lines.append(f"  - {sp}")
-        else:
+        elif specs_str:
             spec_lines.append(f"  - {specs_str}")
-        return (
+        body = (
             f"📋 {name} — Parametrlar\n\n"
             + "\n".join(spec_lines)
-            + f"\n\n• Narxi: {price_str}\n"
-            + f"• Mavjudligi: {stock_str}\n\n"
-            + "DELCOM"
+            + f"\n\n• Narxi: {price_str}"
         )
+        if stock_str:
+            body += f"\n• Mavjudligi: {stock_str}"
+        return body + "\n\nDELCOM"
 
-    return (
-        f"{name}\n\n"
-        f"• Asosiy texnik parametrlar: {specs_str}\n"
-        f"• Narxi: {price_str}\n"
-        f"• Mavjudligi: {stock_str}\n\n"
-        f"DELCOM"
-    )
+    lines = [name, ""]
+    if specs_str:
+        lines.append(f"• Asosiy texnik parametrlar: {specs_str}")
+    lines.append(f"• Narxi: {price_str}")
+    if stock_str:
+        lines.append(f"• Mavjudligi: {stock_str}")
+    lines.append("")
+    lines.append("DELCOM")
+    return "\n".join(lines)
 
 
 def format_full_specs_message(product: Dict[str, Any], live_price_uzs: Optional[int] = None) -> str:
     name = product.get("display_name") or "Mahsulot"
     price_uzs = int(live_price_uzs if live_price_uzs is not None else product.get("price_uzs") or 0)
-    stock_str = product.get("stock_status") or "Mavjud (tasdiqlangan)"
+    raw_stock = str(product.get("stock_status") or "").strip()
+    in_stock_flag = bool(product.get("in_stock", True))
+    stock_str = raw_stock if (raw_stock or in_stock_flag) else "Hozirda mavjud emas"
     lines = [f"📋 {name} — To'liq parametrlar\n"]
     full_specs = product.get("full_specs") or []
     if full_specs:
@@ -222,7 +234,8 @@ def format_full_specs_message(product: Dict[str, Any], live_price_uzs: Optional[
         for sp in product.get("specs") or []:
             lines.append(f"• {sp}")
     lines.append(f"\n💰 Amaldagi narxi: {format_int(price_uzs)} so'm")
-    lines.append(f"📦 Mavjudligi: {stock_str}")
+    if stock_str:
+        lines.append(f"📦 Mavjudligi: {stock_str}")
     lines.append("\nDELCOM")
     return "\n".join(lines)
 
@@ -233,7 +246,11 @@ def format_analogs_message(base: Dict[str, Any], analogs: List[Dict[str, Any]]) 
     lines = [f"🔄 {base.get('display_name')} — O'xshash analoglar:\n"]
     for idx, a in enumerate(analogs, 1):
         lines.append(f"{idx}. {a['display_name']}")
-        lines.append(f"   💰 {format_int(a['price_uzs'])} so'm  |  {a.get('stock_status', 'Mavjud')}")
+        stk = str(a.get("stock_status") or "").strip()
+        if stk:
+            lines.append(f"   💰 {format_int(a['price_uzs'])} so'm  |  {stk}")
+        else:
+            lines.append(f"   💰 {format_int(a['price_uzs'])} so'm")
     lines.append("\nQaysi biri qiziqtirsa raqamini (1–" + str(len(analogs)) + ") yozing yoki tugmani bosing.\n\nDELCOM")
     return "\n".join(lines)
 

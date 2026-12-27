@@ -56,12 +56,15 @@ CATEGORY_LABELS_UZ: Dict[str, str] = {
     "headset": "Quloqchin",
     "chair": "O'yin kreslosi",
     "laptop": "Noutbuk",
+    "monoblok": "Monoblok (AIO)",
+    "desktop": "Kompyuter (PC)",
     "router": "Wi-Fi Router",
     "network": "Tarmoq qurilmasi",
     "printer": "Printer / MFU",
     "ups": "UPS / IBP",
     "speaker": "Akustika",
     "webcam": "Veb-kamera",
+    "accessory": "Aksessuar",
     "other": "Kompyuter jihozi",
 }
 
@@ -121,6 +124,25 @@ _PRINTER_RE = re.compile(r"\b(принтер|printer|мфу|mfu|сканер|sca
 _UPS_RE = re.compile(r"\b(ups|ибп|источник\s+бесперебойного|стабилизатор)\b", re.I)
 _SPEAKER_RE = re.compile(r"\b(колонк|акустич|speaker|сабвуфер|soundbar|edifier|fenda|sven|microlab)\b", re.I)
 _WEBCAM_RE = re.compile(r"\b(веб-?камер|webcam|web\s*cam)\b", re.I)
+_MONOBLOK_RE = re.compile(
+    r"(моноблок|\bmonoblok\b|\baio\b(?!\s*(?:120|240|280|360|420)\b)|\ball[- ]in[- ]one\b|"
+    r"\bideacentre\b|\bthinkcentre\s+neo\s+\d+a\b|\bproone\b|\beliteone\b|"
+    r"\bomnistudio\b|\bprostudio\b|\belitestudio\b|\bimac\b|\byoga\s+(?:aio\s+)?(?:27|32)[a-z0-9]*\b|"
+    r"\bhp\s+(?:22|24|27)-c[a-z]\d+|\bacer\s+aspire\s+c2\d|\blenovo\s+[av]10[05]\b)",
+    re.I,
+)
+_DESKTOP_PC_RE = re.compile(
+    r"(\bmini\s*pc\b|\bmini\s*tower\b|\bpro\s+mini\b|\bdesktop\b(?!\s+monitor\b)|готовый\s+pc|"
+    r"\bexpertcenter\b|\boptiplex\b|\beliteboard\b|\bprodesk\b|\belitedesk\b|"
+    r"\bthinkcentre\b|\bthinkstation\b|\bmac\s+mini\b|\bmac\s+studio\b|\bmac\s+pro\b)",
+    re.I,
+)
+_ACCESSORY_RE = re.compile(
+    r"(рюкзак\w*|сумк\w*|\bbackpack\b|\bbag\b|\bsleeve\b|коврик|\bmouse\s*pad\b|\bmousepad\b|"
+    r"кронштейн|подставк|держател|креплени|\benclosure\b|бокс\s+для|карман\s+для|"
+    r"термопаст|thermal\s+paste|кабел|переходник|адаптер|\bhub\b|хаб)",
+    re.I,
+)
 
 
 @dataclass
@@ -164,23 +186,36 @@ def detect_brand(name: str, fallback: str = "") -> str:
 
 def refine_category(name: str, params: str = "", brand: str = "") -> str:
     from catalog import is_router_product
+    from miniapp_db import sanitize_supplier_category_params
 
-    base = classify_product(name, params, brand)
+    safe_params, _ = sanitize_supplier_category_params(name, params, brand)
+    base = classify_product(name, safe_params, brand)
     if base != "other":
         return base
-    txt = f"{name} {params}".strip()
-    if is_router_product(txt):
-        return "router"
-    if _NETWORK_RE.search(txt):
-        return "network"
-    if _PRINTER_RE.search(txt):
-        return "printer"
-    if _UPS_RE.search(txt):
-        return "ups"
-    if _SPEAKER_RE.search(txt):
-        return "speaker"
-    if _WEBCAM_RE.search(txt):
-        return "webcam"
+    # Prioritize product name over supplier params when refining secondary categories
+    name_txt = str(name or "").strip()
+    txt = f"{name_txt} {safe_params}".strip()
+    for probe in (name_txt, txt):
+        if not probe:
+            continue
+        if _MONOBLOK_RE.search(probe):
+            return "monoblok"
+        if _DESKTOP_PC_RE.search(probe):
+            return "desktop"
+        if is_router_product(probe):
+            return "router"
+        if _NETWORK_RE.search(probe):
+            return "network"
+        if _PRINTER_RE.search(probe):
+            return "printer"
+        if _UPS_RE.search(probe):
+            return "ups"
+        if _SPEAKER_RE.search(probe):
+            return "speaker"
+        if _WEBCAM_RE.search(probe):
+            return "webcam"
+        if _ACCESSORY_RE.search(probe):
+            return "accessory"
     return "other"
 
 
@@ -479,27 +514,60 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
 
     # --- Monitor ---
     elif category == "monitor":
-        m_inch = re.search(r"\b(19|21\.5|22|23\.8|24|24\.5|27|28|29|31\.5|32|34|38|49)\s*[\"”'дюйм]?", low)
+        m_inch = re.search(
+            r"\b(13\.3|14|15\.6|16|17\.3|19|21\.5|22|23\.8|24|24\.5|25|27|28|29|31\.5|32|34|38|49)\s*(?:[\"”']|inch|дюйм)?\b",
+            low,
+        )
         if m_inch:
-            add(f"Ekran: {m_inch.group(1)}\" dyuym", "Diagonal", f"{m_inch.group(1)}\"")
-        m_hz = re.search(r"(\d{2,3})\s*hz", low)
-        if m_hz:
-            add(f"Yangilanish: {m_hz.group(1)} Hz", "Yangilanish chastotasi", f"{m_hz.group(1)} Hz")
-        for panel in ("OLED", "Mini-LED", "Fast IPS", "IPS", "VA", "TN"):
-            if panel.lower() in low:
-                add(f"Matritsa: {panel}", "Matritsa turi", panel)
+            inch_val = f"{m_inch.group(1)}”"
+            add(inch_val, "Diagonal", inch_val)
+        for panel in ("QD-OLED", "OLED", "Mini-LED", "Fast IPS", "IPS", "VA", "TN"):
+            if re.search(rf"\b{re.escape(panel.lower())}\b", low):
+                add(panel, "Matritsa turi", panel)
                 break
+        m_hz = re.search(r"\b(\d{2,3})\s*hz\b", low)
+        if m_hz:
+            hz_val = f"{m_hz.group(1)} Hz"
+            add(hz_val, "Yangilanish chastotasi", hz_val)
+        m_ms = re.search(r"\b(\d+(?:[.,]\d+)?)\s*(?:ms|mc|мс)\b", low)
+        if m_ms:
+            ms_val = f"{m_ms.group(1).replace(',', '.')} ms"
+            add(ms_val, "Javob vaqti", ms_val)
         for res_pat, res_lbl in [
-            (r"4k|uhd|3840", "4K UHD (3840×2160)"),
-            (r"wqhd|3440", "UWQHD (3440×1440)"),
-            (r"2k|qhd|2560", "2K QHD (2560×1440)"),
-            (r"fhd|1920|full\s*hd", "Full HD (1920×1080)"),
+            (r"4k|uhd|3840\s*[x×]\s*2160", "4K UHD 3840×2160"),
+            (r"uwqhd|3440\s*[x×]\s*1440", "UWQHD 3440×1440"),
+            (r"wqhd", "WQHD 3440×1440" if "3440" in low else "QHD 2560×1440"),
+            (r"qhd|2560\s*[x×]\s*1440|2k\b", "QHD 2560×1440"),
+            (r"wqxga|2520\s*[x×]\s*1600", "WQXGA 2520×1600"),
+            (r"fhd|1920\s*[x×]\s*1080|full\s*hd", "FHD 1920×1080"),
         ]:
             if re.search(res_pat, low):
                 add(res_lbl, "Ruxsat (Resolution)", res_lbl)
                 break
         if "curved" in low or "изогнут" in low:
-            add("Qayrilma ekran (Curved)", "Ekran shakli", "Curved")
+            add("Curved", "Ekran shakli", "Curved")
+        ports: List[str] = []
+        if "hdmi" in low:
+            ports.append("HDMI")
+        if re.search(r"display\s*port|\bdp\b", low):
+            ports.append("DisplayPort")
+        if re.search(r"type-?c|usb-?c", low):
+            ports.append("USB-C")
+        if "usb hub" in low:
+            ports.append("USB hub")
+        if "audio" in low:
+            ports.append("Audio")
+        if re.search(r"\bvga\b", low):
+            ports.append("VGA")
+        if ports:
+            full.append(("Portlar", ", ".join(ports)))
+        syncs: List[str] = []
+        if "g-sync" in low or "gsync" in low:
+            syncs.append("NVIDIA G-SYNC")
+        if "freesync" in low:
+            syncs.append("AMD FreeSync")
+        if syncs:
+            full.append(("Sinxronizatsiya", ", ".join(syncs)))
 
     # --- PSU ---
     elif category == "psu":
@@ -582,8 +650,8 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
         if "rgb" in low:
             add("RGB yoritish", "Yoritish", "RGB")
 
-    elif category == "laptop":
-        m_cpu = re.search(r"(core\s+ultra\s+\d|core\s+i[3579][-\s]\d{4,5}[a-z]*|ryzen\s+[3579]\s*\d{4}[a-z]*|m[1234]\s*(?:pro|max)?|celeron|pentium)", low)
+    elif category in ("laptop", "monoblok", "desktop"):
+        m_cpu = re.search(r"(core\s+ultra\s+\d|core\s+i[3579][-\s]\d{4,5}[a-z]*|core\s+[357][-\s]\d{3}[a-z]*|ryzen\s+(?:ai\s+)?[3579]\s*[-\s]?\d{3,4}[a-z]*|m[1234]\s*(?:pro|max)?|intel\s+n\d{3}|celeron|pentium)", low)
         if m_cpu:
             add(f"CPU: {m_cpu.group(1).upper()}", "Protsessor", m_cpu.group(1).upper())
         m_ram = re.search(r"\b(4|8|12|16|24|32|64)\s*gb\b", low)
@@ -596,9 +664,10 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
         m_gpu = re.search(r"(rtx\s*\d{4}(?:\s*ti)?|gtx\s*\d{4}|radeon\s+rx\s*\d{4})", low)
         if m_gpu:
             add(f"GPU: {m_gpu.group(1).upper()}", "Videokarta", m_gpu.group(1).upper())
-        m_scr = re.search(r"\b(13\.3|13\.6|14(?:\.0)?|15\.6|16(?:\.0)?|17\.3|18(?:\.0)?)\s*[\"”']", low)
+        m_scr = re.search(r"\b(13\.3|13\.6|14(?:\.0)?|15\.6|16(?:\.0)?|17\.3|18(?:\.0)?|21\.5|23[.,]8|24|27|31[.,]5|32)\s*[\"”']", low)
         if m_scr:
-            add(f"Ekran: {m_scr.group(1)}\"", "Ekran", f"{m_scr.group(1)}\"")
+            scr = m_scr.group(1).replace(",", ".")
+            add(f"Ekran: {scr}”", "Ekran", f"{scr}”")
 
     elif category == "printer":
         if "laser" in low or "лазер" in low:
@@ -623,7 +692,7 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
             add(f"Aktiv quvvat: {m_w.group(1)} Vt", "Aktiv quvvat", f"{m_w.group(1)}W")
         add("Avtomatik kuchlanish himoyasi (AVR)", "Himoya", "AVR + batareya zaxirasi")
 
-    # Common color & warranty/authenticity attributes to ensure 3-5 helpful bullets
+    # Color attribute (only if room remains in 5 bullets and not already full)
     color = extract_color(txt)
     color_uz = {
         "black": "Qora rang (Black)",
@@ -648,27 +717,29 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
                 if len(bullets) >= 4:
                     break
 
-    # Ensure minimum 3 clean retail facts (factual, never fabricated specs!)
-    if len(bullets) < 3 and brand:
-        add(f"Original {brand} mahsuloti", "Sifat", f"Original {brand}")
-    if len(bullets) < 3:
-        add(f"Kategoriya: {cat_lbl}")
-    if len(bullets) < 3:
-        add("Rasmiy kafolat bilan", "Kafolat", "DELCOM do'kon kafolati")
+    # NEVER fabricate unconfirmed warranty or availability claims!
+    if not bullets:
+        if brand:
+            add(f"{brand} {cat_lbl}")
+        else:
+            add(cat_lbl)
 
     return bullets[:5], full
 
 
 def build_product_signature(name: str, params: str = "", brand_hint: str = "") -> ProductSignature:
+    from miniapp_db import sanitize_supplier_category_params
+
     display = clean_display_name(name)
     brand = detect_brand(display, fallback=brand_hint)
-    category = refine_category(display, params, brand)
+    safe_params, _ = sanitize_supplier_category_params(display, params, brand)
+    category = refine_category(display, safe_params, brand)
     cat_label = CATEGORY_LABELS_UZ.get(category, "Kompyuter jihozi")
     canonical_key, canonical_id = build_canonical_key(display, brand=brand, category=category)
     model_tokens = extract_model_tokens(display, brand=brand)
     modifiers = extract_modifiers(display)
     color = extract_color(display)
-    short_specs, full_specs = extract_retail_specs(display, category, params=params, brand=brand)
+    short_specs, full_specs = extract_retail_specs(display, category, params=safe_params, brand=brand)
 
     # Build concise model string (strip leading generic words if brand is present)
     model = display

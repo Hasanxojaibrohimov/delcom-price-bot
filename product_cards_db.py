@@ -234,15 +234,24 @@ class ProductCardsDB:
 
         new_count = 0
         updated_count = 0
+        categories_fixed = 0
+        cards_invalidated = 0
         with self._conn() as conn:
-            existing_keys = {
-                row["canonical_key"]: row["product_id"]
-                for row in conn.execute("SELECT canonical_key, product_id FROM product_cards").fetchall()
+            existing_rows = {
+                row["canonical_key"]: dict(row)
+                for row in conn.execute(
+                    "SELECT product_id, canonical_key, display_name, category, category_label, "
+                    "specs_json, full_specs_json, card_path, image_verified, original_image_url "
+                    "FROM product_cards"
+                ).fetchall()
             }
             for ckey, entry in grouped.items():
                 sig = entry["sig"]
                 suppliers_json = json.dumps(entry["suppliers"], ensure_ascii=False)
-                if ckey not in existing_keys:
+                specs_json = json.dumps(sig.short_specs, ensure_ascii=False)
+                full_specs_json = json.dumps(sig.full_specs, ensure_ascii=False)
+                tokens_json = json.dumps(sig.model_tokens, ensure_ascii=False)
+                if ckey not in existing_rows:
                     conn.execute(
                         """
                         INSERT INTO product_cards (
@@ -262,9 +271,9 @@ class ProductCardsDB:
                             sig.category,
                             sig.category_label,
                             sig.color,
-                            json.dumps(sig.model_tokens, ensure_ascii=False),
-                            json.dumps(sig.short_specs, ensure_ascii=False),
-                            json.dumps(sig.full_specs, ensure_ascii=False),
+                            tokens_json,
+                            specs_json,
+                            full_specs_json,
                             int(entry["price_uzs"]),
                             float(entry["price_usd"]),
                             entry["stock_status"],
@@ -278,61 +287,259 @@ class ProductCardsDB:
                     )
                     new_count += 1
                 else:
-                    # Update ONLY dynamic pricing/stock/suppliers/category/tokens — NEVER overwrite verified card or file_id!
+                    prev = existing_rows[ckey]
+                    cat_changed = (
+                        prev.get("category") != sig.category
+                        or prev.get("category_label") != sig.category_label
+                    )
+                    old_specs_str = str(prev.get("specs_json") or "")
+                    specs_changed = (
+                        old_specs_str != specs_json
+                        or "Rasmiy kafolat bilan" in old_specs_str
+                        or "Kategoriya:" in old_specs_str
+                    )
+                    if cat_changed:
+                        categories_fixed += 1
+
+                    # Invalidate baked-in card image & Telegram file_id cache ONLY when category or specs changed
+                    # (Normal live price/stock updates NEVER touch verified cards or cached Telegram file_ids!)
+                    needs_card_rebuild = (cat_changed or specs_changed) and prev.get("image_verified") in ("verified", "admin_approved")
+                    if needs_card_rebuild:
+                        old_cpath = str(prev.get("card_path") or "")
+                        if old_cpath and os.path.exists(old_cpath):
+                            try:
+                                os.remove(old_cpath)
+                            except OSError:
+                                pass
+                        keep_orig_url = "" if (cat_changed and sig.category == "monitor") else str(prev.get("original_image_url") or "")
+                        conn.execute(
+                            """
+                            UPDATE product_cards SET
+                                display_name = ?,
+                                model = ?,
+                                category = ?,
+                                category_label = ?,
+                                model_tokens_json = ?,
+                                specs_json = ?,
+                                full_specs_json = ?,
+                                original_image_url = ?,
+                                card_path = '',
+                                card_sha256 = '',
+                                card_size_bytes = 0,
+                                telegram_file_id = '',
+                                telethon_file_id = '',
+                                telethon_cache_peer = '',
+                                telethon_cache_msg_id = NULL,
+                                image_verified = 'pending',
+                                mismatch_warning = '',
+                                price_uzs = ?,
+                                price_usd = ?,
+                                stock_status = ?,
+                                stock_qty = ?,
+                                in_stock = ?,
+                                supplier = ?,
+                                suppliers_json = ?,
+                                updated_at = ?
+                            WHERE canonical_key = ?
+                            """,
+                            (
+                                sig.display_name,
+                                sig.model,
+                                sig.category,
+                                sig.category_label,
+                                tokens_json,
+                                specs_json,
+                                full_specs_json,
+                                keep_orig_url,
+                                int(entry["price_uzs"]),
+                                float(entry["price_usd"]),
+                                entry["stock_status"],
+                                entry["stock_qty"],
+                                1 if entry["in_stock"] else 0,
+                                entry["supplier"],
+                                suppliers_json,
+                                now,
+                                ckey,
+                            ),
+                        )
+                        cards_invalidated += 1
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE product_cards SET
+                                display_name = ?,
+                                model = ?,
+                                category = ?,
+                                category_label = ?,
+                                model_tokens_json = ?,
+                                specs_json = ?,
+                                full_specs_json = ?,
+                                price_uzs = ?,
+                                price_usd = ?,
+                                stock_status = ?,
+                                stock_qty = ?,
+                                in_stock = ?,
+                                supplier = ?,
+                                suppliers_json = ?,
+                                updated_at = ?
+                            WHERE canonical_key = ?
+                            """,
+                            (
+                                sig.display_name,
+                                sig.model,
+                                sig.category,
+                                sig.category_label,
+                                tokens_json,
+                                specs_json,
+                                full_specs_json,
+                                int(entry["price_uzs"]),
+                                float(entry["price_usd"]),
+                                entry["stock_status"],
+                                entry["stock_qty"],
+                                1 if entry["in_stock"] else 0,
+                                entry["supplier"],
+                                suppliers_json,
+                                now,
+                                ckey,
+                            ),
+                        )
+                    updated_count += 1
+
+            # Re-audit any remaining historical/out-of-stock rows not in current snapshot
+            if grouped:
+                missing_keys = [k for k in existing_rows.keys() if k not in grouped]
+                for mk in missing_keys:
+                    prev = existing_rows[mk]
+                    sig_old = build_product_signature(prev.get("display_name") or "", brand_hint=prev.get("brand") or "")
+                    old_specs_str = str(prev.get("specs_json") or "")
+                    new_specs_str = json.dumps(sig_old.short_specs, ensure_ascii=False)
+                    new_full_str = json.dumps(sig_old.full_specs, ensure_ascii=False)
+                    if prev.get("category") != sig_old.category or old_specs_str != new_specs_str:
+                        categories_fixed += 1 if prev.get("category") != sig_old.category else 0
+                        conn.execute(
+                            """
+                            UPDATE product_cards SET
+                                category = ?, category_label = ?, specs_json = ?, full_specs_json = ?,
+                                in_stock = 0, stock_status = 'Hozirda mavjud emas', updated_at = ?
+                            WHERE canonical_key = ?
+                            """,
+                            (sig_old.category, sig_old.category_label, new_specs_str, new_full_str, now, mk),
+                        )
+                    else:
+                        conn.execute(
+                            "UPDATE product_cards SET in_stock = 0, stock_status = 'Hozirda mavjud emas', updated_at = ? WHERE canonical_key = ? AND in_stock = 1",
+                            (now, mk),
+                        )
+
+        return {
+            "unique_total": len(grouped),
+            "new_queued": new_count,
+            "updated": updated_count,
+            "categories_fixed": categories_fixed,
+            "cards_invalidated": cards_invalidated,
+        }
+
+    def reaudit_all_cards(self) -> Dict[str, int]:
+        """
+        Re-verify category, specs, and unconfirmed availability across ALL rows currently stored
+        in product_cards SQLite (0 AI tokens). Invalidates stale rendered cards and Telegram file_ids
+        whose category or specs changed so they are rebuilt cleanly.
+        """
+        now = _utc_now()
+        checked = 0
+        categories_fixed = 0
+        cards_invalidated = 0
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM product_cards").fetchall()
+            for r in rows:
+                checked += 1
+                prev = dict(r)
+                sig = build_product_signature(prev.get("display_name") or "", brand_hint=prev.get("brand") or "")
+                new_specs_json = json.dumps(sig.short_specs, ensure_ascii=False)
+                new_full_json = json.dumps(sig.full_specs, ensure_ascii=False)
+                new_tokens_json = json.dumps(sig.model_tokens, ensure_ascii=False)
+                new_stock_status = self._format_stock_status(str(prev.get("stock_qty") or "").strip(), bool(prev.get("in_stock", 1)))
+
+                cat_changed = (
+                    prev.get("category") != sig.category
+                    or prev.get("category_label") != sig.category_label
+                )
+                old_specs_str = str(prev.get("specs_json") or "")
+                specs_changed = (
+                    old_specs_str != new_specs_json
+                    or "Rasmiy kafolat bilan" in old_specs_str
+                    or "Kategoriya:" in old_specs_str
+                )
+                stock_changed = str(prev.get("stock_status") or "") != new_stock_status
+
+                if not (cat_changed or specs_changed or stock_changed):
+                    continue
+                if cat_changed:
+                    categories_fixed += 1
+
+                if (cat_changed or specs_changed) and prev.get("image_verified") in ("verified", "admin_approved"):
+                    old_cpath = str(prev.get("card_path") or "")
+                    if old_cpath and os.path.exists(old_cpath):
+                        try:
+                            os.remove(old_cpath)
+                        except OSError:
+                            pass
                     conn.execute(
                         """
                         UPDATE product_cards SET
-                            category = ?,
-                            category_label = ?,
-                            model_tokens_json = ?,
-                            price_uzs = ?,
-                            price_usd = ?,
-                            stock_status = ?,
-                            stock_qty = ?,
-                            in_stock = ?,
-                            supplier = ?,
-                            suppliers_json = ?,
-                            updated_at = ?
-                        WHERE canonical_key = ?
+                            display_name = ?, model = ?, category = ?, category_label = ?,
+                            model_tokens_json = ?, specs_json = ?, full_specs_json = ?,
+                            stock_status = ?, card_path = '', card_sha256 = '', card_size_bytes = 0,
+                            telegram_file_id = '', telethon_file_id = '', telethon_cache_peer = '',
+                            telethon_cache_msg_id = NULL, image_verified = 'pending',
+                            mismatch_warning = '', updated_at = ?
+                        WHERE product_id = ?
                         """,
                         (
-                            sig.category,
-                            sig.category_label,
-                            json.dumps(sig.model_tokens, ensure_ascii=False),
-                            int(entry["price_uzs"]),
-                            float(entry["price_usd"]),
-                            entry["stock_status"],
-                            entry["stock_qty"],
-                            1 if entry["in_stock"] else 0,
-                            entry["supplier"],
-                            suppliers_json,
-                            now,
-                            ckey,
+                            sig.display_name, sig.model, sig.category, sig.category_label,
+                            new_tokens_json, new_specs_json, new_full_json,
+                            new_stock_status, now, prev["product_id"],
                         ),
                     )
-                    updated_count += 1
-
-            # Mark cards absent from current catalog snapshot as out of stock so stale cards never beat live stock
-            if grouped:
-                missing_keys = [k for k in existing_keys.keys() if k not in grouped]
-                for mk in missing_keys:
+                    cards_invalidated += 1
+                else:
                     conn.execute(
-                        "UPDATE product_cards SET in_stock = 0, stock_status = 'Hozirda mavjud emas', updated_at = ? WHERE canonical_key = ? AND in_stock = 1",
-                        (now, mk),
+                        """
+                        UPDATE product_cards SET
+                            display_name = ?, model = ?, category = ?, category_label = ?,
+                            model_tokens_json = ?, specs_json = ?, full_specs_json = ?,
+                            stock_status = ?, updated_at = ?
+                        WHERE product_id = ?
+                        """,
+                        (
+                            sig.display_name, sig.model, sig.category, sig.category_label,
+                            new_tokens_json, new_specs_json, new_full_json,
+                            new_stock_status, now, prev["product_id"],
+                        ),
                     )
-
-        return {"unique_total": len(grouped), "new_queued": new_count, "updated": updated_count}
+        return {
+            "checked": checked,
+            "categories_fixed": categories_fixed,
+            "cards_invalidated": cards_invalidated,
+        }
 
     @staticmethod
     def _format_stock_status(stock_qty: str, in_stock: bool) -> str:
+        """
+        Return availability text ONLY when explicitly confirmed (numeric stock count) or out of stock.
+        NEVER fabricate 'Mavjud (tasdiqlangan)' when supplier only gives unconfirmed text like 'Bor'.
+        """
         if not in_stock:
             return "Hozirda mavjud emas"
-        if stock_qty.isdigit():
-            n = int(stock_qty)
+        qty_clean = str(stock_qty or "").strip()
+        if qty_clean.isdigit():
+            n = int(qty_clean)
+            if n <= 0:
+                return "Hozirda mavjud emas"
             if n <= 3:
                 return f"Mavjud (kam qoldi: {n} dona)"
-            return "Mavjud (tasdiqlangan)"
-        return "Mavjud (tasdiqlangan)"
+            return f"Mavjud ({n} dona)"
+        return ""
 
     # ------------------------------------------------------------------
     # Telegram Channel Photo Index (Priority #1: @delcomuz & @agecomputer)

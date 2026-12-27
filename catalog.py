@@ -456,6 +456,7 @@ def strip_supplier_artifacts(title: str) -> str:
     s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|r23)\b", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*на\s+количеств[еа][^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*опт[^)]*\)", "", s, flags=re.I)
+    s = re.sub(r"\s*\(\s*маркировка\s*\)", "", s, flags=re.I)
     return re.sub(r"\s+", " ", s).strip()
 
 
@@ -512,14 +513,18 @@ def compute_model_key(name: str, model: str = "", brand: str = "", params: str =
     low = low.replace("wi-fi", "wifi").replace("ddr4", "d4").replace("ddr5", "d5")
 
     is_full_system = bool(
-        SYSTEM_KEYWORDS_RE.search(low)
-        or re.search(
-            r"\b(monoblok|моноблок|mini\s*pc|laptop|notebook|ноутбук|готовый\s*pc|"
-            r"rog\s+strix\s+g\d{2}|legion\s+\d|omnidesk|omen\s+\d|aero\s+x\d{2}|"
-            r"vivobook|zenbook|thinkpad|ideapad|victus|desktop)\b|"
-            r"/\s*(?:d[45]|ddr\d|lpddr\d)|/[^/]*\bssd\b",
-            low,
+        (
+            SYSTEM_KEYWORDS_RE.search(low)
+            or re.search(
+                r"\b(monoblok|моноблок|mini\s*pc|laptop|notebook|ноутбук|готовый\s*pc|"
+                r"rog\s+strix\s+g1[5678]|legion\s+(?:pro\s+|slim\s+)?[579]\s*1[456]|omnidesk|"
+                r"omen\s+(?:max\s+|transcend\s+)?1[4567]|aero\s+x\d{2}|"
+                r"vivobook|zenbook|thinkpad|probook|elitebook|omnibook|desktop)\b|"
+                r"/\s*(?:d[45]|ddr\d|lpddr\d)|/[^/]*\bssd\b",
+                low,
+            )
         )
+        and not re.search(r"\b(monitors?|monitos|монитор|мышь|mouse|клавиатур|keyboard|headset|наушник|backpack|рюкзак|mouse\s*pad|коврик)\b", low)
     )
     is_accessory_for_cpu = bool(
         re.search(r"\b(cooler|кулер|motherboard|материн|^mb\b|корпус|case|блок|psu|монитор|monitor|vga|rtx|gtx|radeon)\b", low)
@@ -1535,8 +1540,16 @@ def parse_r23_xls_with_report(
 
         currency = "UZS" if price >= 10000 else "USD"
         brand = extract_brand(name_val)
-        # Preserve folder context in params without repeating supplier name
+        # Preserve folder context in params ONLY when it does not conflict with the product's real category
         params = current_folder if current_folder else ""
+        if params:
+            try:
+                from miniapp_db import sanitize_supplier_category_params
+                params, was_fixed = sanitize_supplier_category_params(clean_name, params, brand)
+                if was_fixed:
+                    report["corrected_categories"] = int(report.get("corrected_categories", 0)) + 1
+            except Exception:
+                pass
 
         # Deduplicate exact identical rows inside the same R23 sheet (keep cheaper if duplicated)
         dedup_k = f"{normalize_key(clean_name)}|{currency}"
@@ -4086,7 +4099,9 @@ class CatalogStore:
                 lines.append(f"   💰 Narxi: {price_str} ({qty} dona = {tot_str})")
             else:
                 lines.append(f"   💰 Narxi: {price_str}")
-            lines.append("   ✅ Mavjud")
+            st_raw = str(item.stock or "").strip()
+            if st_raw.isdigit() and int(st_raw) > 0:
+                lines.append("   ✅ Mavjud")
 
         lines.append("\nBuyurtma berish yoki qo'shimcha ma'lumot uchun yozishingiz mumkin.")
         return "\n".join(lines)

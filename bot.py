@@ -456,16 +456,23 @@ def format_bot_status_text() -> str:
 
 
 def sync_cards_incremental() -> Dict[str, int]:
-    """Incrementally sync new products & update live UZS prices/stock without rebuilding existing cards."""
+    """Incrementally sync new products, re-audit changed categories/specs, and rebuild invalidated cards."""
     res = cards_db.sync_from_catalog(store)
     zero_search.invalidate_index()
-    if card_worker is not None and res.get("new_queued", 0) > 0:
+    if res.get("categories_fixed", 0) > 0 or res.get("cards_invalidated", 0) > 0:
+        try:
+            store.cache_store.invalidate_catalog_cache(reason="category_spec_reaudit")
+        except Exception:
+            pass
+    if card_worker is not None and (res.get("new_queued", 0) > 0 or res.get("cards_invalidated", 0) > 0):
         card_worker.trigger_now()
     logger.info(
-        "V5 Cards incremental sync: unique=%d new_queued=%d updated=%d",
+        "V5 Cards incremental sync: unique=%d new_queued=%d updated=%d categories_fixed=%d cards_invalidated=%d",
         res["unique_total"],
         res["new_queued"],
         res["updated"],
+        res.get("categories_fixed", 0),
+        res.get("cards_invalidated", 0),
     )
     return res
 
@@ -1662,6 +1669,7 @@ async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_tel
     report_text = "\n".join(summary_lines)
 
     tg_delivery: Dict[str, Any] = {"sent": False, "status_msg_id": None, "report_msg_id": None}
+    card_probe: Optional[Dict[str, Any]] = None
     if send_telegram and client is not None and client.is_connected():
         try:
             _remember_saved_bot_text(status_text)
@@ -1675,6 +1683,28 @@ async def run_v6_live_selftest(client: Optional[TelegramClient] = None, send_tel
                 "status_msg_id": getattr(m1, "id", None),
                 "report_msg_id": getattr(m2, "id", None),
             }
+            if test_card_query:
+                zt_card = zero_search.process_message(test_card_query, session_id="", include_admin=False, is_bot_api=False)
+                if zt_card.product:
+                    sent_photo = await send_telethon_product_card(
+                        client,
+                        "me",
+                        zt_card.product,
+                        zt_card.caption,
+                        remember_saved=True,
+                    )
+                    card_probe = {
+                        "query": test_card_query,
+                        "mode": zt_card.mode,
+                        "tokens_used": zt_card.tokens_used,
+                        "product_id": zt_card.product.get("product_id"),
+                        "category": zt_card.product.get("category"),
+                        "category_label": zt_card.product.get("category_label"),
+                        "specs": zt_card.product.get("specs"),
+                        "sent_photo": sent_photo,
+                        "caption": zt_card.caption,
+                    }
+                    tg_delivery["card_probe"] = card_probe
             telegram_reply_stats["last_probe_ok"] = True
             telegram_reply_stats["last_probe_at"] = utc_now_str()
             telegram_reply_stats["last_probe_msg_id"] = getattr(m2, "id", None)
@@ -2442,8 +2472,12 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             logger.error("Marketing publish error: %s", exc)
             return False
 
-    async def _telegram_selftest(send_telegram: bool = True) -> Dict[str, Any]:
-        return await run_v6_live_selftest(client=client, send_telegram=send_telegram)
+    async def _telegram_selftest(send_telegram: bool = True, test_card_query: str = "") -> Dict[str, Any]:
+        return await run_v6_live_selftest(
+            client=client,
+            send_telegram=send_telegram,
+            test_card_query=test_card_query,
+        )
 
     def _health_extra() -> Dict[str, Any]:
         tg_live = bool(tg_connected and (client is None or client.is_connected()))

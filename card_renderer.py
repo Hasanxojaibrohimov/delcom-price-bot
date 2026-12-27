@@ -130,6 +130,79 @@ def analyze_image_cleanliness(raw_bytes: bytes) -> dict:
         return {"ok": False, "reason": f"invalid_image: {exc}", "w": 0, "h": 0}
 
 
+def analyze_monitor_front_view(raw_bytes: bytes) -> dict:
+    """
+    Deterministic (0 AI tokens, <15ms) front-view check for monitor product photos.
+    Rejects narrow side-profile shots (fg_aspect < 0.90) and distinguishes bright/detailed
+    front-facing display panels from uniformly dark matte plastic rear/back panels.
+    """
+    try:
+        prod_img, is_clean_white = prepare_product_photo(raw_bytes)
+        pw, ph = prod_img.size
+        if pw <= 0 or ph <= 0:
+            return {"ok": False, "is_front_likely": False, "fg_aspect": 0.0, "front_score": 0.0, "reason": "empty_image"}
+        fg_aspect = pw / float(ph)
+        if fg_aspect < 0.90:
+            return {
+                "ok": False,
+                "is_front_likely": False,
+                "fg_aspect": round(fg_aspect, 3),
+                "front_score": 0.0,
+                "reason": f"monitor_side_profile (fg_aspect={fg_aspect:.2f})",
+            }
+
+        # Inspect upper screen interior (excluding bezel & stand at bottom 32%)
+        crop = prod_img.crop(
+            (int(pw * 0.10), int(ph * 0.08), max(1, int(pw * 0.90)), max(1, int(ph * 0.65)))
+        ).resize((48, 32), Image.Resampling.BILINEAR)
+        pixels = list(crop.getdata())
+        total_px = max(1, len(pixels))
+        bright_px = 0
+        colorful_px = 0
+        dark_matte_px = 0
+        lum_sum = 0.0
+        for r, g, b in pixels:
+            lum = 0.299 * r + 0.587 * g + 0.114 * b
+            sat = max(r, g, b) - min(r, g, b)
+            lum_sum += lum
+            if lum >= 80:
+                bright_px += 1
+            if sat >= 28 and lum >= 45:
+                colorful_px += 1
+            if lum <= 55 and sat <= 20:
+                dark_matte_px += 1
+
+        mean_lum = lum_sum / total_px
+        bright_ratio = bright_px / total_px
+        colorful_ratio = colorful_px / total_px
+        dark_matte_ratio = dark_matte_px / total_px
+
+        # Rear/back monitor photos are mostly uniform matte dark plastic (>72% dark low-sat pixels)
+        rear_suspected = (dark_matte_ratio >= 0.70 and bright_ratio < 0.22 and colorful_ratio < 0.18)
+        ideal_aspect = 1.10 <= fg_aspect <= 2.30
+
+        front_score = 0.45
+        if ideal_aspect:
+            front_score += 0.20
+        if is_clean_white:
+            front_score += 0.10
+        if not rear_suspected:
+            front_score += 0.15
+        if bright_ratio >= 0.25 or colorful_ratio >= 0.20 or mean_lum >= 75:
+            front_score += 0.10
+
+        return {
+            "ok": True,
+            "is_front_likely": (not rear_suspected) and ideal_aspect,
+            "rear_suspected": rear_suspected,
+            "fg_aspect": round(fg_aspect, 3),
+            "front_score": round(min(1.0, front_score), 3),
+            "reason": "rear_view_suspected" if rear_suspected else "front_ok",
+        }
+    except Exception as exc:
+        return {"ok": False, "is_front_likely": False, "fg_aspect": 0.0, "front_score": 0.0, "reason": f"error: {exc}"}
+
+
 def prepare_product_photo(raw_bytes: bytes) -> Tuple[Image.Image, bool]:
     """
     Load product image cleanly without altering product geometry or colors.

@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
-from card_renderer import analyze_image_cleanliness, render_product_card
+from card_renderer import analyze_image_cleanliness, analyze_monitor_front_view, render_product_card
 from product_cards_db import ProductCardsDB
 from specs_extractor import (
     EXTENDED_BRANDS,
@@ -97,6 +97,8 @@ TRUSTED_STUDIO_DOMAINS = {
     "content1.rozetka.com.ua",
     "content2.rozetka.com.ua",
     "i-teh.com",
+    "texnostar.uz",
+    "neocomputer.md",
 }
 
 # Domains to strictly reject (stock watermarks, social/memes, heavy store ad overlays)
@@ -110,11 +112,21 @@ BLOCKED_DOMAINS = {
 }
 
 # Critical variant modifiers that MUST NOT mismatch between product and candidate
-CRITICAL_MODIFIERS = {"ti", "super", "pro", "plus", "max", "ultra", "mini", "lite", "se", "v2", "v3", "air"}
+CRITICAL_MODIFIERS = {"ti", "super", "pro", "plus", "max", "ultra", "mini", "lite", "se", "v2", "v3", "g2", "g3", "air"}
 
 # Text patterns inside candidate title/URL indicating a store banner / promotional graphic
 PROMO_TITLE_RE = re.compile(
     r"(скидк|акци[яи]|распродаж|бесплатн\w*\s+доставк|рассрочк|кэшбэк|cashback|banner|promo|wallpaper|review\s+thumbnail|unboxing)",
+    re.I,
+)
+
+# URL/filename cues for monitor non-front views (side profile, rear ports, tilted/pivot)
+_MONITOR_BAD_ANGLE_URL_RE = re.compile(
+    r"(?:^|[\W_])(side|sideview|profile|back|backview|rear|rearview|ports?|pivot|vertical|left[-_]?view|right[-_]?view)(?:$|[\W_])",
+    re.I,
+)
+_MONITOR_FRONT_URL_RE = re.compile(
+    r"(?:^|[\W_])(front|frontview|center|straight|_1\.(?:jpg|jpeg|png|webp)|-1\.(?:jpg|jpeg|png|webp))(?:$|[\W_])",
     re.I,
 )
 
@@ -226,7 +238,7 @@ def verify_candidate_matches_product(
         if not brand_hit and cand.source_type != "delcom_tg":
             return False, 0.0, f"brand_missing:{brand}"
 
-    # 2. Exact Model Token Verification (ALL core model codes must match!)
+    # 2. Exact Model Token Verification (core model codes must match!)
     # Pick the strongest 1-3 model tokens (alphanumeric codes containing digits)
     strong_tokens = [t for t in model_tokens if re.search(r"\d", t)]
     if not strong_tokens:
@@ -238,22 +250,35 @@ def verify_candidate_matches_product(
             matched_tokens += 1
 
     if strong_tokens:
-        required = 1 if len(strong_tokens) == 1 else min(2, len(strong_tokens))
-        # First (primary) model code MUST ALWAYS match!
-        if not _token_in_text(strong_tokens[0], cand_text, cand_compact):
+        primary_hit = _token_in_text(strong_tokens[0], cand_text, cand_compact)
+        # Check if secondary token is a parenthetical regional SKU like (AW3V0AA) or (68EFGAC6EU)
+        paren_skus = {
+            re.sub(r"[^a-z0-9]", "", m.lower())
+            for m in re.findall(r"\(([A-Za-z0-9\-/]{5,20})\)", display_name)
+        }
+        sec_is_paren_sku = (
+            len(strong_tokens) >= 2
+            and re.sub(r"[^a-z0-9]", "", strong_tokens[1].lower()) in paren_skus
+        )
+        sku_hit = any(
+            len(s) >= 6 and _token_in_text(s, cand_text, cand_compact)
+            for s in paren_skus
+        )
+        required = 1 if (len(strong_tokens) == 1 or sec_is_paren_sku) else min(2, len(strong_tokens))
+        if not primary_hit and not sku_hit:
             return False, 0.0, f"primary_model_missing:{strong_tokens[0]}"
-        if matched_tokens < required:
+        if matched_tokens < required and not sku_hit:
             return False, 0.0, f"model_tokens_matched_{matched_tokens}_of_{required}"
 
-    # 3. Conflicting model suffix/series check (e.g., requesting RTX 5060 vs RTX 5060 Ti, or AX73 vs AX73 Pro)
+    # 3. Conflicting model suffix/series check (e.g., requesting RTX 5060 vs RTX 5060 Ti, or OMEN 27qs G2 vs G1)
     prod_mods = set(extract_modifiers(display_name))
-    cand_mods = set(extract_modifiers(cand.title or ""))
+    cand_mods = set(extract_modifiers(cand.title or "")) | set(extract_modifiers(urllib.parse.unquote(cand.url)))
     for cmod in CRITICAL_MODIFIERS:
         in_prod = cmod in prod_mods
         in_cand = cmod in cand_mods
         if in_prod != in_cand:
             # Allow missing 'pro'/'plus' only if it's part of a brand name (e.g. FortPro)
-            if cmod in ("ti", "super", "mini", "lite", "max", "ultra", "v2", "v3", "air"):
+            if cmod in ("ti", "super", "mini", "lite", "max", "ultra", "v2", "v3", "g2", "g3", "air"):
                 return False, 0.0, f"modifier_mismatch:{cmod}"
             if in_prod and not in_cand and cmod in ("pro", "plus", "se"):
                 return False, 0.0, f"missing_required_modifier:{cmod}"
@@ -266,6 +291,11 @@ def verify_candidate_matches_product(
     if prod_color and cand_color and prod_color != cand_color:
         return False, 0.0, f"color_mismatch:{prod_color}!={cand_color}"
 
+    # 4b. Monitor front-view preference (reject explicit side/rear/ports URLs for monitors)
+    prod_cat = (product.get("category") or "").lower()
+    if prod_cat == "monitor" and _MONITOR_BAD_ANGLE_URL_RE.search(urllib.parse.unquote(cand.url)):
+        return False, 0.0, "monitor_non_front_url"
+
     # 5. Score candidate by source priority & studio quality
     score = 0.72
     if cand.source_type == "delcom_tg":
@@ -277,11 +307,16 @@ def verify_candidate_matches_product(
     elif _domain_matches(dom, TRUSTED_STUDIO_DOMAINS):
         score += 0.14
     else:
-        # Unknown generic domain requires brand + all strong tokens
-        if not brand_low or matched_tokens < len(strong_tokens[:2]):
+        # Unknown generic domain requires brand + primary token (or exact SKU)
+        if not brand_low or matched_tokens < 1:
             return False, 0.0, f"untrusted_domain_low_confidence:{dom}"
         score += 0.06
 
+    if prod_cat == "monitor":
+        if _MONITOR_FRONT_URL_RE.search(urllib.parse.unquote(cand.url)):
+            score += 0.05
+        if cand.width > 0 and cand.height > 0 and cand.width >= cand.height:
+            score += 0.03
     if prod_color and cand_color == prod_color:
         score += 0.04
     if cand.width >= 800 and cand.height >= 800:
@@ -504,8 +539,8 @@ async def download_image_bytes(
     try:
         async with session.get(
             url,
-            headers={"User-Agent": USER_AGENT, "Accept": "image/avif,image/webp,image/png,image/jpeg,*/*"},
-            timeout=aiohttp.ClientTimeout(total=6),
+            headers={"User-Agent": USER_AGENT, "Accept": "image/png,image/jpeg,image/webp,*/*"},
+            timeout=aiohttp.ClientTimeout(total=10),
             allow_redirects=True,
         ) as resp:
             if resp.status != 200:
@@ -513,8 +548,17 @@ async def download_image_bytes(
             ctype = (resp.headers.get("Content-Type") or "").lower()
             if ctype and not any(t in ctype for t in ("image/", "octet-stream")):
                 return None
-            data = await resp.content.read(max_bytes + 1)
-            if len(data) > max_bytes or len(data) < 2500:
+            chunks: List[bytes] = []
+            total = 0
+            async for chunk in resp.content.iter_chunked(65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            if len(data) < 2500:
                 return None
             return data
     except Exception:
@@ -524,6 +568,7 @@ async def download_image_bytes(
 def _build_search_query(product: Dict[str, Any]) -> str:
     brand = (product.get("brand") or "").strip()
     display = (product.get("display_name") or "").strip()
+    category = (product.get("category") or "").strip().lower()
     # Clean Russian prefixes so international manufacturer/studio search finds exact model
     q = re.sub(
         r"\b(проводная|беспроводная|безпровадная|оптическая|игровая|офисная|мышь|мышка|"
@@ -533,6 +578,19 @@ def _build_search_query(product: Dict[str, Any]) -> str:
         display,
         flags=re.I,
     )
+    if category == "monitor":
+        # Strip verbose port/spec clutter after comma so search targets the exact monitor model + front view
+        q = re.sub(r"\[[^\]]+\]", " ", q)
+        q = re.sub(r",.*?(?=\([A-Za-z0-9\-/]{5,20}\)|$)", " ", q)
+        q = re.sub(r"\([^)]{14,}\)", " ", q)
+        q = re.sub(r"[\"'”]+", " ", q)
+        q = re.sub(r"\s+", " ", q).strip(" -,")
+        if brand and brand.lower() not in q.lower():
+            q = f"{brand} {q}"
+        if "monitor" not in q.lower():
+            q = f"{q} monitor"
+        return f"{q} front"[:90]
+
     q = re.sub(r"\([^)]{12,}\)", " ", q)  # drop very long parenthetical specs
     q = re.sub(r"\s+", " ", q).strip()
     if brand and brand.lower() not in q.lower():
@@ -566,7 +624,69 @@ async def find_and_build_card_for_product(
     Returns status dict: {ok, status, product_id, source, score, reason}.
     """
     pid = product["product_id"]
+    is_monitor = (product.get("category") or "").lower() == "monitor"
     candidates: List[ImageCandidate] = []
+
+    # 0. Fast re-render path: if an existing card had its specs/category label updated and already has a
+    #    known source image, verify it (including strict front-view check for monitors) before doing web search.
+    prev_url = str(product.get("original_image_url") or "").strip()
+    prev_src = str(product.get("image_source") or "verified_cache").strip() or "verified_cache"
+    prev_tg_ch = str(product.get("tg_source_channel") or "").strip()
+    prev_tg_mid = product.get("tg_source_msg_id")
+    if prev_url or (prev_tg_ch and prev_tg_mid):
+        raw_prev: Optional[bytes] = None
+        if prev_tg_ch and prev_tg_mid and tg_client is not None:
+            try:
+                msg = await tg_client.get_messages(prev_tg_ch, ids=int(prev_tg_mid))
+                if msg and getattr(msg, "photo", None):
+                    raw_prev = await msg.download_media(bytes)
+            except Exception:
+                raw_prev = None
+        if raw_prev is None and prev_url.startswith("http"):
+            if not (is_monitor and _MONITOR_BAD_ANGLE_URL_RE.search(urllib.parse.unquote(prev_url))):
+                raw_prev = await download_image_bytes(session, prev_url)
+        if raw_prev:
+            an_prev = await asyncio.to_thread(analyze_image_cleanliness, raw_prev)
+            prev_ok = bool(an_prev.get("ok"))
+            if prev_ok and is_monitor:
+                fv_prev = await asyncio.to_thread(analyze_monitor_front_view, raw_prev)
+                prev_ok = bool(fv_prev.get("ok") and fv_prev.get("is_front_likely"))
+            if prev_ok:
+                card_path = os.path.join(cards_db.cards_dir, f"{pid}.jpg")
+                raw_sha = hashlib.sha256(raw_prev).hexdigest()
+                card_bytes, card_sha = await asyncio.to_thread(
+                    render_product_card,
+                    raw_prev,
+                    product.get("brand") or "",
+                    product.get("display_name") or "",
+                    product.get("category_label") or "",
+                    product.get("specs") or [],
+                    card_path,
+                    None,
+                )
+                res = cards_db.save_verified_card(
+                    product_id=pid,
+                    original_image_url=prev_url,
+                    image_source=prev_src,
+                    image_sha256=raw_sha,
+                    card_path=card_path,
+                    card_sha256=card_sha,
+                    card_size_bytes=len(card_bytes),
+                    verification_score=float(product.get("verification_score") or 0.9),
+                    verification_notes=str(product.get("verification_notes") or "rerendered_verified_source"),
+                    verified_state="verified",
+                    tg_source_channel=prev_tg_ch,
+                    tg_source_msg_id=int(prev_tg_mid) if prev_tg_mid else None,
+                )
+                return {
+                    "ok": True,
+                    "status": "verified",
+                    "product_id": pid,
+                    "source": prev_src,
+                    "score": float(product.get("verification_score") or 0.9),
+                    "warning": res.get("warning", ""),
+                    "size_bytes": len(card_bytes),
+                }
 
     # 1. Priority #1: Match against indexed @delcomuz and @agecomputer Telegram channel photos (O(1) lookup!)
     matched_posts: List[Dict[str, Any]] = []
@@ -620,10 +740,10 @@ async def find_and_build_card_for_product(
 
     best_raw: Optional[bytes] = None
     best_cand: Optional[ImageCandidate] = None
-    best_clean_bonus = -1
+    best_rank: Tuple[int, float, int] = (-1, -1.0, -1)
 
-    # Evaluate up to top 5 verified candidates, preferring clean white background!
-    for cand in candidates[:5]:
+    # Evaluate up to top 8 verified candidates (for monitors, strictly prefer front-facing clean white-bg studio shots!)
+    for cand in candidates[: (8 if is_monitor else 5)]:
         raw: Optional[bytes] = None
         if cand.tg_channel and cand.tg_msg_id and tg_client is not None:
             try:
@@ -641,14 +761,28 @@ async def find_and_build_card_for_product(
         if not analysis.get("ok"):
             continue
 
-        # White-background studio priority!
-        clean_rank = (2 if analysis.get("white_bg") else (1 if analysis.get("light_uniform_bg") else 0))
-        if clean_rank > best_clean_bonus:
-            best_clean_bonus = clean_rank
-            best_raw = raw
-            best_cand = cand
-            if clean_rank == 2:
-                break  # Found verified exact model + clean white background!
+        clean_rank = 2 if analysis.get("white_bg") else (1 if analysis.get("light_uniform_bg") else 0)
+        if is_monitor:
+            fv = await asyncio.to_thread(analyze_monitor_front_view, raw)
+            if not fv.get("ok"):
+                # Reject side-profile monitor shots completely!
+                continue
+            front_flag = 1 if fv.get("is_front_likely") else 0
+            rank_tuple = (front_flag, float(fv.get("front_score") or 0.0), clean_rank)
+            if rank_tuple > best_rank:
+                best_rank = rank_tuple
+                best_raw = raw
+                best_cand = cand
+                if front_flag == 1 and clean_rank == 2 and float(fv.get("front_score") or 0.0) >= 0.90:
+                    break
+        else:
+            rank_tuple = (clean_rank, cand.match_score, 0)
+            if rank_tuple > best_rank:
+                best_rank = rank_tuple
+                best_raw = raw
+                best_cand = cand
+                if clean_rank == 2:
+                    break  # Found verified exact model + clean white background!
 
     if best_raw is None or best_cand is None:
         cards_db.mark_missing_image(pid, "candidates_failed_quality_or_promo_check")
@@ -783,6 +917,10 @@ class CardQueueWorker:
             analysis = await asyncio.to_thread(analyze_image_cleanliness, raw)
             if not analysis.get("ok"):
                 continue
+            if (prod.get("category") or "").lower() == "monitor":
+                fv = await asyncio.to_thread(analyze_monitor_front_view, raw)
+                if not fv.get("ok"):
+                    continue
             pid = prod["product_id"]
             card_path = os.path.join(self.cards_db.cards_dir, f"{pid}.jpg")
             raw_sha = hashlib.sha256(raw).hexdigest()
@@ -835,6 +973,8 @@ class CardQueueWorker:
                             await asyncio.wait_for(self._wakeup.wait(), timeout=600)
                         except asyncio.TimeoutError:
                             await self._refresh_channel_photos(session)
+                        else:
+                            await self.hydrate_from_seed_manifest(session)
                         continue
 
                     ch_photos = self.cards_db.get_channel_photos()

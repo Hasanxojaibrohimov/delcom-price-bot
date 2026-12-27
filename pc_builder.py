@@ -35,9 +35,10 @@ MIN_BUDGET_USD = 500.0
 MAX_BUDGET_USD = 5000.0
 
 COMPLETE_SYSTEM_RE = re.compile(
-    r"(ноутбук|notebook|laptop|macbook|aio\b|моноблок|monoblok|all-in-one|expertcenter|ideacentre|"
-    r"omnistudio|pro\s+mini|mini\s+pc|mini\s+netbook|aero\s+x16|zenbook|modern\s+15|thinkpad|ideapad|"
-    r"vivobook|victus|omen\s+16|pavilion|elitebook|probook|latitude|inspiron|vostro|"
+    r"(ноутбук|notebook|laptop|macbook|aio\b(?!\s*(?:120|240|280|360|420)\b)|моноблок|monoblok|all-in-one|expertcenter|ideacentre|"
+    r"thinkcentre|omnistudio|prostudio|elitestudio|eliteone|eliteboard|pro\s+mini|mini\s+pc|mini\s+netbook|aero\s+x16|zenbook|modern\s+15|thinkpad|"
+    r"ideapad\s+(?:slim\s+|pro\s+|gaming\s+|flex\s+)?\d|vivobook|victus\s+1[56]|omen\s+(?:max\s+|transcend\s+)?1[4567]|"
+    r"pavilion\s+(?:plus\s+|aero\s+|x360\s+)?1[3456]|elitebook|probook|omnibook|latitude|inspiron|vostro|"
     r"mac\s+mini|imac|server|сервер|мультиборд|интерактив|esp\s+p\d+|готовый\s+pc)",
     re.I,
 )

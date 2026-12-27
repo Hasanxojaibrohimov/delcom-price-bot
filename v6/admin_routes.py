@@ -463,6 +463,7 @@ def register_v6_routes(
         except Exception:
             body = {}
         send_tg = bool((body or {}).get("send_telegram", True))
+        test_card_q = str((body or {}).get("test_card_query") or "").strip()
         if send_tg:
             now = time.time()
             if now - _last_selftest_ts["ts"] < 30.0:
@@ -471,7 +472,7 @@ def register_v6_routes(
                     status=429,
                 )
             _last_selftest_ts["ts"] = now
-        res = await telegram_selftest_cb(send_telegram=send_tg)
+        res = await telegram_selftest_cb(send_telegram=send_tg, test_card_query=test_card_q)
         return web.json_response(res)
 
     # 9. Public V1 Smart Document & Smart Voice endpoints

@@ -64,19 +64,112 @@ def stable_product_id(prod: Product) -> str:
 # Auto-categorizer & hardware spec extraction (tuned on real Aidelcom catalog)
 # ---------------------------------------------------------------------------
 
-_SYSTEM_LAPTOP_RE = re.compile(
-    r"(ноутбук|\blaptop\b|\bnotebook\b|\bmacbook\b|\bvivobook\b|\bzenbook\b|\bthinkpad\b|"
-    r"\bideapad\b|\bprobook\b|\belitebook\b|\bvictus\b|\bomen\b|\bpredator\b|\btuf\s+gaming\s+[af]\d{2}\b|"
-    r"\brog\s+strix\s+g\d{2}\b|\bkatana\b|\bcyborg\b|\bthin\s+\d{2}\b|\bloq\s+\d{2}\b|\blegion\s+\d\b|"
-    r"\b(acer|asus|hp|lenovo|msi|dell|huawei|honor|chuwi|techno|infinix|thunderobot|machenike)\b.*\/.*(ddr|lpddr).*\/.*ssd)",
+# Accessories / non-system items that MUST NOT be misclassified as laptops, monitors, headsets, mice, SSDs, etc.
+_ACCESSORY_TRAP_RE = re.compile(
+    r"(рюкзак\w*|сумк\w*|\bbackpack\b|\blaptop\s+bag\b|\btech\s+bag\b|\bsleeve\b|"
+    r"кронштейн|\bmonitor\s+(?:arm|stand|mount)\b|\bheadset\s+stand\b|"
+    r"^\s*подставк|подставк\w*\s+для\s+(?:ноут|наушник|монитор|телефон|планшет|систем|пк)|"
+    r"cooling\s+pad|охлаждающ\w*\s+подставк|"
+    r"держател\w*\s+для|креплени\w*\s+для|"
+    r"\benclosure\b|бокс\s+для|карман\s+для|радиатор\s+для\s+ssd|"
+    r"термопаст|thermal\s+paste|"
+    r"зарядн\w*\s+для\s+ноут|адаптер\s+питан\w*\s+для\s+ноут|аккумулятор\s+для\s+ноут|батаре\w*\s+для\s+ноут|"
+    r"матриц\w*\s+для\s+ноут|клавиатур\w*\s+для\s+ноут|чехол\s+для|"
+    r"tarmoq\s+shkafi|сетев\w*\s+шкаф|планка\s+для\s+плинтов|\b19[\"”']\s*\d+u\b|"
+    r"gaming\s+station-ce|станция\s+для\s+зарядк)",
     re.I,
 )
+_MOUSEPAD_ONLY_RE = re.compile(r"(коврик|\bmouse\s*pad\b|\bmousepad\b|\bdesk\s*mat\b)", re.I)
+
+# Full-PC internal spec signals (CPU + RAM + SSD / OS) distinguishing real computers from monitors/peripherals
+_FULL_PC_SPEC_RE = re.compile(
+    r"(/\s*(?:d[345]|ddr[345]|lpddr[45]x?)\b.*/\s*[^/]*\b(?:ssd|nvme|hdd)\b|"
+    r"\b(?:ddr[345]|lpddr[45]x?)\s*\d+\s*gb\b.*\b(?:ssd|nvme)\s*\d+|"
+    r"\b(?:core\s+(?:i[3579]|ultra|[357])|ryzen\s+(?:ai\s+)?[3579]|intel\s+n\d{3}|snapdragon\s+x\d|apple\s+m[1-5])\b.*"
+    r"\b(?:ddr[345]|lpddr[45]x?|ram|ssd|nvme)\b)",
+    re.I,
+)
+
+# Explicit monitor / display keywords, typos, and known monitor model families
+_MONITOR_WORD_RE = re.compile(
+    r"(^\s*монитор\b|\bмонитор\b|\bmonitors?\b|\bmonitos\b|portable\s+monitor)",
+    re.I,
+)
+_MONITOR_MODEL_FAMILY_RE = re.compile(
+    r"(\bomen\s+(?:transcend\s+)?\d{2}[a-z]{0,3}\b|"
+    r"\bloq\s+(?:24|25|27|32)[-\s]\d|"
+    r"\blegion\s+[ry]\d{2}[a-z]?\b|"
+    r"\bthinkvision\b|\bultragear\b|\bodyssey\s+(?:oled\s+|neo\s+|ark\s+)?g\d|"
+    r"\brog\s+swift\b|\brog\s+strix\s+xg\d|\btuf\s+gaming\s+vg\d|\bproart\s+display\b|"
+    r"\bpredator\s+(?:xb|x\d{2})\b|\bmobiuz\b|\boptix\s+(?:g|mag|mpg)\d|"
+    r"\bs5\s+pro\s+\d{3}[a-z]{2}\b|\barzopa\s+(?:a1|z1|z3))",
+    re.I,
+)
+_MONITOR_SPEC_COMBO_RE = re.compile(
+    r"(?:\b(19|21\.5|22|23\.8|24|24\.5|25|27|28|29|31\.5|32|34|38|49)\s*(?:[\"”']|inch|дюйм)\b|"
+    r"\b(21\.5|23\.8|24|24\.5|25|27|28|29|31\.5|32|34|38|49)\s+(?:fhd|qhd|wqhd|uwqhd|uhd|4k|ips|va|oled|curved))",
+    re.I,
+)
+_MONITOR_DISPLAY_TRAIT_RE = re.compile(
+    r"(\b(?:fast\s+ips|ips|va|tn|oled|qd-oled|mini-led|wled)\b|"
+    r"\b\d{2,3}\s*hz\b|\b\d+(?:[.,]\d+)?\s*(?:ms|mc|мс)\b|"
+    r"\b(?:fhd|qhd|wqhd|uwqhd|uhd|wqxga|4k|1920\s*[x×]\s*1080|2560\s*[x×]\s*1440|3440\s*[x×]\s*1440|3840\s*[x×]\s*2160)\b|"
+    r"\b(?:g-sync|freesync|display\s*port|\bdp\b)\b)",
+    re.I,
+)
+_MONITOR_FALSE_RE = re.compile(
+    r"(кронштейн|подставк\w*\s+для|кабел|переходник|креплени|держател|матриц\w*\s+для|стекло|пленк|салфетк|чистящ|"
+    r"моноблок|monoblok|\baio\b|all[- ]in[- ]one|^\s*mb\b|motherboard|материнск|"
+    r"можно\s+подключить.*монитор|support\s+\d+\s+monitors?|customized\s+monitor|"
+    r"dual\s+monitor|телевизор|\btv\b|проектор|projector|tarmoq\s+shkafi|сетев\w*\s+шкаф|\b\d+u\b)",
+    re.I,
+)
+
+# AIO / Monoblok / Desktop / Mini PC (checked BEFORE laptop so 23.8"/27"/32" AIOs never land in laptop!)
 _SYSTEM_AIO_DESKTOP_RE = re.compile(
-    r"(моноблок|\bmonoblok\b|\baio\b|\ball[- ]in[- ]one\b|\bmini\s*pc\b|\bmini\s*netbook\b|\bmini\s*tower\s*desktop\b|"
-    r"\bdesktop\b.*(core|ryzen)|\bideacentre\b|\bexpertcenter\b|\boptiplex\b|\bproone\b|"
-    r"\bimac\b|\bmac\s+mini\b|\bmac\s+studio\b|\/.*ddr\d.*\/.*ssd|готовый\s+pc)",
+    r"(моноблок|\bmonoblok\b|\baio\b(?!\s*(?:120|240|280|360|420)\b)|\ball[- ]in[- ]one\b|"
+    r"\bmini\s*pc\b|\bmini\s*netbook\b|\bmini\s*tower\b|\bpro\s+mini\b|"
+    r"\bdesktop\b(?!\s+monitor\b)|готовый\s+pc|\bideacentre\b|\bthinkcentre\b|\bexpertcenter\b|\boptiplex\b|"
+    r"\bproone\b|\beliteone\b|\bomnistudio\b|\bprostudio\b|\belitestudio\b|\beliteboard\b|"
+    r"\bprodesk\b|\belitedesk\b|\bveriton\b|\bthinkstation\b|\bprecision\s+tower\b|"
+    r"\bimac\b|\bmac\s+mini\b|\bmac\s+studio\b|\bmac\s+pro\b|"
+    r"\byoga\s+(?:aio\s+)?(?:27|32)[a-z0-9]*\b|"
+    r"\bhp\s+(?:22|24|27)-c[a-z]\d+|\bacer\s+aspire\s+c2\d|\blenovo\s+[av]10[05]\b)",
     re.I,
 )
+_AIO_DESKTOP_SCREEN_OR_BUNDLE_RE = re.compile(
+    r"(\b(21\.5|23[.,]8|24|27|31[.,]5|32)\s*(?:[\"”']|\s+(?:fhd|qhd|4k|uhd|ips))\b|"
+    r"(?:wireless\s+|wired\s+)?(?:key|keyboard|клавиатур\w*)\s*\+\s*(?:mouse|мыш\w*))",
+    re.I,
+)
+
+# Genuine Laptop signals (explicit keywords, laptop-only model lines, or brand + laptop specs)
+_EXPLICIT_LAPTOP_WORD_RE = re.compile(
+    r"(ноутбук|\blaptop\b|\bnotebook\b|\bmacbook\b|\bultrabook\b|ультрабук)",
+    re.I,
+)
+_LAPTOP_ONLY_SERIES_RE = re.compile(
+    r"(\bvivobook\b|\bzenbook\b|\bthinkpad\b|\bthinkbook\b|\bprobook\b|\belitebook\b|\bomnibook\b|"
+    r"\bmatebook\b|\bmagicbook\b|\baero\s+x\d{2}\b|\bstealth\s+1[45678]\b|\bvector\s+1[5678]\b|"
+    r"\braider\s+1[678]\b|\bprestige\s+1[3456]\b|\bmodern\s+1[45]\b|\bsurface\s+laptop\b|"
+    r"\bxps\s+1[34567]\b|\blatitude\s+\d|\bvostro\s+1[456]\b|\binspiron\s+1[3456]\b|"
+    r"\bswift\s+(?:go\s+|edge\s+|x\s+)?\d|\bdell\s+pro\s+1[3456]\b|"
+    r"\btuf\s+gaming\s+[af]1[4567]\b|\brog\s+strix\s+g1[5678]\b|\brog\s+zephyrus\b|\brog\s+flow\b|"
+    r"\bomen\s+(?:max\s+|transcend\s+)?1[4567]\b|\bvictus\s+1[56]\b|"
+    r"\bloq\s+1[56]\b|\blegion\s+(?:pro\s+|slim\s+)?[579]\s*1[456]\b|"
+    r"\bkatana\s+(?:1[57]|a1[57]|b1[23]|gf\d{2})\b|\bcyborg\s+1[45]\b|\bthin\s+1[45]\b)",
+    re.I,
+)
+_LAPTOP_SHARED_SERIES_RE = re.compile(
+    r"(\bideapad\b|\bvictus\b|\bomen\b|\bpredator\b|\bloq\b|\blegion\b|\bkatana\b|\bpavilion\b|\benvy\b|\bnitro\b|\baspire\b)",
+    re.I,
+)
+_LAPTOP_BRAND_FULL_SPEC_RE = re.compile(
+    r"\b(acer|asus|hp|lenovo|msi|dell|gigabyte|huawei|honor|chuwi|tecno|techno|infinix|thunderobot|machenike|apple|samsung|lg|razer)\b.*"
+    r"(?:/.*(?:ddr|lpddr).*/.*(?:ssd|nvme)|\b(?:ddr[45]|lpddr[45]x?)\s*\d+\s*gb\b.*\b(?:ssd|nvme)\b)",
+    re.I,
+)
+
 _MB_RE = re.compile(
     r"(^\s*mb\b|\bmb\s+(asus|msi|gigabyte|asrock|maxsun|biostar|colorful|huananzhi|esonic|arktek)\b|"
     r"материнск|мат\.\s*плат|\bmotherboard\b|\bmainboard\b|"
@@ -99,7 +192,9 @@ _CASE_RE = re.compile(
     re.I,
 )
 _CASE_FALSE_RE = re.compile(
-    r"(^\s*(водян|кулер|cpu\s+cooler|блок\s*питан|power\s+supp?ll?y|вентилятор|mouse|keyboard|headset)|принтер|экран|штатив|чехол|сумк|рюкзак|кейс\s+для|наушник|кабел|картридж|микрофон|аксессуар|подставк|переходник|адаптер|хаб|hub|держател|веб-камер|роутер|router|свитч|switch|ибп|ups|водяной\s+кулер)",
+    r"(^\s*(водян|кулер|cpu\s+cooler|блок\s*питан|power\s+supp?ll?y|вентилятор|mouse|keyboard|headset|fan\b)|"
+    r"принтер|экран|штатив|чехол|сумк|рюкзак|кейс\s+для|наушник|кабел|картридж|микрофон|аксессуар|подставк|переходник|адаптер|хаб|hub|держател|веб-камер|роутер|router|свитч|switch|ибп|ups|водяной\s+кулер|"
+    r"\bx-fan\b|\b120mm\s+fan\b|\b140mm\s+fan\b)",
     re.I,
 )
 _PSU_RE = re.compile(
@@ -112,7 +207,8 @@ _COOLER_RE = re.compile(
     r"(кулер|\bcooler\b|водян\w*\s+охлажд|охлажден|сво\b|\bliquid\s+cool|\baio\s+(120|240|280|360|420)\b|"
     r"\bdeepcool\s+(ag|ak|le|ls|lt|lq|lm|gammaxx|ice|alta|theta|assassin|mystique)\b|"
     r"\bid[- ]?cooling\s+(se|frozn|zoomflow|frostflow|dashflow|fx|sl|dx|is)\b|"
-    r"\btryx\b|\bthermalright\b|\bpc\s*cooler\b|\bpccooler\b|вентилятор\s+для\s+корп|case\s+fan)",
+    r"\btryx\b|\bthermalright\b|\bpc\s*cooler\b|\bpccooler\b|вентилятор\s+для\s+корп|case\s+fan|"
+    r"^\s*fan\s*-|\b(?:80|92|120|140)mm\s+fan\b|\bx-fan\b|\bjonsbo\s+fan\b|\bfan\.air\b)",
     re.I,
 )
 _COOLER_FALSE_RE = re.compile(r"(подставк\w*\s+для\s+ноут|cooling\s+pad|ноутбук|термопаст|thermal\s+paste)", re.I)
@@ -125,82 +221,199 @@ _SSD_RE = re.compile(
     r"(\bssd\b|\bnvme\b|\bm\.?2\s*(2280|2242|2230|nvme|pcie|sata)?\b|\bhdd\b|жестк\w*\s+диск|накопител)",
     re.I,
 )
-_SSD_FALSE_RE = re.compile(r"(бокс\s+для|карман\s+для|enclosure|переходник|адаптер|радиатор\s+для\s+ssd|кабел)", re.I)
-_MONITOR_RE = re.compile(
-    r"(^\s*монитор\b|\bмонитор\b|\bmonitors?\b|\b(21\.5|22|23\.8|24|24\.5|27|28|29|31\.5|32|34|38|49)[\"”]\s*(fhd|qhd|wqhd|uhd|4k|ips|va|oled|curved|gaming|\d{2,3}\s*hz))",
-    re.I,
-)
-_MONITOR_FALSE_RE = re.compile(r"(portable\s+monitor|кронштейн|подставк|кабел|переходник|креплени|держател|матриц|стекло|пленк|салфетк|чистящ|моноблок|monoblok|\baio\b|\bmb\b)", re.I)
+_SSD_FALSE_RE = re.compile(r"(бокс\s+для|карман\s+для|enclosure|переходник|адаптер|радиатор\s+для\s+ssd|кабел|hub|хаб)", re.I)
+_MONITOR_RE = _MONITOR_WORD_RE
 _CHAIR_RE = re.compile(r"(кресл|\bchair\b|\bdxracer\b|\bcougar\s+(armor|hotrod|defensor|fusion|terminator)\b|\bandaseat\b|\b2e\s+gaming\s+(bushido|ogre|hebi|cha)\b)", re.I)
-_HEADSET_RE = re.compile(r"(наушник|гарнитур|\bheadset\b|\bhedaset\b|\bheadphone|\bearphone|\bearbuds|\bairpods\b|tws\b)", re.I)
-_KEYBOARD_RE = re.compile(r"(клавиатур|\bклав\.|\bклв\b|\bkeyboard\b)", re.I)
+_HEADSET_RE = re.compile(r"(наушник|гарнитур|\bheadset\b|\bhedaset\b|\bheadphone|\bearphone|\bearbuds|\bairpods\b|\btws\b)", re.I)
+_HEADSET_FALSE_RE = re.compile(r"(подставк\w*\s+для\s+наушник|\bheadset\s+stand\b|амбушюр|чехол\s+для\s+наушник|кабел\w*\s+для\s+наушник)", re.I)
+_KEYBOARD_RE = re.compile(r"(клавиатур|\bклав\.|\bклв\b|\bkeyboard\b|\blegion\s+k\d{3}\b)", re.I)
+_KEYBOARD_FALSE_RE = re.compile(r"(клавиатур\w*\s+для\s+ноут|key\s*\+\s*mouse|keyboard\s*\+\s*mouse)", re.I)
 _MOUSE_RE = re.compile(r"(мышь|мышк|\bmouse\b)", re.I)
-_MOUSE_FALSE_RE = re.compile(r"(коврик|\bmouse\s*pad\b|\bpad\b|глайд|ножк)", re.I)
+_MOUSE_FALSE_RE = re.compile(r"(коврик|\bmouse\s*pad\b|\bmousepad\b|\bpad\b|глайд|ножк|key\s*\+\s*mouse|keyboard\s*\+\s*mouse)", re.I)
+_SPEAKER_INLINE_RE = re.compile(r"(\bspeaker\b|колонк|акустич|сабвуфер|soundbar)", re.I)
 
 
-def classify_product(name: str, params: str = "", brand: str = "") -> str:
-    txt = f"{name} {params}".strip()
-    low = txt.lower()
+def _is_monitor_text(txt: str) -> bool:
+    if _MONITOR_FALSE_RE.search(txt):
+        return False
+    # Never classify a full PC (CPU + DDR + SSD) as a monitor
+    if _FULL_PC_SPEC_RE.search(txt) or _EXPLICIT_LAPTOP_WORD_RE.search(txt) or _SYSTEM_AIO_DESKTOP_RE.search(txt):
+        return False
+    if _MONITOR_WORD_RE.search(txt):
+        return True
+    if _MONITOR_MODEL_FAMILY_RE.search(txt) and not _MOUSE_RE.search(txt) and not _KEYBOARD_RE.search(txt) and not _HEADSET_RE.search(txt):
+        return True
+    if _MONITOR_SPEC_COMBO_RE.search(txt) and _MONITOR_DISPLAY_TRAIT_RE.search(txt):
+        return True
+    return False
 
-    # 1. Full systems first so their specs don't trigger CPU/RAM/SSD/Monitor
-    if _SYSTEM_LAPTOP_RE.search(txt):
-        return "laptop"
-    if _SYSTEM_AIO_DESKTOP_RE.search(txt) and not _COOLER_RE.search(name):
+
+def _is_aio_or_desktop_text(txt: str) -> bool:
+    if _COOLER_RE.search(txt) and not re.search(r"(моноблок|monoblok|all[- ]in[- ]one|ideacentre|omnistudio|prostudio|elitestudio)", txt, re.I):
+        return False
+    if _SYSTEM_AIO_DESKTOP_RE.search(txt):
+        return True
+    if _FULL_PC_SPEC_RE.search(txt) and not _EXPLICIT_LAPTOP_WORD_RE.search(txt):
+        if _AIO_DESKTOP_SCREEN_OR_BUNDLE_RE.search(txt):
+            return True
+    return False
+
+
+def _is_standalone_mousepad(txt: str) -> bool:
+    return bool(_MOUSEPAD_ONLY_RE.search(txt) and not _KEYBOARD_RE.search(txt))
+
+
+def _is_laptop_text(txt: str) -> bool:
+    if _ACCESSORY_TRAP_RE.search(txt) or _is_standalone_mousepad(txt):
+        return False
+    if _is_monitor_text(txt):
+        return False
+    if _is_aio_or_desktop_text(txt):
+        return False
+    if _EXPLICIT_LAPTOP_WORD_RE.search(txt):
+        return True
+    if _LAPTOP_ONLY_SERIES_RE.search(txt):
+        return True
+    if _LAPTOP_BRAND_FULL_SPEC_RE.search(txt):
+        return True
+    if _LAPTOP_SHARED_SERIES_RE.search(txt) and _FULL_PC_SPEC_RE.search(txt):
+        return True
+    return False
+
+
+def _classify_single_text(txt: str, brand: str = "") -> str:
+    low = txt.lower().strip()
+    if not low:
         return "other"
 
-    # 2. Gaming chairs
+    # 0. Explicit PC Cases first when title begins with Корпус/Case (cases may mention built-in monitor/AIO/fans)
+    if re.match(r"^\s*(?:корпус|case)\b", low) and not _CASE_FALSE_RE.search(txt):
+        return "case"
+
+    # 1. Explicit Motherboards before Monitor/RAM/CPU (MB descriptions mention "support 3 monitors", DDR4/DDR5, LGA1700)
+    if _MB_RE.search(txt) and not _FULL_PC_SPEC_RE.search(txt) and not _SYSTEM_AIO_DESKTOP_RE.search(txt):
+        return "mb"
+
+    # 2. Explicit Accessory Traps (backpacks, standalone mousepads, stands, brackets, enclosures, thermal paste, racks)
+    if _ACCESSORY_TRAP_RE.search(txt) or _is_standalone_mousepad(txt):
+        return "other"
+
+    # 3. Standalone Monitors BEFORE Laptops (so HP OMEN 27qs G2, Lenovo LOQ 25-10, LG UltraGear, etc. are ALWAYS monitors!)
+    if _is_monitor_text(txt):
+        return "monitor"
+
+    # 4. Standalone Peripherals BEFORE Laptops (so HP OMEN Mouse/Keyboard/Headset, Defender Katana Mouse, Redragon Predator Mouse are NEVER laptops!)
+    if not _FULL_PC_SPEC_RE.search(txt) and not _EXPLICIT_LAPTOP_WORD_RE.search(txt) and not _SYSTEM_AIO_DESKTOP_RE.search(txt):
+        if _CHAIR_RE.search(txt):
+            return "chair"
+        if _HEADSET_RE.search(txt) and not _HEADSET_FALSE_RE.search(txt):
+            return "headset"
+        if (_KEYBOARD_RE.search(txt) and not _KEYBOARD_FALSE_RE.search(txt)) or "ms combo" in low:
+            return "keyboard"
+        if _MOUSE_RE.search(txt) and not _MOUSE_FALSE_RE.search(txt):
+            return "mouse"
+        if _SPEAKER_INLINE_RE.search(txt):
+            return "other"
+
+    # 5. Full systems: AIO / Monoblok / Desktop FIRST, then Laptop
+    if _is_aio_or_desktop_text(txt):
+        return "other"
+    if _is_laptop_text(txt):
+        return "laptop"
+
+    # 6. Gaming chairs
     if _CHAIR_RE.search(txt):
         return "chair"
 
-    # 3. Motherboards (before RAM/Monitor/CPU)
-    if _MB_RE.search(txt):
-        return "mb"
-
-    # 4. GPUs (before RAM/CPU)
+    # 7. GPUs (before RAM/CPU)
     if _GPU_RE.search(txt):
         return "gpu"
 
-    # 5. CPUs
-    if _CPU_RE.search(txt) and not _COOLER_RE.search(name) and "корпус" not in low:
+    # 8. CPUs
+    if _CPU_RE.search(txt) and not _COOLER_RE.search(txt) and "корпус" not in low:
         return "cpu"
 
-    # 6. Cases (before PSU/Cooler because cases can include bundled PSU or AIO)
+    # 9. Cases (before PSU/Cooler because cases can include bundled PSU or AIO)
     if _CASE_RE.search(txt) and not _CASE_FALSE_RE.search(txt):
         return "case"
 
-    # 7. Coolers
+    # 10. Coolers
     if _COOLER_RE.search(txt) and not _COOLER_FALSE_RE.search(txt):
         return "cooler"
 
-    # 8. PSUs
+    # 11. PSUs
     if _PSU_RE.search(txt) and not _PSU_FALSE_RE.search(txt):
         return "psu"
 
-    # 9. RAM
+    # 12. RAM
     if _RAM_RE.search(txt) and not _RAM_FALSE_RE.search(txt):
         return "ram"
 
-    # 10. SSD / Storage
+    # 13. SSD / Storage
     if _SSD_RE.search(txt) and not _SSD_FALSE_RE.search(txt):
         return "ssd"
 
-    # 11. Monitors
-    if _MONITOR_RE.search(txt) and not _MONITOR_FALSE_RE.search(txt):
-        return "monitor"
-
-    # 12. Headsets
-    if _HEADSET_RE.search(txt):
+    # 14. Headsets / Keyboards / Mice fallback
+    if _HEADSET_RE.search(txt) and not _HEADSET_FALSE_RE.search(txt):
         return "headset"
-
-    # 13. Keyboards (combos with mouse go to keyboard)
-    if _KEYBOARD_RE.search(txt) or "ms combo" in low:
+    if (_KEYBOARD_RE.search(txt) and not _KEYBOARD_FALSE_RE.search(txt)) or "ms combo" in low:
         return "keyboard"
-
-    # 14. Mice
     if _MOUSE_RE.search(txt) and not _MOUSE_FALSE_RE.search(txt):
         return "mouse"
 
     return "other"
+
+
+def classify_product(name: str, params: str = "", brand: str = "") -> str:
+    """
+    Determine canonical hardware category from product name, model, and technical parameters.
+    Name/model/spec signals ALWAYS override potentially wrong supplier folder/category labels in `params`.
+    """
+    clean_name = str(name or "").strip()
+    clean_params = str(params or "").strip()
+
+    # 1. Classify strictly from name + brand first so wrong supplier folder labels in `params`
+    #    (e.g., supplier putting a Gaming Monitor under "Ноутбуки") can NEVER poison the category!
+    name_cat = _classify_single_text(clean_name, brand=brand)
+    if name_cat != "other":
+        return name_cat
+
+    # If name itself is already a confirmed AIO/Desktop or explicit accessory trap, do NOT let params override it!
+    if clean_name and (_ACCESSORY_TRAP_RE.search(clean_name) or _is_aio_or_desktop_text(clean_name)):
+        return "other"
+
+    # 2. Only consult `params` when name itself had no clear category (e.g. bare SKU like "B760M-K")
+    if clean_params:
+        combined_cat = _classify_single_text(f"{clean_name} {clean_params}".strip(), brand=brand)
+        return combined_cat
+
+    return "other"
+
+
+def sanitize_supplier_category_params(name: str, params: str = "", brand: str = "") -> Tuple[str, bool]:
+    """
+    Detect and remove wrong supplier folder/category labels stored in `params`
+    when they conflict with the real category inferred from `name`.
+    Returns (cleaned_params, was_corrected).
+    """
+    raw_params = str(params or "").strip()
+    if not raw_params:
+        return "", False
+
+    real_cat = classify_product(name, "", brand)
+    if real_cat == "other":
+        # Check if name is an AIO/monoblok/accessory while supplier labeled it laptop/monitor/etc.
+        if _ACCESSORY_TRAP_RE.search(name) or _is_aio_or_desktop_text(name):
+            param_cat = _classify_single_text(raw_params, brand=brand)
+            if param_cat != "other":
+                return "", True
+        return raw_params, False
+
+    param_cat = _classify_single_text(raw_params, brand=brand)
+    if param_cat != "other" and param_cat != real_cat:
+        # Supplier put this product under a wrong category folder (e.g. Monitor under "Ноутбуки")!
+        return "", True
+    return raw_params, False
 
 
 def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
@@ -340,19 +553,39 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
 
     elif category == "cooler":
         is_liquid = bool(re.search(r"водян|liquid|aio|240|280|360|420|mystique|le\d{3}|ls\d{3}|lt\d{3}|lq\d{3}|zoomflow|frostflow|poseidon", low))
-        is_case_fan = bool(re.search(r"вентилятор\s+для\s+корп|case\s+fan|корпусн\w*\s+вентилятор|\bfan\s+pack\b|\b3\s*in\s*1\b", low))
+        is_case_fan = bool(
+            re.search(
+                r"вентилятор\s+для\s+корп|case\s+fan|корпусн\w*\s+вентилятор|\bfan\s+pack\b|\b3\s*in\s*1\b|"
+                r"^\s*fan\s*-|\b(?:80|92|120|140)mm\s+fan\b|\bx-fan\b|\bjonsbo\s+fan\b|\bfan\.air\b",
+                low,
+            )
+        )
         specs["cooler_type"] = "Case Fan" if is_case_fan else ("Liquid AIO" if is_liquid else "Air Tower")
 
     elif category == "monitor":
-        m_in = re.search(r"(\d{2}(?:[.,]\d)?)\s*(?:\"|”|''|inch|дюйм)", low)
+        m_in = re.search(r"\b(\d{2}(?:[.,]\d)?)\s*(?:\"|”|''|inch|дюйм)", low)
         if m_in:
             specs["screen_inch"] = m_in.group(1).replace(",", ".") + '"'
         m_hz = re.search(r"(\d{2,3})\s*hz", low)
         if m_hz:
             specs["refresh_hz"] = f"{m_hz.group(1)} Hz"
-        for panel in ("OLED", "IPS", "VA", "TN"):
-            if re.search(rf"\b{panel.lower()}\b", low):
+        m_ms = re.search(r"(\d+(?:[.,]\d+)?)\s*(?:ms|mc|мс)\b", low)
+        if m_ms:
+            specs["response_ms"] = f"{m_ms.group(1).replace(',', '.')} ms"
+        for panel in ("QD-OLED", "OLED", "Mini-LED", "Fast IPS", "IPS", "VA", "TN"):
+            if re.search(rf"\b{re.escape(panel.lower())}\b", low):
                 specs["panel"] = panel
+                break
+        for res_pat, res_lbl in [
+            (r"4k|uhd|3840\s*[x×]\s*2160", "4K UHD 3840×2160"),
+            (r"uwqhd|3440\s*[x×]\s*1440", "UWQHD 3440×1440"),
+            (r"wqhd", "WQHD 3440×1440" if "3440" in low else "QHD 2560×1440"),
+            (r"qhd|2560\s*[x×]\s*1440|2k\b", "QHD 2560×1440"),
+            (r"wqxga|2520\s*[x×]\s*1600", "WQXGA 2520×1600"),
+            (r"fhd|1920\s*[x×]\s*1080|full\s*hd", "FHD 1920×1080"),
+        ]:
+            if re.search(res_pat, low):
+                specs["resolution"] = res_lbl
                 break
 
     elif category == "case":
@@ -365,6 +598,8 @@ def is_builder_eligible(category: str, specs: Dict[str, Any], name: str) -> bool
     if category not in ALL_BUILDER_SLOTS:
         return False
     low = name.lower()
+    if category == "monitor" and "portable" in low:
+        return False
     if category == "ram" and specs.get("form_factor") == "SODIMM":
         return False
     if category == "ssd" and (specs.get("external") or specs.get("storage_type") == "HDD"):

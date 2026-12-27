@@ -582,9 +582,8 @@ class AIDelcomV6Engine:
                 lines.append(f"💰 Narxi: {price_fmt} so‘m")
             if m.get("product") is not None:
                 stk = self.stock.check_stock(m["product"], requested_qty=q)
-                lines.append(stk.customer_status_uz)
-            else:
-                lines.append("✅ Mavjud")
+                if stk.status in ("confirmed", "multi_supplier", "insufficient"):
+                    lines.append(stk.customer_status_uz)
             return "\n".join(lines)
 
         header = f"📦 Rasmdagi mahsulot bo‘yicha mos variantlar ({detected_label}):\n" if detected_label else "📦 Rasmdagi mahsulot bo‘yicha mos variantlar:\n"
