@@ -79,8 +79,9 @@ class Product:
 SUPPLIER_PRIORITY = {
     "delcom": 1,
     "age computers": 2,
-    "fortpro": 3,
-    "r23": 4,
+    "unidis": 3,
+    "fortpro": 4,
+    "r23": 5,
 }
 
 # Delcom channel priority brands for Case & Cooler slots
@@ -453,7 +454,7 @@ def sanitize_title(title: str) -> str:
 
 def strip_supplier_artifacts(title: str) -> str:
     s = sanitize_title(title)
-    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|r23)\b", "", s, flags=re.I)
+    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|unidis|r23)\b", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*на\s+количеств[еа][^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*опт[^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*маркировка\s*\)", "", s, flags=re.I)
@@ -1918,6 +1919,7 @@ class CatalogStore:
             "delcom": [],
             "age_xlsx": [],
             "age_tg": [],
+            "unidis": [],
             "fortpro": [],
             "r23": [],
         }
@@ -2131,7 +2133,7 @@ class CatalogStore:
 
     def all_products(self) -> List[Product]:
         out: List[Product] = []
-        for k in ("delcom", "age_tg", "age_xlsx", "fortpro", "r23"):
+        for k in ("delcom", "age_tg", "age_xlsx", "unidis", "fortpro", "r23"):
             out.extend(self.by_source.get(k, []))
         return out
 
@@ -2166,7 +2168,7 @@ class CatalogStore:
         """Report newest date, age in days, and freshness status per supplier source."""
         now = datetime.now(TASHKENT_TZ)
         report: Dict[str, Dict[str, object]] = {}
-        for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
+        for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23"):
             items = self.by_source.get(key, [])
             dates = [self._parse_date(p.date) for p in items]
             valid = [d for d in dates if d is not None]
@@ -2187,7 +2189,7 @@ class CatalogStore:
     def stale_warnings(self) -> List[str]:
         rep = self.freshness_report()
         warns: List[str] = []
-        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
+        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23"}
         for k, info in rep.items():
             if info["status"] in ("WARN", "STALE"):
                 warns.append(f"{names.get(k, k)}: {info['latest_date']} ({info['age_days']} kun oldingi)")
@@ -2199,6 +2201,7 @@ class CatalogStore:
             "age_xlsx": len(self.by_source.get("age_xlsx", [])),
             "age_tg": len(self.by_source.get("age_tg", [])),
             "fortpro": len(self.by_source.get("fortpro", [])),
+            "unidis": len(self.by_source.get("unidis", [])),
             "r23": len(self.by_source.get("r23", [])),
             "total": sum(len(v) for v in self.by_source.values()),
         }
@@ -4215,10 +4218,10 @@ class CatalogStore:
 
 def format_freshness_lines(cat_store: CatalogStore) -> str:
     rep = cat_store.freshness_report()
-    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "fortpro": "FortPro", "r23": "R23"}
+    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23"}
     icons = {"FRESH": "🟢", "OK": "🟢", "WARN": "🟡", "STALE": "🔴", "EMPTY": "⚪"}
     lines: List[str] = []
-    for key in ("delcom", "age_xlsx", "age_tg", "fortpro", "r23"):
+    for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23"):
         info = rep[key]
         ico = icons.get(str(info["status"]), "⚪")
         age_str = f", {info['age_days']} kun" if info["age_days"] is not None else ""
