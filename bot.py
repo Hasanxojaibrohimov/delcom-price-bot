@@ -611,6 +611,44 @@ def _deserialize_products(rows: List[Dict[str, Any]]) -> List[Product]:
     return out
 
 
+def load_unidis():
+    """Read the private USD cash price snapshot; no supplier costs in git."""
+    import gzip
+    import math
+
+    encoded = os.getenv("UNIDIS_PRICE_GZ_1", "") + os.getenv("UNIDIS_PRICE_GZ_2", "")
+    if not encoded:
+        return
+    try:
+        data = json.loads(gzip.decompress(base64.b64decode(encoded, validate=True)))
+        date = data["date"]
+        age = (datetime.now(TASHKENT_TZ).date() - datetime.strptime(date, "%Y-%m-%d").date()).days
+        if not 0 <= age <= store.stale_max_days:
+            if store.by_source.get("unidis"):
+                store.set_source_products("unidis", [], utc_now_str())
+            logger.warning("Unidis snapshot outside freshness window")
+            return
+        if store.by_source.get("unidis"):
+            return
+        items = []
+        seen = set()
+        for sku, name, brand, model, params, usd in data["items"]:
+            if not sku or sku in seen or not name.strip() or not math.isfinite(usd) or usd <= 0:
+                raise ValueError("Invalid Unidis row")
+            seen.add(sku)
+            items.append(Product(
+                sku=sku, name=name, brand=brand, model=model, params=params,
+                price=usd, currency="USD", stock="Aniqlashtiriladi",
+                source="Unidis", price_type="cash", date=date, source_url="",
+            ))
+        if not items:
+            raise ValueError("Empty Unidis list")
+        store.set_source_products("unidis", items, utc_now_str())
+        logger.info("Unidis loaded: %d USD products dated %s", len(items), date)
+    except Exception as exc:
+        logger.error("Unidis import failed: %s", type(exc).__name__)
+
+
 def load_fortpro_from_disk(force: bool = False) -> int:
     os.makedirs(DATA_DIR, exist_ok=True)
     csv_files = sorted(glob.glob(os.path.join(DATA_DIR, "fortpro_*.csv")))
@@ -1116,6 +1154,7 @@ async def sync_r23_remote() -> int:
 
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
+    load_unidis()
     load_fortpro_from_disk()
     if not store.by_source.get("delcom"):
         load_delcom_json_from_disk()
@@ -2554,6 +2593,7 @@ async def main() -> None:
 
     # Pre-load local baseline data immediately (with SHA-256 deduplication)
     load_delcom_json_from_disk()
+    load_unidis()
     load_fortpro_from_disk()
     load_age_fallback_from_disk()
     load_r23_from_disk()
