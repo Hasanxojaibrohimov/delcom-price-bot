@@ -75,7 +75,12 @@ from pc_builder import (
 )
 from product_cards_db import ProductCardsDB
 from smart_cache import APIGuard, sha256_bytes
-from tg_bot_api import TelegramBotAPIRunner
+from tg_bot_api import (
+    TelegramBotAPIRunner,
+    has_active_business_connection as _has_active_business_connection,
+    is_business_chat_managed as _is_business_chat_managed,
+    is_business_message_claimed as _is_business_message_claimed,
+)
 from zero_token_search import ZeroTokenSearchEngine
 
 load_dotenv()
@@ -101,6 +106,7 @@ R23_XLS_URL = (os.environ.get("R23_XLS_URL") or "").strip()
 SYNC_INTERVAL_SECONDS = int(os.environ.get("SYNC_INTERVAL_SECONDS", "3600"))
 OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
 CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "1"))
+BUSINESS_CLAIM_GRACE_SECONDS = float(os.environ.get("BUSINESS_CLAIM_GRACE_SECONDS", "1.0"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
 
@@ -309,6 +315,33 @@ def _record_tg_reply(chat_type: str, ok: bool, error: str = "") -> None:
     else:
         telegram_reply_stats["replies_failed"] = int(telegram_reply_stats.get("replies_failed", 0)) + 1
         telegram_reply_stats["last_reply_error"] = str(error or "")[:240]
+
+
+def _bot_api_status_safe() -> Dict[str, Any]:
+    if tg_bot_runner is not None and hasattr(tg_bot_runner, "status"):
+        try:
+            return tg_bot_runner.status()
+        except Exception as exc:
+            return {"token_configured": False, "active": False, "warnings": [f"Bot API status error: {type(exc).__name__}"]}
+    return {
+        "token_configured": False,
+        "active": False,
+        "single_reply_transport": "telethon",
+        "warnings": ["Bot API runner hali ishga tushmagan."],
+    }
+
+
+async def _business_bot_api_owns(chat_id: int, message_id: Any) -> bool:
+    """Return True when Bot API owns this Telegram Business chat/message (single reply transport).
+
+    A short grace lets Bot API's business_message claim arrive first. Normal personal chats
+    with no active Business connection are not delayed and stay on Telethon.
+    """
+    if not (_has_active_business_connection() or _is_business_chat_managed(chat_id)):
+        return False
+    if BUSINESS_CLAIM_GRACE_SECONDS > 0:
+        await asyncio.sleep(BUSINESS_CLAIM_GRACE_SECONDS)
+    return bool(_is_business_chat_managed(chat_id) or _is_business_message_claimed(chat_id, message_id))
 
 
 def utc_now_str() -> str:
@@ -1944,6 +1977,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "build_info": binfo,
                 "telegram_connected": tg_live_connected,
                 "bot_api_active": bool(tg_bot_runner and tg_bot_runner.active),
+                "bot_api_status": _bot_api_status_safe(),
                 "auto_reply_enabled": store.auto_reply_enabled,
                 "admin_notify_enabled": store.admin_notify_enabled,
                 "disabled_chats_count": len(store.disabled_chats),
@@ -2487,6 +2521,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         tg_live = bool(tg_connected and (client is None or client.is_connected()))
         return {
             "search_health": run_search_health_probe(),
+            "bot_api_status": _bot_api_status_safe(),
             "telegram_reply_health": {
                 "ok": bool(
                     tg_live
@@ -3050,11 +3085,11 @@ async def main() -> None:
                             return
                         v_text = str(tr.get("text") or "").strip().lstrip(". ")
                         logger.info(
-                            "V6 Saved Voice transcribed via %s (lang=%s, fallback=%s): %s",
+                            "V6 Saved Voice transcribed via %s (lang=%s, fallback=%s, chars=%d)",
                             tr.get("backend"),
                             tr.get("language") or "auto",
                             bool(tr.get("fallback_used")),
-                            v_text[:100],
+                            len(v_text),
                         )
                         if v_text:
                             await _handle_telegram_product_query(
@@ -3327,6 +3362,14 @@ async def main() -> None:
             return
 
         chat_id = event.chat_id
+        # Telegram Business chats are answered ONCE by Bot API so inline buttons work and
+        # Telethon never sends a duplicate text reply. Normal personal chats are unaffected.
+        if await _business_bot_api_owns(chat_id, getattr(event, "id", None)):
+            logger.info(
+                "Skipping Telethon chat=%s msg=%s: Telegram Business reply is handled once by Bot API",
+                chat_id, getattr(event, "id", None),
+            )
+            return
         now = time.time()
         if OWNER_SILENCE_SECONDS > 0 and now - last_owner_reply.get(chat_id, 0) < OWNER_SILENCE_SECONDS:
             logger.info("Skipping chat %s (owner replied manually recently)", chat_id)
@@ -3358,12 +3401,12 @@ async def main() -> None:
                         return
                     text = str(tr["text"]).strip()
                     logger.info(
-                        "V6 Voice transcribed chat=%s via %s (lang=%s, fallback=%s): %s",
+                        "V6 Voice transcribed chat=%s via %s (lang=%s, fallback=%s, chars=%d)",
                         chat_id,
                         tr.get("backend"),
                         tr.get("language") or "auto",
                         bool(tr.get("fallback_used")),
-                        text[:100],
+                        len(text),
                     )
             except Exception as exc:
                 logger.error("V6 Voice error chat=%s: %s", chat_id, exc)

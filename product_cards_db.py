@@ -145,6 +145,11 @@ class ProductCardsDB:
                     post_date TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (channel, msg_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS callback_tokens (
+                    token TEXT PRIMARY KEY,
+                    product_id TEXT NOT NULL
+                );
                 """
             )
             # Ensure base counters exist
@@ -841,6 +846,19 @@ class ProductCardsDB:
         with self._conn() as conn:
             row = conn.execute("SELECT * FROM product_cards WHERE product_id=?", (product_id,)).fetchone()
         return self._row_to_dict(row) if row else None
+
+    def save_callback_token(self, token: str, product_id: str) -> None:
+        """Persist a short callback token for long product IDs (callback_data must be <= 64 bytes)."""
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO callback_tokens (token, product_id) VALUES (?, ?)",
+                (str(token), str(product_id)),
+            )
+
+    def resolve_callback_token(self, token: str) -> str:
+        with self._conn() as conn:
+            row = conn.execute("SELECT product_id FROM callback_tokens WHERE token=?", (str(token),)).fetchone()
+        return str(row["product_id"]) if row else ""
 
     def get_by_canonical_key(self, canonical_key: str) -> Optional[Dict[str, Any]]:
         with self._conn() as conn:

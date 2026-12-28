@@ -96,3 +96,17 @@ Telegram shaxsiy chat, Business va bot orqali kelgan ovozli xabarlar avtomatik m
 - **Railway Variables:** `GROQ_API_KEY` ni qo'shing (Groq console'dan olinadi). Kalitni GitHub'ga yoki loglarga yozmang. Qo'shimcha sozlamalar: `WHISPER_MODEL=tiny`, `VOICE_MAX_RAM_MB=550`, `VOICE_LANGUAGE` (bo'sh qoldirsangiz til avtomatik aniqlanadi).
 - **Holatni tekshirish:** `GET /health` javobidagi `voice_status` (`ready`, `backends`, `groq_configured`, `local_installed`).
 - **Xavfsizlik:** Botda avto-javob o'chirilgan bo'lsa, shaxsiy chatlardagi ovozli xabarlar qayta ishlanmaydi. Vaqtinchalik audio fayllar avtomatik o'chiriladi.
+
+---
+
+## 🔘 Telegram Business inline tugmalar (4 tugma)
+
+Mijozga shaxsiy profil chatidan yuborilgan mahsulot javobida haqiqiy 2×2 inline tugmalar chiqadi: **🛒 Buyurtma berish**, **📋 To‘liq parametrlar**, **🔄 Analoglari**, **📤 Ulashish**. Tugmalar matn va ovozli so'rovda, rasmli yoki rasmsiz javobda, legacy fallback javobida ham (yakka tasdiqlangan mahsulot ID bo'lsa) ishlaydi.
+
+**Talab qilinadigan sozlamalar (Railway va Telegram):**
+1. Railway → Variables → `TG_BOT_TOKEN` (yoki `BOT_TOKEN`) bot tokenini qo'shing. Tokenni GitHub'ga yoki loglarga yozmang.
+2. Telegramda `@BotFather` → botingiz → **Bot Settings → Business Mode → Turn on**.
+3. Telegram → **Settings → Telegram Business → Chatbots** → botni ulang. Bot faqat shu ulanish orqali kelgan va `can_reply=true` bo'lgan chatlarga Business javob yuboradi.
+4. `GET /health` dagi `bot_api_status` ni tekshiring: `token_configured`, `active`, `can_connect_to_business`, `business_connections`, `enabled_business_connections`, `single_reply_transport`, `warnings`.
+
+**Muhim:** Business chatda javobni faqat Bot API yuboradi (inline tugmalar uchun); Telethon dublikat javob yubormaydi. Oddiy shaxsiy chatlar avvalgidek Telethon orqali ishlaydi. Botda avto-javob OFF yoki Business ulanishi disabled bo'lsa, xabar ham callback ham qayta ishlanmaydi. Buyurtma: miqdor → telefon → tasdiqlash tugmasi; takror bosish dublikat buyurtma yaratmaydi. `callback_data` har doim 64 baytdan oshmaydi.

@@ -810,6 +810,18 @@ class MiniAppStorage:
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS bot_order_requests (
+                    request_token TEXT PRIMARY KEY,
+                    chat_id TEXT NOT NULL,
+                    product_id TEXT NOT NULL,
+                    qty INTEGER NOT NULL DEFAULT 1,
+                    phone TEXT NOT NULL DEFAULT '',
+                    state TEXT NOT NULL DEFAULT 'draft',
+                    order_no TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             for k, v in DEFAULT_SETTINGS.items():
@@ -963,6 +975,54 @@ class MiniAppStorage:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM custom_products WHERE id=?", (pid,))
             return cur.rowcount > 0
+
+    # --- Telegram Bot order drafts (duplicate-click protection) ---
+    def save_bot_order_request(
+        self,
+        request_token: str,
+        chat_id: Any,
+        product_id: str,
+        qty: int,
+        phone: str = "",
+        state: str = "draft",
+        order_no: str = "",
+    ) -> None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_order_requests
+                  (request_token, chat_id, product_id, qty, phone, state, order_no, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(request_token) DO UPDATE SET
+                  chat_id=excluded.chat_id,
+                  product_id=excluded.product_id,
+                  qty=excluded.qty,
+                  phone=excluded.phone,
+                  state=excluded.state,
+                  order_no=excluded.order_no,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    str(request_token),
+                    str(chat_id),
+                    str(product_id),
+                    int(qty),
+                    str(phone or ""),
+                    str(state or "draft"),
+                    str(order_no or ""),
+                    now,
+                    now,
+                ),
+            )
+
+    def get_bot_order_request(self, request_token: str) -> Optional[Dict[str, Any]]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM bot_order_requests WHERE request_token=?",
+                (str(request_token),),
+            ).fetchone()
+        return dict(row) if row else None
 
     # --- Orders ---
     def create_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
