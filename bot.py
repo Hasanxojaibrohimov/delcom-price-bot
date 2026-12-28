@@ -479,6 +479,34 @@ def sync_cards_incremental() -> Dict[str, int]:
     return res
 
 
+def _catalog_reply_cards(reply, count):
+    """Resolve only exact, unambiguous catalog titles in customer display order."""
+    if not 1 <= count <= 6:
+        return []
+    lines = reply.splitlines()
+    titles = []
+    for line in lines:
+        prefix = "• " if count == 1 else f"{len(titles) + 1}. "
+        if line.startswith(prefix):
+            titles.append(line[len(prefix):].strip())
+    if len(titles) != count or len(set(titles)) != count:
+        return []
+    wanted = set(titles)
+    products = {}
+    for item in store.fresh_products():
+        title = strip_supplier_artifacts(item.name).strip()
+        if title in wanted:
+            if title in products:
+                return []
+            products[title] = item
+    if len(products) != count:
+        return []
+    cards = [cards_db.get_for_product(products[t]) for t in titles]
+    if any(not c or not c.get("in_stock") for c in cards):
+        return []
+    return cards
+
+
 async def send_telethon_product_card(
     client: TelegramClient,
     chat_id: int,
@@ -2919,8 +2947,30 @@ async def main() -> None:
             if res.get("is_export") and res.get("export_rows"):
                 await _send_export_if_requested(chat_id, res)
             else:
-                # Customer receives ONLY the customer-safe UZS-only selling price reply!
-                await _safe_reply(event, str(res["reply"])[:4096], is_saved=is_saved_messages)
+                reply = str(res["reply"])[:4096]
+                sent_card = False
+                if not res.get("not_found"):
+                    zero_search.pending_choices.pop(sid, None)
+                    try:
+                        cards = await asyncio.to_thread(
+                            _catalog_reply_cards, reply, int(res["matches_count"])
+                        )
+                        if len(cards) == 1 and len(reply.encode("utf-16-le")) <= 2048:
+                            card = cards[0]
+                            await send_telethon_product_card(
+                                client, chat_id, card, reply, reply_to=event.id,
+                                remember_saved=is_saved_messages,
+                            )
+                            # The sender delivers the caption itself for missing images.
+                            sent_card = True
+                            zero_search.last_product[sid] = card["product_id"]
+                        elif len(cards) > 1:
+                            zero_search.pending_choices[sid] = [c["product_id"] for c in cards]
+                            reply += "\n\nMahsulotni tanlash uchun raqamini yuboring."
+                    except Exception as exc:
+                        logger.warning("Catalog card unavailable: %s", exc)
+                if not sent_card:
+                    await _safe_reply(event, reply[:4096], is_saved=is_saved_messages)
             _record_tg_reply(chat_type, True)
             logger.info("Auto-replied (%s) to chat %s (matches=%d, not_found=%s)", chat_type, chat_id, res["matches_count"], bool(res.get("not_found")))
         except Exception as exc:
