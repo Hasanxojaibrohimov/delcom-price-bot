@@ -11,6 +11,20 @@ Baza **Google Sheets (`Delcom Price Agent`) + Google Apps Script** ustida 24/7 b
 
 ---
 
+## AIDelcom V6 shaxsiy chatlarini boshqarish
+
+Telegram’dagi **Saqlangan xabarlar (Избранное)** bo‘limiga `/chats` yuboring. So‘nggi shaxsiy suhbatlar orasidan kerakli ism yonidagi buyruqni nusxalab, shu bo‘limga yuboring. Suhbatdoshingiz buyruqni ham, tasdiqni ham ko‘rmaydi.
+
+| Buyruq | Natija |
+| --- | --- |
+| `/stop 123456789` | Ko‘rsatilgan chat uchun avtojavob to‘xtaydi. |
+| `/start 123456789` | Shu chatda yangi xabarlarga avtojavob qayta yoqiladi. |
+| `.chats` | To‘xtatilgan chatlarning ID raqamlari chiqadi. |
+
+Shaxsiy suhbatning o‘ziga ham `/stop` yoki `/start` yozishingiz mumkin. Bunda suhbatdoshingiz buyruqni ko‘radi. Tasdiq faqat Saqlangan xabarlarga keladi. `.chat off` va `.chat on` ham ishlaydi.
+
+Buyruqlarni faqat ulangan akkaunt egasi boshqaradi. To‘xtatilgan chatda yangi matn, ovozli xabar, rasm va fayllar uchun javob tayyorlanmaydi. Boshqa chatlarning holati o‘zgarmaydi. Umumiy avtojavob o‘chirilgan bo‘lsa, bitta chatni yoqish umumiy sozlamani o‘zgartirmaydi. Chatlar holati `DATA_DIR/state.json` faylida saqlanadi.
+
 ## 📁 Loyiha tuzilmasi
 
 - `apps_script/Code.gs` — Google Apps Script asosiy dvigateli (baza sinxronizatsiyasi, qidiruv, ustama hisoblash, Telegram Business webhook va Userbot JSON API)

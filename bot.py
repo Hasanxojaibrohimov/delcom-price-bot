@@ -108,6 +108,7 @@ from miniapp_db import MiniAppStorage
 from miniapp_routes import MiniAppContext, register_miniapp_routes
 from v6 import __product_name__, __version__
 from v6.admin_routes import register_v6_routes
+from v6.chat_controls import PersonalChatControls, is_chat_command
 from v6.engine import AIDelcomV6Engine
 from v6.price_monitor import parse_r23_price_file
 from v6.smart_memory import DISCOUNT_ASK_RE, serialize_build, serialize_custom_list
@@ -443,6 +444,7 @@ def format_bot_status_text() -> str:
         f"⚡ Avto-javob: {'YOQILGAN ✅' if store.auto_reply_enabled else 'OCHIRILGAN ⏸️'} | "
         f"🔐 Admin hisobot: {'YOQILGAN ✅' if store.admin_notify_enabled else 'OCHIRILGAN ⏸️'} | "
         f"🚫 O'chirilgan chatlar: {len(store.disabled_chats)}\n"
+        "💬 Shaxsiy chatlarni boshqarish uchun `/chats` yozing.\n"
         f"🎙 Smart Voice: {'FAOL ✅' if vst.get('ready') else 'SOZLANMAGAN ⚠️'} ({v_label})\n"
         f"🧠 Router: {mon['non_ai_pct']}% AI'siz | Cache: {mon['cache_hit_rate_pct']}% | Tejash: {mon['token_savings_pct']}%\n"
         f"📊 Jami baza: {c['total']} ta mahsulot\n"
@@ -2569,7 +2571,13 @@ async def main() -> None:
         except Exception as exc:
             logger.debug("Admin notify error: %s", exc)
 
+    def _resume_chat(chat_id: int) -> None:
+        last_owner_reply.pop(chat_id, None)
+        last_bot_reply.pop(chat_id, None)
+
+    chat_controls = PersonalChatControls(store, me.id, _safe_send_saved, _resume_chat)
     tg_bot_runner = TelegramBotAPIRunner(
+        chat_controls=chat_controls,
         store=store,
         storage=miniapp_storage,
         cards_db=cards_db,
@@ -2934,6 +2942,9 @@ async def main() -> None:
         if not event.is_private:
             return
 
+        if await chat_controls.handle_outgoing(event):
+            return
+
         # Saved Messages admin controls + direct CSV/XLSX/XLS upload + plain product queries
         if event.chat_id == me.id:
             if event.document and event.file and event.file.name:
@@ -3100,20 +3111,6 @@ async def main() -> None:
                 store.auto_reply_enabled = False
                 store.save_state()
                 await _safe_reply(event, "⏸️ Avto-javob O'CHIRILDI.", is_saved=True)
-                return
-            if low.startswith(".chat off "):
-                cid_raw = text[10:].strip()
-                if store.disable_chat(cid_raw):
-                    await _safe_reply(event, f"⏸️ Chat {cid_raw} uchun bot O'CHIRILDI.", is_saved=True)
-                else:
-                    await _safe_reply(event, "⚠️ Chat ID raqam bo'lishi kerak. Masalan: .chat off 123456789", is_saved=True)
-                return
-            if low.startswith(".chat on "):
-                cid_raw = text[9:].strip()
-                if store.enable_chat(cid_raw):
-                    await _safe_reply(event, f"✅ Chat {cid_raw} uchun bot YOQILDI.", is_saved=True)
-                else:
-                    await _safe_reply(event, "⚠️ Chat ID raqam bo'lishi kerak. Masalan: .chat on 123456789", is_saved=True)
                 return
             if low == ".chats":
                 dis = store.list_disabled_chats()
@@ -3287,17 +3284,6 @@ async def main() -> None:
                 return
             return
 
-        # Per-chat quick toggle from owner inside a personal chat (silent confirm to Saved Messages)
-        out_txt = (event.raw_text or "").strip().lower()
-        if out_txt == ".chat off":
-            store.disable_chat(event.chat_id)
-            await _safe_send_saved(f"⏸️ Shaxsiy chat {event.chat_id} uchun bot O'CHIRILDI.")
-            return
-        if out_txt == ".chat on":
-            store.enable_chat(event.chat_id)
-            await _safe_send_saved(f"✅ Shaxsiy chat {event.chat_id} uchun bot YOQILDI.")
-            return
-
         # Track manual owner messages to customers (ignore our own auto-replies & Business Bot replies)
         if getattr(getattr(event, "message", None), "via_business_bot_id", None):
             return
@@ -3310,15 +3296,11 @@ async def main() -> None:
     # --- Incoming Personal DM Auto-Reply (AIDelcom V6 Smart Sales Pro + Zero Token Smart Cards!) ---
     @client.on(events.NewMessage(incoming=True))
     async def on_incoming(event: events.NewMessage.Event) -> None:
-        if not store.auto_reply_enabled:
-            logger.debug("Skipping incoming chat=%s (auto_reply_enabled=False)", event.chat_id)
+        if not event.is_private or event.chat_id == me.id or is_chat_command(event.raw_text or ""):
             return
-        if not event.is_private:
-            return
-        if store.is_chat_disabled(event.chat_id):
-            logger.info("Skipping incoming chat=%s (bot disabled for this personal chat)", event.chat_id)
-            return
+        await chat_controls.run(event.chat_id, _reply_to_customer, event)
 
+    async def _reply_to_customer(event: events.NewMessage.Event) -> None:
         sender = await event.get_sender()
         sender_id = getattr(sender, "id", None) or getattr(event, "sender_id", None)
         if sender_id == me.id:
@@ -3410,7 +3392,7 @@ async def main() -> None:
             return
 
         # Strict security guard: NEVER accept or reply to admin dot-commands from strangers!
-        if text.startswith("."):
+        if text.startswith(".") or is_chat_command(text):
             logger.warning("Blocked admin dot-command attempt from non-admin chat=%s: %s", event.chat_id, text[:60])
             return
 

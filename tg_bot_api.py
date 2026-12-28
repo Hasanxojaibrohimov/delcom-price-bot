@@ -31,6 +31,7 @@ from card_renderer import stamp_price_on_existing_card
 from catalog import CatalogStore, format_int
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
+from v6.chat_controls import PersonalChatControls, is_chat_command
 from zero_token_search import (
     ZeroTokenSearchEngine,
     format_analogs_message,
@@ -79,8 +80,10 @@ class TelegramBotAPIRunner:
         public_base_url: str = "",
         voice_engine: Any = None,
         smart_query_cb: Optional[Callable[..., Any]] = None,
+        chat_controls: Optional[PersonalChatControls] = None,
     ) -> None:
         self.store = store
+        self.chat_controls = chat_controls
         self.storage = storage
         self.cards_db = cards_db
         self.search_engine = search_engine
@@ -323,9 +326,17 @@ class TelegramBotAPIRunner:
         if not chat_id or ":" not in data:
             return
 
+        await self._api_call(session, token, "answerCallbackQuery", {"callback_query_id": cb_id})
+        if not self._is_chat_allowed(chat_id, int(user.get("id") or 0), msg.get("business_connection_id") or ""):
+            return
+        if self.chat_controls:
+            await self.chat_controls.run(chat_id, self._reply_to_callback, session, token, chat_id, data)
+        else:
+            await self._reply_to_callback(session, token, chat_id, data)
+
+    async def _reply_to_callback(self, session: aiohttp.ClientSession, token: str, chat_id: int, data: str) -> None:
         action, pid = data.split(":", 1)
         prod = self.cards_db.get_by_id(pid)
-        await self._api_call(session, token, "answerCallbackQuery", {"callback_query_id": cb_id})
         if not prod:
             await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": "⚠️ Mahsulot bazadan topilmadi."})
             return
@@ -388,7 +399,7 @@ class TelegramBotAPIRunner:
             return
 
         user = msg.get("from") or {}
-        if user.get("is_bot"):
+        if user.get("is_bot") or msg.get("sender_business_bot"):
             return
         sender_id = int(user.get("id") or 0)
         biz_id = str(msg.get("business_connection_id") or "").strip()
@@ -397,6 +408,18 @@ class TelegramBotAPIRunner:
         if not self._is_chat_allowed(chat_id, sender_id, business_connection_id=biz_id):
             logger.debug("Bot API skipping chat=%s (disabled or owner business msg, biz=%s)", chat_id, bool(biz_id))
             return
+
+        if self.chat_controls:
+            await self.chat_controls.run(chat_id, self._reply_to_message, session, token, msg, is_business)
+        else:
+            await self._reply_to_message(session, token, msg, is_business)
+
+    async def _reply_to_message(
+        self, session: aiohttp.ClientSession, token: str, msg: Dict[str, Any], is_business: bool
+    ) -> None:
+        chat_id = int(msg["chat"]["id"])
+        user = msg.get("from") or {}
+        biz_id = str(msg.get("business_connection_id") or "").strip()
 
         def _reply_payload(extra: Dict[str, Any]) -> Dict[str, Any]:
             p = {"chat_id": chat_id, **extra}
@@ -444,7 +467,7 @@ class TelegramBotAPIRunner:
         if not text:
             return
         # Never allow voice/stranger messages to execute admin dot-commands
-        if text.startswith("."):
+        if text.startswith(".") or (is_business and is_chat_command(text)) or text.lower() == "/stop":
             return
 
         if text.startswith("/start") and not is_business:
