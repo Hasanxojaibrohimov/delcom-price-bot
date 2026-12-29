@@ -592,6 +592,13 @@ class ZeroTokenSearchEngine:
         if len(text) < 1 or text.startswith("."):
             return ZeroTokenResult(mode="ignore", latency_ms=(time.perf_counter() - t0) * 1000.0)
 
+        if re.fullmatch(r"(?:ra[hx]mat|ра[ҳх]мат)[.!\s🙏😊]*", text, re.IGNORECASE):
+            return ZeroTokenResult(
+                mode="action_reply",
+                text_reply="Salomat bo‘ling",
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
         # 0. Handle numeric selection from a previous disambiguation / analog list (1..6)
         if sid and sid in self.pending_choices and re.fullmatch(r"[1-6]", text):
             idx = int(text) - 1
