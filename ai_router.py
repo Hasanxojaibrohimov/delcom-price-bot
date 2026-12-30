@@ -201,6 +201,8 @@ class SmartModelRouter:
         self.free_accounts = set(os.environ.get("AI_FREE_PROVIDERS", "").lower().replace(" ", "").split(","))
         self.guard = guard
         self._cooldown = {}
+        from v6.ai_switch import AISwitch
+        self.ai_switch = AISwitch(self._cooldown)
         self._free_models = []
         self._free_models_until = 0.0
         self.portkey_enabled = os.environ.get("V7_USE_PORTKEY") == "1"
@@ -310,6 +312,30 @@ class SmartModelRouter:
 
     def has_ai_provider(self) -> bool:
         return bool(self._provider_chain(1) or self._provider_chain(2))
+
+    def switch_status(self):
+        prefixes = {
+            "groq": "GROQ_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN",
+            "gemini": "GEMINI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+            "cerebras": "CEREBRAS_API_KEY", "sambanova": "SAMBANOVA_API_KEY",
+            "siliconflow": "SILICONFLOW_API_KEY", "alibaba": "DASHSCOPE_API_KEY",
+            "hyperbolic": "HYPERBOLIC_API_KEY", "vercel": "VERCEL_AI_API_KEY",
+            "hetzner": "HETZNER_AI_API_KEY", "huggingface": "HF_API_KEY",
+            "ollama": "OLLAMA_API_KEY", "nvidia": "NVIDIA_API_KEY",
+            "cohere": "COHERE_API_KEY", "mistral": "MISTRAL_API_KEY",
+            "deepseek": "DEEPSEEK_API_KEY", "openai": "OPENAI_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY", "xai": "XAI_API_KEY",
+        }
+        credentials = {name: bool(os.environ.get(key)) for name, key in prefixes.items()}
+        return {
+            "provider_registry": self.ai_switch.status(V7_PROVIDER_CATALOG,
+                self._provider_chain(1) + self._provider_chain(2), credentials),
+            "team_mode": os.environ.get("V7_TEAM_MODE") == "1",
+            "local_first": True, "max_attempts": self.ai_switch.max_attempts,
+            "discovered_free_models": len(self._free_models),
+            "portkey": "configured_unverified" if self.portkey_enabled else "inactive",
+            "litellm": "configured_unverified" if os.environ.get("V7_USE_LITELLM") == "1" else "inactive",
+        }
 
     def active_providers(self) -> List[str]:
         providers = ["L0: local_nlu + rapidfuzz + rules (0 token, offline)"]
@@ -770,9 +796,15 @@ class SmartModelRouter:
         if self.openrouter_key:
             chain.extend(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, m)
                          for m in self._free_models[:100])
-        # At most three outbound inference attempts per request.
+        # One switch coordinates all eligible providers, not 100 simultaneous calls.
+        chain = self.ai_switch.order(chain)
+        team_mode = self.ai_switch.can_team(level, chain, os.environ.get("V7_TEAM_MODE") == "1")
+        first_result = None
+        first_provider = None
         attempts = 0
         for provider, url, api_key, model in chain:
+            if team_mode and first_result is not None and provider == first_provider:
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0 or attempts >= 3:
                 break
@@ -796,8 +828,16 @@ class SmartModelRouter:
             except Exception:
                 res = None
             if res is not None:
-                return res
+                if not team_mode:
+                    return res
+                if first_result is not None:
+                    return self.ai_switch.combine(first_result, res)
+                first_result, first_provider = res, provider
+                continue
             self._cooldown[identity] = time.monotonic() + 60
+        if first_result is not None:
+            first_result.fallback_reason = "single_agent_only_unconfirmed"
+            return first_result
         return None
 
     async def _call_openai_compat(
