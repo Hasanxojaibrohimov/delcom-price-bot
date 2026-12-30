@@ -45,6 +45,31 @@ from smart_cache import APIGuard, estimate_model_cost, estimate_tokens
 
 logger = logging.getLogger("delcom-ai-router")
 
+# 20-provider catalog. Only explicitly free, production-eligible accounts
+# may enter the live chain. Paid or evaluation-only entries are informational.
+V7_PROVIDER_CATALOG = {
+    "groq": "free_account_required",
+    "cloudflare": "free_account_required",
+    "gemini": "free_account_required",
+    "openrouter": "free_models_only",
+    "cerebras": "trial_hard_stop_required",
+    "sambanova": "free_hard_stop_required",
+    "siliconflow": "free_hard_stop_required",
+    "alibaba": "free_hard_stop_required",
+    "hyperbolic": "free_hard_stop_required",
+    "vercel": "free_hard_stop_required",
+    "hetzner": "free_hard_stop_required",
+    "huggingface": "free_hard_stop_required",
+    "ollama": "free_hard_stop_required",
+    "nvidia": "evaluation_only_disabled",
+    "cohere": "evaluation_only_disabled",
+    "mistral": "paid_disabled",
+    "deepseek": "paid_disabled",
+    "openai": "paid_disabled",
+    "anthropic": "paid_disabled",
+    "xai": "paid_disabled",
+}
+
 ROLE_PATTERNS = [
     ("render", re.compile(r"\b(render|рендер|3d\s*max|3ds\s*max|blender|lumion|cinema\s*4d|houdini|v-?ray|corona|arxitekt|архитект|autocad|revit|premiere|after\s*effects|davinci|video\s*montaj|видео\s*монтаж)\b", re.I)),
     ("design", re.compile(r"\b(dizayn|design|дизайн|photoshop|illustrator|corel|figma|grafik|график|montaj|монтаж|foto|фотошоп)\b", re.I)),
@@ -180,13 +205,13 @@ class SmartModelRouter:
     def _provider_chain(self, level: int):
         from datetime import date
         chain = []
-        if self.groq_key and "groq" in self.free_accounts:
+        if self.groq_key and "groq" in self.free_accounts and os.environ.get("GROQ_FREE_HARD_STOP") == "1":
             models = ("openai/gpt-oss-20b",) if level == 1 else ("openai/gpt-oss-120b",)
             for model in models:
                 chain.append(("groq", "https://api.groq.com/openai/v1/chat/completions", self.groq_key, model))
-        if self.cloudflare_key and self.cloudflare_account and "cloudflare" in self.free_accounts and re.fullmatch(r"[a-fA-F0-9]{32}", self.cloudflare_account):
+        if self.cloudflare_key and self.cloudflare_account and "cloudflare" in self.free_accounts and os.environ.get("CLOUDFLARE_FREE_HARD_STOP") == "1" and re.fullmatch(r"[a-fA-F0-9]{32}", self.cloudflare_account):
             chain.append(("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/v1/chat/completions", self.cloudflare_key, "@cf/openai/gpt-oss-20b"))
-        if self.gemini_key and "gemini" in self.free_accounts:
+        if self.gemini_key and "gemini" in self.free_accounts and os.environ.get("GEMINI_FREE_HARD_STOP") == "1":
             model = os.environ.get("GEMINI_FREE_MODEL", "").strip()
             if re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", model):
                 chain.append(("gemini", "", self.gemini_key, model))
@@ -621,8 +646,6 @@ class SmartModelRouter:
                 {
                     "id": idx + 1,
                     "n": str(c.get("name", ""))[:56],
-                    "p": int(c.get("price_uzs", 0)),
-                    "s": str(c.get("stock", "Bor"))[:8],
                 }
                 for idx, c in enumerate(candidates[:10])
             ]
@@ -665,6 +688,9 @@ class SmartModelRouter:
         candidates: Optional[List[Dict[str, Any]]] = None,
         is_analog: bool = False,
     ) -> Optional[RoutedIntent]:
+        # Never forward obvious contact details or credentials to hosted NLU.
+        if re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?:\+998|\b998)[\s()-]*\d|\b(?:sk-|gsk_|AIza)[A-Za-z0-9_-]{12,}", text):
+            return None
         sys_prompt, user_msg, max_tokens = self._build_compact_prompt(
             level=level,
             text=text,
