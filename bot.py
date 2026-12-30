@@ -451,7 +451,7 @@ def format_bot_status_text() -> str:
         f"{format_freshness_lines(store)}\n"
         f"💰 Ustama: {store.margin_summary_str()} | 💵 USD: {format_int(store.usd_rate)} so'm | 💱 {store.currency_display}\n"
         f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)\n"
-        f"🚀 V6 Tizim: Zero-Token {ai_stats['today_zero_token_pct']}% ({ai_stats['today_tokens']} tok) | "
+        f"🚀 {binfo['major']} Tizim: Zero-Token {ai_stats['today_zero_token_pct']}% ({ai_stats['today_tokens']} tok) | "
         f"CRM: {crm_kpis['total_customers']} mijoz | Talab: {demand_sum['open_count']} | "
         f"Health: {v6_h['status']} ({v6_h['memory_rss_mb']} MB, {v6_h['backups_count']} backup)"
     )
@@ -1728,7 +1728,7 @@ async def run_v6_live_selftest(
     status_text = format_bot_status_text()
     passed_cnt = sum(1 for v in checks.values() if v.get("ok"))
     summary_lines = [
-        f"🧪 AIDelcom V6 Jonli Sinov ({passed_cnt}/{len(checks)} {'✅ O‘TDI' if all_ok else '⚠️ TEKSHIRING'}):",
+        f"🧪 AIDelcom V{__version__.split('.')[0]} Jonli Sinov ({passed_cnt}/{len(checks)} {'✅ O‘TDI' if all_ok else '⚠️ TEKSHIRING'}):",
         f"• Versiya: v{binfo['version']} | Commit: {binfo['commit_short']} | Deploy: {binfo['deployed_at_uzt']}",
         f"• Baza: {counts.get('total', 0)} ta | Age Excel sana: {age_date}",
         f"• Zero-Token qidiruv: {'✅' if checks['v6_zero_token_search']['ok'] else '❌'} (0 token)",
@@ -1807,7 +1807,7 @@ def format_v5_stats_report() -> str:
         monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
     )
     lines = [
-        f"📊 AIDELCOM V6 (v{binfo['version']} · {binfo['commit_short']}) — TOKEN & ROUTER MONITORING ({rep['date']})\n",
+        f"📊 AIDELCOM {binfo['major']} (v{binfo['version']} · {binfo['commit_short']}) — TOKEN & ROUTER MONITORING ({rep['date']})\n",
         f"📨 Kunlik so'rovlar: {rep['daily_requests']} ta",
         f"⚡ AI'siz bajarilgan (Level 0 + Cache): {rep['non_ai_requests']} ta ({rep['non_ai_pct']}%)",
         f"🧠 AI chaqiruvlar: {rep['ai_calls']} ta (L1: {rep['level1_calls']} | L2: {rep['level2_calls']})",
@@ -1958,7 +1958,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 _LAST_HEALTH_TG_PROBE_TS = now_ts
                 try:
                     probe_msg = (
-                        f"✅ AIDelcom V6 Health Check ({binfo['commit_short']}): "
+                        f"✅ AIDelcom {binfo['major']} Health Check ({binfo['commit_short']}): "
                         f"Server OK | Qidiruv {'OK' if search_health['ok'] else 'WARN'} "
                         f"({search_health['latency_ms']}ms, 0 token) | Telegram javob tizimi faol."
                     )
