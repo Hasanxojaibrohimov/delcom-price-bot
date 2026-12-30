@@ -303,7 +303,7 @@ class ZeroTokenSearchEngine:
         self._search_hays: List[str] = []
         self._token_index: Dict[str, List[int]] = {}
         self._by_id: Dict[str, Dict[str, Any]] = {}
-        self._router = FreeAIRouter()
+        self._router = getattr(store, "local_router", None) or FreeAIRouter()
 
     def invalidate_index(self) -> None:
         self._index_cache_ts = 0.0

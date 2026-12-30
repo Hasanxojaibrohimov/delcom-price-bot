@@ -1913,6 +1913,7 @@ def merge_delcom_products(live_items: List[Product], json_items: List[Product]) 
 class CatalogStore:
     def __init__(self, state_path: str = "data/state.json", cache_store: Optional[Any] = None) -> None:
         self.state_path = state_path
+        self.local_router = None
         data_dir = os.path.dirname(state_path) or "."
         self.quotes_log_path = os.path.join(data_dir, "quotes_log.json")
         self.by_source: Dict[str, List[Product]] = {
@@ -2375,7 +2376,7 @@ class CatalogStore:
         routed = (
             routed_intent
             if routed_intent is not None
-            else SmartModelRouter().route_local(text, self.usd_rate, has_session=has_sess)
+            else (self.local_router or SmartModelRouter()).route_local(text, self.usd_rate, has_session=has_sess)
         )
         r_intent = getattr(routed, "intent", "other")
         r_level = int(getattr(routed, "level", 0) or 0)
