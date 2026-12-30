@@ -1,0 +1,20 @@
+name: V7 free router tests
+on:
+  push:
+    branches: [feat/v7-free-multi-ai-router]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  router:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile ai_router.py
+      - run: pip install aiohttp rapidfuzz
+      - run: python -m unittest discover -s tests -p test_v7_router.py -v
