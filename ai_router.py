@@ -203,6 +203,24 @@ class SmartModelRouter:
         self._cooldown = {}
         self._free_models = []
         self._free_models_until = 0.0
+        self.portkey_enabled = os.environ.get("V7_USE_PORTKEY") == "1"
+
+    def _portkey_route(self, url, model):
+        """Private self-hosted Portkey transport; never forwards keys to arbitrary hosts."""
+        if not self.portkey_enabled:
+            return None
+        base = os.environ.get("PORTKEY_BASE_URL", "").rstrip("/")
+        if base not in ("http://portkey.railway.internal:8787/v1", "http://127.0.0.1:8787/v1", "http://localhost:8787/v1"):
+            return None
+        if url == "https://api.groq.com/openai/v1/chat/completions" and model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+            provider = "groq"
+        elif url == "https://openrouter.ai/api/v1/chat/completions" and (model == "openrouter/free" or model.endswith(":free")):
+            provider = "openrouter"
+        else:
+            return None
+        return (base + "/chat/completions", {"x-portkey-provider": provider})
+
+
 
     async def _refresh_free_models(self):
         import time
@@ -297,6 +315,8 @@ class SmartModelRouter:
         providers = ["L0: local_nlu + rapidfuzz + rules (0 token, offline)"]
         for level in (1, 2):
             providers.extend(f"L{level}: {name}/{model} (configured; live quota unverified)" for name, _, _, model in self._provider_chain(level))
+        if self.portkey_enabled:
+            providers.append("Portkey: private gateway transport enabled (live status unverified)")
         return providers
 
     def extract_usd_amount(self, text: str, usd_rate: float, min_val: float = 100.0) -> Optional[float]:
@@ -765,7 +785,7 @@ class SmartModelRouter:
                           max_tokens=max_tokens, provider_name=provider_name,
                           level=level, is_analog=is_analog)
             try:
-                if provider == "openrouter" and os.environ.get("V7_USE_LITELLM") == "1":
+                if provider == "openrouter" and os.environ.get("V7_USE_LITELLM") == "1" and not self._portkey_route(url, model):
                     sdk_kwargs = dict(kwargs)
                     sdk_kwargs.pop("model")
                     call = self._call_free_litellm(model, api_key, **sdk_kwargs)
@@ -797,10 +817,16 @@ class SmartModelRouter:
             import aiohttp
 
             timeout = aiohttp.ClientTimeout(total=6)
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            route = self._portkey_route(url, model)
+            if route:
+                url, portkey_headers = route
+                headers.update(portkey_headers)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     url,
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    headers=headers,
+                    allow_redirects=False,
                     json={
                         "model": model,
                         "temperature": 0,
