@@ -1989,24 +1989,25 @@ class CatalogStore:
             pass
 
     def save_state(self) -> None:
-        os.makedirs(os.path.dirname(self.state_path) or ".", exist_ok=True)
-        with open(self.state_path, "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "markup_mode": self.markup_mode,
-                    "markup_percent": self.markup_percent,
-                    "markup_fixed_usd": self.markup_fixed_usd,
-                    "product_margins": self.product_margins,
-                    "usd_rate": self.usd_rate,
-                    "currency_display": self.currency_display,
-                    "auto_reply_enabled": self.auto_reply_enabled,
-                    "admin_notify_enabled": self.admin_notify_enabled,
-                    "disabled_chats": sorted(self.disabled_chats),
-                },
-                f,
-                ensure_ascii=False,
-                indent=2,
-            )
+        state_dir = os.path.dirname(self.state_path) or "."
+        os.makedirs(state_dir, exist_ok=True)
+        payload = {
+            "markup_mode": self.markup_mode,
+            "markup_percent": self.markup_percent,
+            "markup_fixed_usd": self.markup_fixed_usd,
+            "product_margins": self.product_margins,
+            "usd_rate": self.usd_rate,
+            "currency_display": self.currency_display,
+            "auto_reply_enabled": self.auto_reply_enabled,
+            "admin_notify_enabled": self.admin_notify_enabled,
+            "disabled_chats": sorted(self.disabled_chats),
+        }
+        tmp_path = f"{self.state_path}.{os.getpid()}.tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, self.state_path)
         if self.cache_store is not None:
             self.cache_store.invalidate_price_cache(reason="settings_updated")
 

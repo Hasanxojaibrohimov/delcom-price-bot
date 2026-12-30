@@ -106,17 +106,19 @@ class MiniAppContext:
         return self._cached_admin_items
 
     def check_admin_auth(self, request: web.Request) -> bool:
+        import hmac
+
         settings = self.storage.get_settings()
         pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
         if not pin:
             return True
         hdr_pin = (request.headers.get("X-Admin-Pin") or "").strip()
-        if hdr_pin and hdr_pin == pin:
+        if hdr_pin and hmac.compare_digest(hdr_pin, pin):
             return True
         if self.bot_api_key:
             auth = request.headers.get("Authorization", "")
             key = request.headers.get("X-API-Key", "")
-            if auth == f"Bearer {self.bot_api_key}" or key == self.bot_api_key:
+            if hmac.compare_digest(auth, f"Bearer {self.bot_api_key}") or hmac.compare_digest(key, self.bot_api_key):
                 return True
         return False
 
