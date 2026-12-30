@@ -113,14 +113,14 @@ class TestV6StatusAndAgeDate(unittest.TestCase):
             os.environ["RAILWAY_GIT_BRANCH"] = "main"
             os.environ["DEPLOYED_AT"] = "2026-12-25T17:30:00Z"
             info = bot.get_build_info(force_refresh=True)
-            self.assertEqual(info["version"], "6.0.0")
+            self.assertEqual(info["version"], "7.0.0")
             self.assertEqual(info["commit_short"], "abcdef1")
             self.assertEqual(info["branch"], "main")
             self.assertIn("2026-12-25 22:30 UZT", info["deployed_at_uzt"])
 
             status_txt = bot.format_bot_status_text()
-            self.assertIn("AIDelcom V6", status_txt)
-            self.assertIn("v6.0.0", status_txt)
+            self.assertIn("AIDelcom V7", status_txt)
+            self.assertIn("v7.0.0", status_txt)
             self.assertIn("abcdef1", status_txt)
             self.assertIn("2026-12-25 22:30 UZT", status_txt)
             self.assertNotIn("AIDelcom V5", status_txt)
@@ -239,11 +239,11 @@ class TestV6HTTPBuildMetadataAndSafety(AioHTTPTestCase):
         resp = await self.client.get("/health")
         self.assertEqual(resp.status, 200)
         data = await resp.json()
-        self.assertEqual(data["version"], "6.0.0")
+        self.assertEqual(data["version"], "7.0.0")
         self.assertIn("build_info", data)
         self.assertIn("commit_id", data)
         self.assertIn("deployed_at", data)
-        self.assertEqual(data["build_info"]["version"], "6.0.0")
+        self.assertEqual(data["build_info"]["version"], "7.0.0")
 
         # Empty/invalid JSON on /api/v1/document returns 400 (never 500)
         r_doc = await self.client.post("/api/v1/document", data=b"")
