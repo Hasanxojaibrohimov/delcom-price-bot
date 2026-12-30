@@ -1,10 +1,13 @@
 """External inference must stay off even with working credentials."""
 import os
+import tempfile
 import unittest
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
 from ai_router import SmartModelRouter
 from v6.ai_switch import local_only
+from v6.db import V6Database
 from v6.smart_document import analyze_product_image_groq, extract_text_local
 from v6.smart_voice import SmartVoiceEngine
 
@@ -40,6 +43,24 @@ class LocalSwitchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(status["checks"]["local_only"])
         self.assertNotIn("fixture", str(status))
         self.assertNotIn("configured_unverified", str(status))
+
+    def test_token_audit_uzt_midnight(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("v6.db.tashkent_today", return_value="2026-01-02"):
+            db = V6Database(os.path.join(tmp, "test.sqlite"))
+            boot = datetime(2026, 1, 1, 18, 30, tzinfo=timezone.utc)
+            self.assertEqual(self.switch.usage(db, boot)["today_tokens"], 0)
+            with db.conn() as conn:
+                conn.executemany("""INSERT INTO ai_usage_log
+                    (day, month, session_id, input_tokens, output_tokens, created_at)
+                    VALUES (?, '2026-01', 'test', ?, ?, ?)""", [
+                    ("2026-01-01", 5, 7, "2026-01-01T18:00:00Z"),
+                    ("2026-01-01", 1, 2, "2026-01-01T18:40:00Z"),
+                    ("2026-01-02", 3, 2, "2026-01-01T19:10:00Z"),
+                    ("2026-01-02", 0, 0, "2026-01-01T19:20:00Z"),
+                ])
+            self.assertEqual(self.switch.usage(db, boot), {
+                "today_tokens": 5, "since_start_tokens": 8, "last_token_utc": "2026-01-01T19:10:00Z"
+            })
 
     async def test_no_ai_requests_even_for_forced_routes(self):
         self.router._call_openai_compat = AsyncMock()

@@ -35,6 +35,24 @@ class AISwitch:
         with self._lock:
             return {"local_only": local_only(), "last_result": dict(self._last_result)}
 
+    @staticmethod
+    def usage(db, boot_time):
+        """Read recorded inference tokens, keeping local dates and UTC timestamps distinct."""
+        from datetime import timezone
+        from v6.db import tashkent_today, TASHKENT_TZ
+        since = boot_time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        start_day = boot_time.astimezone(TASHKENT_TZ).date().isoformat()
+        today = tashkent_today()
+        with db.conn() as conn:
+            row = conn.execute("""
+                SELECT SUM(CASE WHEN day=? THEN input_tokens+output_tokens ELSE 0 END),
+                       SUM(CASE WHEN created_at>=? THEN input_tokens+output_tokens ELSE 0 END),
+                       MAX(CASE WHEN input_tokens+output_tokens>0 THEN created_at END)
+                FROM ai_usage_log WHERE day>=?
+            """, (today, since, min(start_day, today))).fetchone()
+        return {"today_tokens": int(row[0] or 0), "since_start_tokens": int(row[1] or 0),
+                "last_token_utc": row[2]}
+
     def run_local(self, name, fn, *args, **kwargs):
         try:
             result = fn(*args, **kwargs)

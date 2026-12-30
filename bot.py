@@ -212,6 +212,9 @@ cards_db = ProductCardsDB(
     db_path=os.path.join(DATA_DIR, "product_cards.db"),
     cards_dir=os.path.join(DATA_DIR, "cards"),
 )
+api_guard = APIGuard(store.cache_store)
+ai_router = SmartModelRouter(guard=api_guard)
+store.local_router = ai_router
 zero_search = ZeroTokenSearchEngine(
     store=store,
     cards_db=cards_db,
@@ -219,8 +222,6 @@ zero_search = ZeroTokenSearchEngine(
 )
 card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
-api_guard = APIGuard(store.cache_store)
-ai_router = SmartModelRouter(guard=api_guard)
 v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR, ai_switch=ai_router.ai_switch)
 _catalog_sync_lock = asyncio.Lock()
 last_owner_reply: Dict[int, float] = {}
@@ -1533,6 +1534,15 @@ TPLINK_840_EQUIV_QUERIES = [
 ]
 
 
+def _shared_switch() -> bool:
+    return (store.local_router is ai_router and zero_search._router is ai_router
+            and ai_router.ai_switch is v6_engine.ai_switch is v6_engine.voice.ai_switch)
+
+
+def _switch_usage():
+    return ai_router.ai_switch.usage(v6_engine.db, BOOT_TIME_UTC)
+
+
 def run_search_health_probe() -> Dict[str, Any]:
     """
     Fast (<15ms, 0 AI tokens, zero DB mutation) product search health check:
@@ -1554,6 +1564,9 @@ def run_search_health_probe() -> Dict[str, Any]:
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }
 
+    # Background health work must not touch active Telegram sessions or
+    # mutate the search index while a customer query reads it.
+    search_probe = ZeroTokenSearchEngine(store, cards_db, zero_search.public_base_url)
     # 1. Live in-stock search probe (pick known item or first fresh item)
     probe_q = "TP-Link TL-WR841N" if any("wr841" in p.search_text for p in fresh_items) else (
         "RTX 5060" if any("5060" in p.search_text for p in fresh_items) else fresh_items[0].name[:40]
@@ -1589,7 +1602,7 @@ def run_search_health_probe() -> Dict[str, Any]:
     )
     for q in TPLINK_840_EQUIV_QUERIES:
         no_price_expected = False
-        zt = zero_search.process_message(q, session_id="", include_admin=False, is_bot_api=True)
+        zt = search_probe.process_message(q, session_id="", include_admin=False, is_bot_api=True)
         if zt.mode in ("single_card", "priced_card") and zt.product:
             target_id = str(zt.product.get("canonical_key") or zt.product.get("display_name") or "")
             rep_txt = zt.caption
@@ -1681,7 +1694,7 @@ async def run_v6_live_selftest(
         }
 
         # 2b. TP-Link 840 6-query equivalence + UZS-only + never-silent check (0 tokens)
-        search_probe = run_search_health_probe()
+        search_probe = await asyncio.to_thread(run_search_health_probe)
         checks["tplink_840_equivalence"] = {
             "ok": bool(search_probe.get("tplink_840_equivalence_ok")),
             "unique_targets": search_probe.get("tplink_840_unique_targets"),
@@ -1975,6 +1988,24 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     global active_miniapp_ctx
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
 
+    # A full live-catalog diagnostic can take seconds. Coalesce simultaneous
+    # requests and keep the Telegram event loop free while the probe runs.
+    search_check_task = None
+    last_check_key = None
+    last_check_started = 0.0
+
+    async def search_check():
+        nonlocal search_check_task, last_check_key, last_check_started
+        key = tuple(sorted(store.last_sync.items()))
+        now = time.monotonic()
+        if search_check_task is None or (search_check_task.done() and (
+                search_check_task.cancelled() or search_check_task.exception() is not None
+                or key != last_check_key or now - last_check_started > 90)):
+            last_check_key = key
+            last_check_started = now
+            search_check_task = asyncio.create_task(asyncio.to_thread(run_search_health_probe))
+        return await asyncio.shield(search_check_task)
+
     async def ready(_request: web.Request) -> web.Response:
         # No catalog scans, customer data, active probes or financial details.
         online = bool(tg_connected and client is not None and client.is_connected()
@@ -1986,7 +2017,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "ok": ok, "version": __version__, "commit": get_build_info()["commit_short"],
             "telegram": online, "catalog_loaded": bool(products),
             "local_only": local_only(), "external_text_routes": len(ai_router._provider_chain(1)),
-            "switch_shared": ai_router.ai_switch is v6_engine.ai_switch is v6_engine.voice.ai_switch,
+            "switch_shared": _shared_switch(),
         }, status=200 if ok else 503, headers={"Cache-Control": "no-store"})
 
     async def health(request: web.Request) -> web.Response:
@@ -1997,7 +2028,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
         )
         ai_stats = v6_engine.zero_token.get_usage_stats()
-        search_health = run_search_health_probe()
+        search_health = await search_check()
 
         tg_live_connected = bool(tg_connected and (client is None or client.is_connected()))
         probe_requested = request.query.get("probe_telegram") in ("1", "true", "yes")
@@ -3291,13 +3322,15 @@ async def main() -> None:
                 return
             if low in (".ai", ".switch") and local_only():
                 count = len(ai_router.switch_status()["provider_registry"])
+                audit = _switch_usage()
                 await _safe_reply(
                     event,
                     f"🧠 AIDelcom V{__version__} · Yagona AI switch\n"
                     "✅ Mahalliy qidiruv, komplekt, hujjat va OCR\n"
                     "🎙 Ovoz uchun mahalliy Whisper\n"
                     f"🔒 Tashqi AI xizmatlari o‘chiq (0/{count})\n"
-                    "Tashqi AI tokenlari sarfi 0",
+                    f"Bugungi jami sarf {audit['today_tokens']} token\n"
+                    f"Oxirgi ishga tushishdan beri {audit['since_start_tokens']} token",
                     is_saved=True,
                 )
                 return
@@ -3556,8 +3589,12 @@ async def main() -> None:
         )
 
     telegram_reply_stats["dm_listener_active"] = True
+    try:
+        logger.info("V7 switch token audit %s", _switch_usage())
+    except Exception as exc:
+        logger.warning("V7 token audit unavailable %s", type(exc).__name__)
     logger.info("V7 switch local_only=%s shared=%s external_routes=%d registry=%d",
-                local_only(), ai_router.ai_switch is v6_engine.ai_switch is v6_engine.voice.ai_switch,
+                local_only(), _shared_switch(),
                 len(ai_router._provider_chain(1)) + len(ai_router._provider_chain(2)),
                 len(ai_router.switch_status()["provider_registry"]))
 
