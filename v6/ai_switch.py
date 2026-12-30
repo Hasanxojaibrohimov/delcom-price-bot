@@ -5,15 +5,75 @@ configured API key as proof of connectivity. Normal catalog queries stay local.
 """
 from dataclasses import replace
 import math
+import os
+import threading
 import time
+
+def local_only():
+    """Production fails closed, even when a variable is absent or malformed."""
+    default = "1" if os.getenv("RAILWAY_ENVIRONMENT") else "0"
+    return os.getenv("V7_LOCAL_ONLY", default).strip() != "0"
+
 
 class AISwitch:
     def __init__(self, cooldown, max_attempts=3):
         self.cooldown = cooldown
         self.max_attempts = max(1, min(int(max_attempts), 3))
+        self._lock = threading.Lock()
+        self._last_result = {}
+
+    @property
+    def team_enabled(self):
+        return not local_only() and os.getenv("V7_TEAM_MODE", "0") == "1"
+
+    def record(self, route, ok):
+        # Only internal route names and outcomes, never payloads, errors or secrets.
+        with self._lock:
+            self._last_result[route] = "ok" if ok else "failed"
+
+    def diagnostics(self):
+        with self._lock:
+            return {"local_only": local_only(), "last_result": dict(self._last_result)}
+
+    def run_local(self, name, fn, *args, **kwargs):
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            self.record(name, False)
+            raise
+        self.record(name, result.get("ok", True) if isinstance(result, dict)
+                    else result is not None)
+        return result
+
+    def media_allowed(self, name):
+        # Preserve the existing opt-in Groq voice and vision routes. No new
+        # media destinations or additional providers get photos or audio.
+        if local_only() or name not in ("groq_voice", "groq_vision"):
+            return False
+        with self._lock:
+            return (os.getenv("V7_GROQ_MEDIA", "1") == "1"
+                    and self.cooldown.get(("groq", name), 0) <= time.monotonic())
+
+    def media_result(self, name, ok):
+        self.record(name, ok)
+        if not ok:
+            with self._lock:
+                self.cooldown[("groq", name)] = time.monotonic() + 30
+
+    def vision(self, fn, *args, **kwargs):
+        if not self.media_allowed("groq_vision"):
+            return None
+        try:
+            result = fn(*args, **kwargs)
+        except Exception:
+            result = None
+        self.media_result("groq_vision", bool(result and result.get("ok")))
+        return result
 
     def order(self, routes):
         # Prefer different services before additional models of the same service.
+        if local_only():
+            return []
         now = time.monotonic()
         first, rest, seen_routes, seen_providers = [], [], set(), set()
         for route in routes:

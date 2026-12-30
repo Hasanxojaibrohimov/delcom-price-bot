@@ -1,8 +1,8 @@
 """
-Smart Voice — Groq Whisper Free-Tier Primary + RAM-Safe Local faster-whisper Fallback (UZ / RU / EN).
+Smart Voice — Local faster-whisper and optional Groq Whisper (UZ / RU / EN).
 
 Capabilities:
-  - Primary STT: Groq Whisper API (`whisper-large-v3-turbo`, free tier, 0 MB container RAM)
+  - Cloud STT: Groq Whisper API, only when external routing is enabled,
     configured securely via `GROQ_API_KEY` environment variable (Railway Variables).
   - Automatic Fallback STT: Local `faster-whisper` (int8 CPU) whenever Groq API is rate-limited
     (HTTP 429), fails, times out, or `GROQ_API_KEY` is not configured — ONLY when server memory
@@ -28,6 +28,8 @@ import tempfile
 import threading
 import time
 from typing import Any, Dict, Optional, Tuple
+
+from v6.ai_switch import local_only
 
 from v6.self_healing import get_process_memory_mb
 from v6.smart_document import sanitize_document_text
@@ -259,7 +261,8 @@ def _normalize_lang_code(raw: Any) -> str:
 
 
 class SmartVoiceEngine:
-    def __init__(self, groq_api_key: Optional[str] = None) -> None:
+    def __init__(self, groq_api_key: Optional[str] = None, *, ai_switch=None) -> None:
+        self.ai_switch = ai_switch
         self._explicit_groq_key = groq_api_key.strip() if groq_api_key is not None else None
         self.groq_model = (os.environ.get("GROQ_WHISPER_MODEL") or "whisper-large-v3-turbo").strip()
         self.groq_timeout_s = float(os.environ.get("GROQ_WHISPER_TIMEOUT_S", "20"))
@@ -292,6 +295,8 @@ class SmartVoiceEngine:
 
     @property
     def groq_key(self) -> str:
+        if local_only():
+            return ""
         if self._explicit_groq_key is not None:
             return self._explicit_groq_key
         return (os.environ.get("GROQ_API_KEY") or "").strip()
@@ -335,8 +340,9 @@ class SmartVoiceEngine:
         ram_ok, ram_info = self._has_local_ram_headroom()
 
         backends = []
-        if self.groq_key:
-            tag = f"groq/{self.groq_model} (primary, free)"
+        groq_ready = self.groq_key and (not self.ai_switch or self.ai_switch.media_allowed("groq_voice"))
+        if groq_ready:
+            tag = f"groq/{self.groq_model} (primary)"
             if in_cooldown:
                 tag += f" [cooldown {cooldown_rem}s]"
             backends.append(tag)
@@ -348,8 +354,8 @@ class SmartVoiceEngine:
             )
 
         return {
-            "ready": bool(self.groq_key or (self._has_faster_whisper and ram_ok)),
-            "primary_backend": f"groq/{self.groq_model}" if self.groq_key else (
+            "ready": bool(groq_ready or (self._has_faster_whisper and ram_ok)),
+            "primary_backend": f"groq/{self.groq_model}" if groq_ready else (
                 f"local/faster-whisper:{self.local_model_name}" if self._has_faster_whisper else "none"
             ),
             "fallback_backend": f"local/faster-whisper:{self.local_model_name}" if self._has_faster_whisper else "none",
@@ -568,7 +574,7 @@ class SmartVoiceEngine:
     async def transcribe_bytes(self, audio_bytes: bytes, filename: str = "voice.ogg") -> Dict[str, Any]:
         """
         Transcribe Telegram OGG/OPUS or audio bytes without blocking the asyncio loop:
-          1. Primary: Groq Whisper API (`whisper-large-v3-turbo`, free tier, 0 MB RAM).
+          1. Optional: Groq Whisper API when external calls are permitted.
           2. Automatic Fallback: Local `faster-whisper` (int8 CPU) if Groq limit/error/missing key
              AND server memory headroom is sufficient.
           3. Always cleans up temporary audio files and normalizes spoken hardware terms (0 AI tokens).
@@ -596,10 +602,13 @@ class SmartVoiceEngine:
         groq_attempted = False
         groq_reason = ""
 
-        # 1) Primary: Groq Whisper Free Tier (0 MB server RAM, highest UZ/RU/EN accuracy)
-        if self.groq_key:
+        # 1) Optional: Groq Whisper (0 MB server RAM, highest UZ/RU/EN accuracy)
+        if self.groq_key and (not self.ai_switch or self.ai_switch.media_allowed("groq_voice")):
             groq_attempted = True
-            g_raw = await self._transcribe_groq_whisper(audio_bytes, filename=filename)
+            try:
+                g_raw = await self._transcribe_groq_whisper(audio_bytes, filename=filename)
+            except Exception:
+                g_raw = None
             if isinstance(g_raw, str):
                 g_res: Dict[str, Any] = {"ok": bool(g_raw.strip()), "text": g_raw.strip(), "language": "", "reason": "ok" if g_raw.strip() else "empty"}
             elif isinstance(g_raw, dict):
@@ -610,6 +619,8 @@ class SmartVoiceEngine:
                 raw_txt = str(g_res["text"]).strip()
                 clean = normalize_voice_transcript(raw_txt)
                 if clean:
+                    if self.ai_switch:
+                        self.ai_switch.media_result("groq_voice", True)
                     self._stats["groq_success"] += 1
                     return {
                         "ok": True,
@@ -623,12 +634,18 @@ class SmartVoiceEngine:
                         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     }
             groq_reason = str(g_res.get("reason") or "groq_failed")
+            if self.ai_switch:
+                self.ai_switch.media_result("groq_voice", False)
 
         # 2) Automatic Fallback: Local faster-whisper (0 API tokens, RAM-guarded, OGG/OPUS via PyAV)
         local_reason = ""
         if self._has_faster_whisper:
             try:
-                l_raw = await asyncio.to_thread(self._transcribe_local_sync, audio_bytes, suffix)
+                if self.ai_switch:
+                    l_raw = await asyncio.to_thread(self.ai_switch.run_local, "local_whisper",
+                                                    self._transcribe_local_sync, audio_bytes, suffix)
+                else:
+                    l_raw = await asyncio.to_thread(self._transcribe_local_sync, audio_bytes, suffix)
                 try:
                     asyncio.get_running_loop().call_later(
                         max(5, self.idle_unload_seconds) + 2,

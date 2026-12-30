@@ -40,6 +40,7 @@ from telethon import TelegramClient, events, utils as tg_utils
 from telethon.sessions import StringSession
 
 from ai_router import SmartModelRouter
+from v6.ai_switch import local_only
 from card_renderer import stamp_price_on_existing_card
 from catalog import (
     CatalogStore,
@@ -79,6 +80,10 @@ from tg_bot_api import TelegramBotAPIRunner
 from zero_token_search import ZeroTokenSearchEngine
 
 load_dotenv()
+if local_only():
+    # Process-only protection for legacy helpers. The Railway secret is untouched.
+    os.environ.pop("GROQ_API_KEY", None)
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -216,7 +221,8 @@ card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 api_guard = APIGuard(store.cache_store)
 ai_router = SmartModelRouter(guard=api_guard)
-v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR)
+v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR, ai_switch=ai_router.ai_switch)
+_catalog_sync_lock = asyncio.Lock()
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
 tg_connected = False
@@ -457,9 +463,10 @@ def format_bot_status_text() -> str:
     )
 
 
-def sync_cards_incremental() -> Dict[str, int]:
+def sync_cards_incremental(res: Optional[Dict[str, int]] = None) -> Dict[str, int]:
     """Incrementally sync new products, re-audit changed categories/specs, and rebuild invalidated cards."""
-    res = cards_db.sync_from_catalog(store)
+    if res is None:
+        res = cards_db.sync_from_catalog(store)
     zero_search.invalidate_index()
     if res.get("categories_fixed", 0) > 0 or res.get("cards_invalidated", 0) > 0:
         try:
@@ -1154,6 +1161,11 @@ async def sync_r23_remote() -> int:
 
 
 async def sync_all(client: TelegramClient) -> Dict[str, int]:
+    async with _catalog_sync_lock:
+        return await _sync_catalog(client)
+
+
+async def _sync_catalog(client: TelegramClient) -> Dict[str, int]:
     load_unidis()
     load_fortpro_from_disk()
     if not store.by_source.get("delcom"):
@@ -1166,9 +1178,12 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
         await sync_telegram_channel_posts(client, R23_TG_CHANNEL, "R23", "r23", limit=150)
     await index_telegram_photos_via_telethon(client, cards_db, "delcomuz", limit=300)
     await index_telegram_photos_via_telethon(client, cards_db, "agecomputer", limit=500)
-    sync_cards_incremental()
+    # Each DB worker opens its own connections. Keep notifications and
+    # zero-search invalidation on the Telegram event loop.
+    cards = await asyncio.to_thread(cards_db.sync_from_catalog, store)
+    sync_cards_incremental(cards)
     try:
-        v6_res = v6_engine.on_catalog_synced()
+        v6_res = await asyncio.to_thread(v6_engine.on_catalog_synced)
         restocks = v6_res.get("restock_matches") or []
         if restocks and client is not None and client.is_connected():
             lines = ["🔔 SMART DEMAND — KUTILAYOTGAN MAHSULOTLAR BAZADA PAYDO BO'LDI:"]
@@ -1201,6 +1216,16 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
     c = store.counts()
     logger.info("Full incremental sync complete: %s", c)
     return c
+
+
+async def initial_sync(client: TelegramClient) -> None:
+    # The persisted catalog is already loaded. A slow supplier or restock
+    # scan must not hold up registration of the Telegram listeners.
+    try:
+        await sync_all(client)
+        await asyncio.to_thread(v6_engine.healing.create_backup, note="startup_v7")
+    except Exception as exc:
+        logger.warning("Startup catalog refresh or backup failed: %s", type(exc).__name__)
 
 
 async def periodic_sync_loop(client: TelegramClient) -> None:
@@ -1450,8 +1475,8 @@ async def process_smart_query(
             )
 
         # Step 4: Execute Level 0 directly (covers 90%+ of all queries with 0 tokens!)
-        res = st.handle_query(
-            text,
+        res = ai_router.ai_switch.run_local(
+            "catalog", st.handle_query, text,
             include_admin=include_admin,
             routed_intent=local_routed,
             session_id=sid or None,
@@ -1949,6 +1974,20 @@ def build_openapi_spec() -> Dict[str, object]:
 def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     global active_miniapp_ctx
     app = web.Application(middlewares=[cors_middleware], client_max_size=15 * 1024 * 1024)
+
+    async def ready(_request: web.Request) -> web.Response:
+        # No catalog scans, customer data, active probes or financial details.
+        online = bool(tg_connected and client is not None and client.is_connected()
+                      and telegram_reply_stats.get("dm_listener_active")
+                      and telegram_reply_stats.get("saved_messages_listener_active"))
+        products = store.counts().get("total", 0)
+        ok = online and products > 0
+        return web.json_response({
+            "ok": ok, "version": __version__, "commit": get_build_info()["commit_short"],
+            "telegram": online, "catalog_loaded": bool(products),
+            "local_only": local_only(), "external_text_routes": len(ai_router._provider_chain(1)),
+            "switch_shared": ai_router.ai_switch is v6_engine.ai_switch is v6_engine.voice.ai_switch,
+        }, status=200 if ok else 503, headers={"Cache-Control": "no-store"})
 
     async def health(request: web.Request) -> web.Response:
         global _LAST_HEALTH_TG_PROBE_TS
@@ -2506,6 +2545,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         )
         return web.json_response(res)
 
+    app.router.add_get("/readyz", ready)
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
     app.router.add_get("/api/v1/products", api_v1_products)
@@ -2684,12 +2724,8 @@ async def main() -> None:
         binfo["deployed_at_uzt"],
     )
 
-    # Initial incremental sync from @delcomuz, @agecomputer, FortPro & R23
-    await sync_all(client)
-    try:
-        v6_engine.healing.create_backup(note="startup_v6")
-    except Exception as exc:
-        logger.warning("Startup backup warning: %s", exc)
+    # Launch once the event loop regains control, after registering handlers.
+    initial_task = asyncio.create_task(initial_sync(client))
 
     # Start background hourly incremental sync, daily 19:00 Tashkent Delcom sync, V5 card worker, and Bot API runner
     sync_task = asyncio.create_task(periodic_sync_loop(client))
@@ -2786,8 +2822,8 @@ async def main() -> None:
             logger.debug("V6 pre-router skip: %s", exc)
 
         # === AIDelcom V5/V6: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
-        zt = zero_search.process_message(
-            text,
+        zt = ai_router.ai_switch.run_local(
+            "product_cards", zero_search.process_message, text,
             session_id=sid,
             include_admin=store.admin_notify_enabled,
             is_bot_api=False,
@@ -3234,7 +3270,7 @@ async def main() -> None:
                     f"• Asosiy: {vst.get('primary_backend')}\n"
                     f"• Zaxira: {vst.get('fallback_backend')}\n"
                     f"• Backendlar:\n{b_lines}\n"
-                    f"• GROQ_API_KEY: {'Ulangan ✅' if vst.get('groq_configured') else 'Kiritilmagan ⚠️ (Railway Variables)'}\n"
+                    f"• GROQ_API_KEY: {'O‘chiq (mahalliy rejim)' if local_only() else ('Sozlangan' if vst.get('groq_configured') else 'Kiritilmagan')}\n"
                     f"• RAM: {vst.get('process_ram_mb')} MB / guard {vst.get('ram_guard_mb')} MB"
                     + (f" (bo'sh: {vst.get('container_memory_free_mb')} MB)" if vst.get("container_memory_free_mb") is not None else ""),
                     is_saved=True,
@@ -3253,13 +3289,25 @@ async def main() -> None:
             if low in (".stats", ".tokens", ".monitor"):
                 await _safe_reply(event, format_v5_stats_report(), is_saved=True)
                 return
-            if low == ".ai":
+            if low in (".ai", ".switch") and local_only():
+                count = len(ai_router.switch_status()["provider_registry"])
+                await _safe_reply(
+                    event,
+                    f"🧠 AIDelcom V{__version__} · Yagona AI switch\n"
+                    "✅ Mahalliy qidiruv, komplekt, hujjat va OCR\n"
+                    "🎙 Ovoz uchun mahalliy Whisper\n"
+                    f"🔒 Tashqi AI xizmatlari o‘chiq (0/{count})\n"
+                    "Tashqi AI tokenlari sarfi 0",
+                    is_saved=True,
+                )
+                return
+            if low in (".ai", ".switch"):
                 provs = "\n".join(f"  • {p}" for p in ai_router.active_providers())
                 g = api_guard.status_summary()
                 binfo = get_build_info()
                 await _safe_reply(
                     event,
-                    f"🧠 AIDelcom V6 (v{binfo['version']} · {binfo['commit_short']}) — Smart Model Router holati:\n{provs}\n\n"
+                    f"🧠 AIDelcom V7 (v{binfo['version']} · {binfo['commit_short']}) — Smart Model Router holati:\n{provs}\n\n"
                     f"🛡️ API Guard limitlari:\n"
                     f"  • Kunlik xarajat limiti: ${g['daily_cost_used_usd']:.4f} / ${g['daily_cost_limit_usd']:.2f}\n"
                     f"  • Oylik xarajat limiti: ${g['monthly_cost_used_usd']:.4f} / ${g['monthly_cost_limit_usd']:.2f}\n"
@@ -3508,6 +3556,10 @@ async def main() -> None:
         )
 
     telegram_reply_stats["dm_listener_active"] = True
+    logger.info("V7 switch local_only=%s shared=%s external_routes=%d registry=%d",
+                local_only(), ai_router.ai_switch is v6_engine.ai_switch is v6_engine.voice.ai_switch,
+                len(ai_router._provider_chain(1)) + len(ai_router._provider_chain(2)),
+                len(ai_router.switch_status()["provider_registry"]))
 
     logger.info(
         "%s v%s (commit=%s) Auto-reply listener is LIVE! Listening to Personal DMs + Saved Messages...",
@@ -3518,8 +3570,10 @@ async def main() -> None:
     try:
         await client.run_until_disconnected()
     finally:
+        initial_task.cancel()
         sync_task.cancel()
         daily_1900_task.cancel()
+        await asyncio.gather(initial_task, sync_task, daily_1900_task, return_exceptions=True)
         if card_worker is not None:
             card_worker.stop()
         if tg_bot_runner is not None:

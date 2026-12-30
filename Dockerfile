@@ -29,4 +29,5 @@ COPY bundled_data ./bundled_data
 COPY data_seed ./data_seed
 RUN mkdir -p /app/data/cards /app/data/backups && date -u +"%Y-%m-%dT%H:%M:%SZ" > /app/.build_timestamp
 
+ENV V7_LOCAL_ONLY=1
 CMD ["python", "bot.py"]
