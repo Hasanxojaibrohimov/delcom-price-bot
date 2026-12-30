@@ -110,3 +110,27 @@ Telegram shaxsiy chat, Business va bot orqali kelgan ovozli xabarlar avtomatik m
 - **Railway Variables:** `GROQ_API_KEY` ni qo'shing (Groq console'dan olinadi). Kalitni GitHub'ga yoki loglarga yozmang. Qo'shimcha sozlamalar: `WHISPER_MODEL=tiny`, `VOICE_MAX_RAM_MB=550`, `VOICE_LANGUAGE` (bo'sh qoldirsangiz til avtomatik aniqlanadi).
 - **Holatni tekshirish:** `GET /health` javobidagi `voice_status` (`ready`, `backends`, `groq_configured`, `local_installed`).
 - **Xavfsizlik:** Botda avto-javob o'chirilgan bo'lsa, shaxsiy chatlardagi ovozli xabarlar qayta ishlanmaydi. Vaqtinchalik audio fayllar avtomatik o'chiriladi.
+
+---
+
+## 🧠 Google Antigravity SDK AI-Agent integratsiyasi (ixtiyoriy)
+
+Mijozlarning xatoli yozilgan yoki tabiiy tildagi murakkab narx so'rovlarini (`ay5 12400f`, `ertex 5060`) tushunish va real katalog asosida aniq javob qaytarish uchun `antigravity_agent.py` moduli qo'shildi.
+
+- **Vositalar (Tools):** `search_catalog_prices`, `calculate_markup_price`, `check_product_analogs` — barcha narxlar faqat jonli `CatalogStore` dan olinadi (narx to'qilmaydi, yetkazib beruvchi nomlari mijozga chiqarilmaydi).
+- **Xavfsizlik:** `V7_LOCAL_ONLY=1` rejimida tashqi AI chaqiruvlari avtomatik bloklanadi; telefon raqami, email va API kalitlar (PII) tashqi modelga yuborilmaydi.
+- **Yoqish:**
+  ```bash
+  pip install -r requirements.txt -r requirements-ai.txt
+  export ANTIGRAVITY_AGENT_ENABLED=1
+  export V7_LOCAL_ONLY=0
+  export GEMINI_API_KEY="your_key"
+  ```
+
+---
+
+## 🧪 Avtomatik testlar va GitHub Actions CI
+
+- **Apps Script (offline Node.js testlari):** `node tests/test_apps_script_unit.js`
+- **Python (Userbot, Catalog, AI-Agent va regressiya):** `python -m pytest -q tests -k 'not test_excel_deliverables'`
+- **CI/CD:** `.github/workflows/pr-quality-gate.yml` har bir Pull Request da kod sifatini (`py_compile`, `ruff`, `Code.gs` sintaksis), Apps Script va Python testlarini ishga tushiradi hamda natijani PR izohida chop etadi.

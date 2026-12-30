@@ -40,6 +40,7 @@ from telethon import TelegramClient, events, utils as tg_utils
 from telethon.sessions import StringSession
 
 from ai_router import SmartModelRouter
+from antigravity_agent import AntigravityPriceAgent
 from v6.ai_switch import local_only
 from card_renderer import stamp_price_on_existing_card
 from catalog import (
@@ -214,6 +215,7 @@ cards_db = ProductCardsDB(
 )
 api_guard = APIGuard(store.cache_store)
 ai_router = SmartModelRouter(guard=api_guard)
+antigravity_agent = AntigravityPriceAgent.from_env(store=store)
 store.local_router = ai_router
 zero_search = ZeroTokenSearchEngine(
     store=store,
@@ -1333,6 +1335,7 @@ async def process_smart_query(
     target_store: Optional[CatalogStore] = None,
     target_router: Optional[SmartModelRouter] = None,
     target_guard: Optional[APIGuard] = None,
+    target_agent: Optional[AntigravityPriceAgent] = None,
 ) -> Dict[str, Any]:
     """
     Unified AIDelcom V6 Hybrid Query Pipeline (100% V5 compatible):
@@ -1340,13 +1343,14 @@ async def process_smart_query(
       2. V6 Zero-Token Smart Profit discount floor & Smart Memory targeted follow-ups (when session exists)
       3. Request coalescing (merges duplicate concurrent identical queries)
       4. Smart Query Cache + Level 0 local NLU / RapidFuzz / Rules (0 tokens!)
-      5. Escalate to Level 1/2 ONLY on complex/unresolved queries
+      5. Escalate to Level 1/2 or Antigravity SDK AI-Agent ONLY on complex/unresolved queries
       6. Guaranteed UZS-only polite reply on hardware not-found when reply_on_no_match=True
       7. Persist V6 Smart Memory sessions, Zero-Token telemetry, and Smart Demand.
     """
     st = target_store or store
     rt = target_router or ai_router
     gd = target_guard or api_guard
+    ag = target_agent or antigravity_agent
     uid = str(user_id or session_id or "anon")
     use_v6_hooks = target_store is None
 
@@ -1508,6 +1512,16 @@ async def process_smart_query(
                     user_id=uid,
                     reply_on_no_match=reply_on_no_match,
                 )
+
+        # Step 5b: Escalate unresolved or ambiguous hardware questions to Antigravity SDK AI-Agent (opt-in)
+        if (
+            (not res.get("should_reply") or res.get("not_found"))
+            and res.get("reason") not in ("chitchat", "auto_reply_disabled")
+            and ag.is_available()
+        ):
+            agent_res = await ag.answer_query(text, session_id=sid or None, store=st)
+            if agent_res.get("should_reply") and agent_res.get("reply"):
+                return agent_res
 
         return res
 
@@ -1885,11 +1899,13 @@ PUBLIC_BASE_URL = (os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent
 # ============================================================================
 
 def check_api_auth(request: web.Request) -> bool:
+    import hmac
+
     if not BOT_API_KEY:
         return False
     auth = request.headers.get("Authorization", "")
     key = request.headers.get("X-API-Key", "")
-    return auth == f"Bearer {BOT_API_KEY}" or key == BOT_API_KEY
+    return hmac.compare_digest(auth, f"Bearer {BOT_API_KEY}") or hmac.compare_digest(key, BOT_API_KEY)
 
 
 miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
@@ -2105,6 +2121,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "currency_display": store.currency_display,
                 "ai_router_providers": ai_router.active_providers(),
                 "ai_switch": ai_router.switch_status(),
+                "antigravity_agent": antigravity_agent.status(),
                 "counts": store.counts(),
                 "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
