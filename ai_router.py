@@ -181,18 +181,18 @@ class SmartModelRouter:
         from datetime import date
         chain = []
         if self.groq_key and "groq" in self.free_accounts:
-            models = ("openai/gpt-oss-20b", "qwen/qwen3.8-27b") if level == 1 else ("openai/gpt-oss-120b", "qwen/qwen3.8-27b")
+            models = ("openai/gpt-oss-20b",) if level == 1 else ("openai/gpt-oss-120b",)
             for model in models:
                 chain.append(("groq", "https://api.groq.com/openai/v1/chat/completions", self.groq_key, model))
         if self.cloudflare_key and self.cloudflare_account and "cloudflare" in self.free_accounts and re.fullmatch(r"[a-fA-F0-9]{32}", self.cloudflare_account):
-            chain.append(("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/v1/chat/completions", self.cloudflare_key, "@cf/google/gemma-4-26b-a4b-it"))
+            chain.append(("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/v1/chat/completions", self.cloudflare_key, "@cf/openai/gpt-oss-20b"))
         if self.gemini_key and "gemini" in self.free_accounts:
             model = os.environ.get("GEMINI_FREE_MODEL", "").strip()
             if re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", model):
                 chain.append(("gemini", "", self.gemini_key, model))
         if self.openrouter_key:
             chain.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, "openrouter/free"))
-        if self.cerebras_key and "cerebras" in self.free_accounts:
+        if self.cerebras_key and "cerebras" in self.free_accounts and os.environ.get("CEREBRAS_FREE_HARD_STOP") == "1":
             # Trial credits are temporary, not a renewable free tier.
             try:
                 expires = date.fromisoformat(os.environ.get("CEREBRAS_TRIAL_EXPIRES", ""))
@@ -201,6 +201,27 @@ class SmartModelRouter:
                     chain.append(("cerebras", "https://api.cerebras.ai/v1/chat/completions", self.cerebras_key, model))
             except ValueError:
                 pass
+        # Additional OpenAI-compatible adapters. No arbitrary URL or paid fallback.
+        # Accounts, model IDs and production-use permission are verified separately.
+        # Evaluation-only / paid-only providers are intentionally excluded from live routing.
+        extra = {
+            "sambanova": ("https://api.sambanova.ai/v1/chat/completions", "SAMBANOVA"),
+            "siliconflow": ("https://api.siliconflow.com/v1/chat/completions", "SILICONFLOW"),
+            "alibaba": ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", "DASHSCOPE"),
+            "hyperbolic": ("https://api.hyperbolic.xyz/v1/chat/completions", "HYPERBOLIC"),
+            "vercel": ("https://ai-gateway.vercel.sh/v1/chat/completions", "VERCEL_AI"),
+            "hetzner": ("https://inference.hetzner.com/api/v1/chat/completions", "HETZNER_AI"),
+            "huggingface": ("https://router.huggingface.co/v1/chat/completions", "HF"),
+            "ollama": ("https://ollama.com/v1/chat/completions", "OLLAMA"),
+        }
+        for provider, (url, prefix) in extra.items():
+            if provider not in self.free_accounts:
+                continue
+            key = os.environ.get(prefix + "_API_KEY", "").strip()
+            model = os.environ.get(prefix + "_FREE_MODEL", "").strip()
+            # Requires explicit confirmation that provider hard-stops at free quota.
+            if key and model and os.environ.get(prefix + "_FREE_HARD_STOP") == "1":
+                chain.append((provider, url, key, model))
         return chain
 
     def has_ai_provider(self) -> bool:
@@ -798,7 +819,7 @@ class SmartModelRouter:
         except Exception:
             return None
 
-        cost = 0.0  # Configured free routes only; provider billing must remain disabled.
+        cost = 0.0  # Expected free inference cost, not a billing statement.
 
         if is_analog:
             ids = [int(x) for x in (obj.get("ids") or []) if str(x).isdigit()]
