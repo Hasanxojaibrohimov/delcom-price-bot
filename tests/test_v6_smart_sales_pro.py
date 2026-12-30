@@ -432,7 +432,7 @@ class TestDELCOMProHTTPAPI(AioHTTPTestCase):
         self.assertEqual(r.status, 200)
         d = await r.json()
         self.assertTrue(d["ok"])
-        self.assertEqual(d["product_name"], "AIDelcom V6 — SMART SALES PRO")
+        self.assertEqual(d["product_name"], "AIDelcom V7 — SMART SALES PRO")
         self.assertIn("zero_token_pct_today", d)
         self.assertIn("server_health", d)
 

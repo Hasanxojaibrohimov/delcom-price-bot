@@ -2819,15 +2819,26 @@ class CatalogStore:
 
         if not matches:
             if reply_on_no_match:
+                alternatives = []
+                # For the explicit WR840N alias, only suggest the verified, same-family
+                # WR841N if fresh and in stock. Never label the alternative as exact.
+                if alias_info.get("canonical_label") == "TP-Link TL-WR840N":
+                    alternatives = [
+                        p for p in self.find_smart_alternatives(
+                            "TP-Link TL-WR840N", category_hint="router",
+                            brand_hint="tp-link", model_digits="840", limit=12
+                        )
+                        if re.search(r"\b(?:tl[- ]?)?wr841n\b", p.name + " " + p.model, re.I)
+                    ][:1]
                 nf_payload: Dict[str, object] = {
                     "should_reply": True,
                     "reason": "not_found_reply",
                     "not_found": True,
                     "canonical_target": alias_info.get("canonical_label") or cleaned_corr,
                     "matches_count": 0,
-                    "alternatives_count": 0,
+                    "alternatives_count": len(alternatives),
                     "alternatives": [],
-                    "reply": self.format_not_found_reply(text, []),
+                    "reply": self.format_not_found_reply(text, alternatives, str(alias_info.get("canonical_label") or "")),
                 }
                 return _finalize(
                     nf_payload,
@@ -3617,8 +3628,14 @@ class CatalogStore:
         alternatives: List[Product],
         canonical_label: str = "",
     ) -> str:
-        target = (raw_query or canonical_label).strip()
-        return f"Assalomu alaykum!\n\n«{target}» katalogda topilmadi."
+        target = (canonical_label or raw_query).strip()
+        lines = [f"Assalomu alaykum!\n\n«{target}» katalogda topilmadi."]
+        if alternatives:
+            lines.append("Mavjud yaqin analog (aynan so'ralgan model emas):")
+            for item in alternatives:
+                _, sell_uzs = self.compute_unit_prices(item.price, item.currency, product=item)
+                lines.append(f"{strip_supplier_artifacts(item.name)} — {format_int(sell_uzs)} so'm")
+        return "\n".join(lines)
 
     def _quote_product_list(self, items: List[str]) -> Dict[str, object]:
         def terms(value: str) -> set:

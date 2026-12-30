@@ -1,0 +1,29 @@
+name: V7 free router tests
+on:
+  push:
+    branches: [feat/v7-free-multi-ai-router]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  router:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m py_compile ai_router.py bot.py v6/engine.py v6/free_model_pool.py
+      - run: pip install -r requirements.txt pytest
+      - run: python -m unittest discover -s tests -p 'test_v7_*.py' -v
+      - name: Regression suite (no production secrets)
+        env:
+          TG_API_ID: '12345'
+          TG_API_HASH: 'test'
+          TG_SESSION: ''
+          AUTO_REPLY_ENABLED: '1'
+        run: python -m pytest -q tests -k 'not test_excel_deliverables'
+      # test_excel_deliverables needs three external workbooks from /home/antigravity.
+      # The workbook-specific integration test is not runnable on this CI runner.

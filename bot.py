@@ -451,7 +451,7 @@ def format_bot_status_text() -> str:
         f"{format_freshness_lines(store)}\n"
         f"💰 Ustama: {store.margin_summary_str()} | 💵 USD: {format_int(store.usd_rate)} so'm | 💱 {store.currency_display}\n"
         f"📈 Bugungi takliflar: {prof['quotes_count']} ta (potensial foyda: {format_int(prof['profit_uzs'])} so'm)\n"
-        f"🚀 V6 Tizim: Zero-Token {ai_stats['today_zero_token_pct']}% ({ai_stats['today_tokens']} tok) | "
+        f"🚀 {binfo['major']} Tizim: Zero-Token {ai_stats['today_zero_token_pct']}% ({ai_stats['today_tokens']} tok) | "
         f"CRM: {crm_kpis['total_customers']} mijoz | Talab: {demand_sum['open_count']} | "
         f"Health: {v6_h['status']} ({v6_h['memory_rss_mb']} MB, {v6_h['backups_count']} backup)"
     )
@@ -1558,7 +1558,12 @@ def run_search_health_probe() -> Dict[str, Any]:
     zero_tokens = True
     per_query: Dict[str, str] = {}
 
+    has_router_price = any(
+        re.search(r"\b(?:tl[- ]?)?wr84[01]n\b", p.name + " " + p.model, re.I)
+        for p in fresh_items
+    )
     for q in TPLINK_840_EQUIV_QUERIES:
+        no_price_expected = False
         zt = zero_search.process_message(q, session_id="", include_admin=False, is_bot_api=True)
         if zt.mode in ("single_card", "priced_card") and zt.product:
             target_id = str(zt.product.get("canonical_key") or zt.product.get("display_name") or "")
@@ -1579,11 +1584,17 @@ def run_search_health_probe() -> Dict[str, Any]:
             toks = int(q_res.get("input_tokens", 0) or 0) + int(q_res.get("output_tokens", 0) or 0)
             if not q_res.get("should_reply"):
                 all_replied = False
+            no_price_expected = (
+                not has_router_price
+                and bool(q_res.get("not_found"))
+                and not q_res.get("alternatives_count")
+                and "katalogda topilmadi" in rep_txt
+            )
             per_query[q] = f"legacy:{q_res.get('reason') or 'matched'}:{target_id}"
         targets.add(target_id)
         if not rep_txt.strip():
             all_replied = False
-        if "so'm" not in rep_txt or "$" in rep_txt:
+        if "$" in rep_txt or ("so'm" not in rep_txt and not no_price_expected):
             all_uzs_only = False
         if any(bad in rep_txt.lower() for bad in ("eliteone", "b840m", "hdwt840", "keystone")):
             no_false_positive = False
@@ -1728,7 +1739,7 @@ async def run_v6_live_selftest(
     status_text = format_bot_status_text()
     passed_cnt = sum(1 for v in checks.values() if v.get("ok"))
     summary_lines = [
-        f"🧪 AIDelcom V6 Jonli Sinov ({passed_cnt}/{len(checks)} {'✅ O‘TDI' if all_ok else '⚠️ TEKSHIRING'}):",
+        f"🧪 AIDelcom V{__version__.split('.')[0]} Jonli Sinov ({passed_cnt}/{len(checks)} {'✅ O‘TDI' if all_ok else '⚠️ TEKSHIRING'}):",
         f"• Versiya: v{binfo['version']} | Commit: {binfo['commit_short']} | Deploy: {binfo['deployed_at_uzt']}",
         f"• Baza: {counts.get('total', 0)} ta | Age Excel sana: {age_date}",
         f"• Zero-Token qidiruv: {'✅' if checks['v6_zero_token_search']['ok'] else '❌'} (0 token)",
@@ -1807,7 +1818,7 @@ def format_v5_stats_report() -> str:
         monthly_cost_limit_usd=api_guard.monthly_cost_limit_usd,
     )
     lines = [
-        f"📊 AIDELCOM V6 (v{binfo['version']} · {binfo['commit_short']}) — TOKEN & ROUTER MONITORING ({rep['date']})\n",
+        f"📊 AIDELCOM {binfo['major']} (v{binfo['version']} · {binfo['commit_short']}) — TOKEN & ROUTER MONITORING ({rep['date']})\n",
         f"📨 Kunlik so'rovlar: {rep['daily_requests']} ta",
         f"⚡ AI'siz bajarilgan (Level 0 + Cache): {rep['non_ai_requests']} ta ({rep['non_ai_pct']}%)",
         f"🧠 AI chaqiruvlar: {rep['ai_calls']} ta (L1: {rep['level1_calls']} | L2: {rep['level2_calls']})",
@@ -1958,7 +1969,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 _LAST_HEALTH_TG_PROBE_TS = now_ts
                 try:
                     probe_msg = (
-                        f"✅ AIDelcom V6 Health Check ({binfo['commit_short']}): "
+                        f"✅ AIDelcom {binfo['major']} Health Check ({binfo['commit_short']}): "
                         f"Server OK | Qidiruv {'OK' if search_health['ok'] else 'WARN'} "
                         f"({search_health['latency_ms']}ms, 0 token) | Telegram javob tizimi faol."
                     )

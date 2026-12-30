@@ -34,6 +34,7 @@ from catalog import (
     strip_supplier_artifacts,
 )
 from pc_builder import PCBuildResult, format_customer_build
+from v6 import __product_name__
 from v6.crm import MiniCRM, extract_phone_if_provided
 from v6.db import V6Database
 from v6.price_monitor import SmartPriceMonitor, parse_r23_price_file
@@ -915,7 +916,7 @@ class AIDelcomV6Engine:
         )[:10]
 
         return {
-            "product_name": "AIDelcom V6 — SMART SALES PRO",
+            "product_name": __product_name__,
             "today_customers": crm_kpis["today_customers"],
             "total_customers": crm_kpis["total_customers"],
             "today_requests": ai_stats["today_requests"],

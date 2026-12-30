@@ -45,6 +45,31 @@ from smart_cache import APIGuard, estimate_model_cost, estimate_tokens
 
 logger = logging.getLogger("delcom-ai-router")
 
+# 20-provider catalog. Only explicitly free, production-eligible accounts
+# may enter the live chain. Paid or evaluation-only entries are informational.
+V7_PROVIDER_CATALOG = {
+    "groq": "free_account_required",
+    "cloudflare": "free_account_required",
+    "gemini": "free_account_required",
+    "openrouter": "free_models_only",
+    "cerebras": "trial_hard_stop_required",
+    "sambanova": "free_hard_stop_required",
+    "siliconflow": "free_hard_stop_required",
+    "alibaba": "free_hard_stop_required",
+    "hyperbolic": "free_hard_stop_required",
+    "vercel": "free_hard_stop_required",
+    "hetzner": "free_hard_stop_required",
+    "huggingface": "free_hard_stop_required",
+    "ollama": "free_hard_stop_required",
+    "nvidia": "evaluation_only_disabled",
+    "cohere": "evaluation_only_disabled",
+    "mistral": "paid_disabled",
+    "deepseek": "paid_disabled",
+    "openai": "paid_disabled",
+    "anthropic": "paid_disabled",
+    "xai": "paid_disabled",
+}
+
 ROLE_PATTERNS = [
     ("render", re.compile(r"\b(render|рендер|3d\s*max|3ds\s*max|blender|lumion|cinema\s*4d|houdini|v-?ray|corona|arxitekt|архитект|autocad|revit|premiere|after\s*effects|davinci|video\s*montaj|видео\s*монтаж)\b", re.I)),
     ("design", re.compile(r"\b(dizayn|design|дизайн|photoshop|illustrator|corel|figma|grafik|график|montaj|монтаж|foto|фотошоп)\b", re.I)),
@@ -168,22 +193,130 @@ class SmartModelRouter:
         self.groq_key = os.environ.get("GROQ_API_KEY", "").strip()
         self.gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.openrouter_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-        self.openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+        self.cloudflare_key = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+        self.cloudflare_account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "").strip()
+        self.cerebras_key = os.environ.get("CEREBRAS_API_KEY", "").strip()
+        # Provider accounts must be independently verified as free-only.
+        # An API key alone cannot establish billing status.
+        self.free_accounts = set(os.environ.get("AI_FREE_PROVIDERS", "").lower().replace(" ", "").split(","))
         self.guard = guard
+        self._cooldown = {}
+        self._free_models = []
+        self._free_models_until = 0.0
+        self.portkey_enabled = os.environ.get("V7_USE_PORTKEY") == "1"
+
+    def _portkey_route(self, url, model):
+        """Private self-hosted Portkey transport; never forwards keys to arbitrary hosts."""
+        if not self.portkey_enabled:
+            return None
+        base = os.environ.get("PORTKEY_BASE_URL", "").rstrip("/")
+        if base not in ("http://portkey.railway.internal:8787/v1", "http://127.0.0.1:8787/v1", "http://localhost:8787/v1"):
+            return None
+        if url == "https://api.groq.com/openai/v1/chat/completions" and model in ("openai/gpt-oss-20b", "openai/gpt-oss-120b"):
+            provider = "groq"
+        elif url == "https://openrouter.ai/api/v1/chat/completions" and (model == "openrouter/free" or model.endswith(":free")):
+            provider = "openrouter"
+        else:
+            return None
+        return (base + "/chat/completions", {"x-portkey-provider": provider})
+
+
+
+    async def _refresh_free_models(self):
+        import time
+        if not self.openrouter_key or time.monotonic() < self._free_models_until:
+            return
+        # No stale catalog use after refresh failure.
+        self._free_models = []
+        self._free_models_until = time.monotonic() + 300
+        try:
+            from v6.free_model_pool import discover_free_models
+            self._free_models = await discover_free_models()
+        except Exception:
+            pass
+
+    async def _call_free_litellm(self, model, api_key, **kwargs):
+        from v6.free_model_pool import free_litellm_model
+        target = free_litellm_model("openrouter", model)
+        if not target:
+            return None
+        try:
+            import litellm
+            response = await litellm.acompletion(
+                model=target, api_key=api_key,
+                api_base="https://openrouter.ai/api/v1",
+                messages=[{"role":"system","content":kwargs["system_prompt"]},
+                          {"role":"user","content":kwargs["user_text"]}],
+                max_tokens=kwargs["max_tokens"], temperature=0,
+                timeout=5, num_retries=0,
+            )
+            content = response.choices[0].message.content
+            usage = response.usage
+            return self._parse_llm_json(content, provider_name=kwargs["provider_name"],
+                model=model, level=kwargs["level"],
+                in_tok=int(getattr(usage,"prompt_tokens",0) or 0),
+                out_tok=int(getattr(usage,"completion_tokens",0) or 0),
+                is_analog=kwargs["is_analog"])
+        except Exception:
+            return None
+
+
+    def _provider_chain(self, level: int):
+        from datetime import date
+        chain = []
+        if self.groq_key and "groq" in self.free_accounts and os.environ.get("GROQ_FREE_HARD_STOP") == "1":
+            models = ("openai/gpt-oss-20b",) if level == 1 else ("openai/gpt-oss-120b",)
+            for model in models:
+                chain.append(("groq", "https://api.groq.com/openai/v1/chat/completions", self.groq_key, model))
+        if self.cloudflare_key and self.cloudflare_account and "cloudflare" in self.free_accounts and os.environ.get("CLOUDFLARE_FREE_HARD_STOP") == "1" and re.fullmatch(r"[a-fA-F0-9]{32}", self.cloudflare_account):
+            chain.append(("cloudflare", f"https://api.cloudflare.com/client/v4/accounts/{self.cloudflare_account}/ai/v1/chat/completions", self.cloudflare_key, "@cf/openai/gpt-oss-20b"))
+        if self.gemini_key and "gemini" in self.free_accounts and os.environ.get("GEMINI_FREE_HARD_STOP") == "1":
+            model = os.environ.get("GEMINI_FREE_MODEL", "").strip()
+            if re.fullmatch(r"gemini-[a-zA-Z0-9.\-]+", model):
+                chain.append(("gemini", "", self.gemini_key, model))
+        if self.openrouter_key:
+            chain.append(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, "openrouter/free"))
+        if self.cerebras_key and "cerebras" in self.free_accounts and os.environ.get("CEREBRAS_FREE_HARD_STOP") == "1":
+            # Trial credits are temporary, not a renewable free tier.
+            try:
+                expires = date.fromisoformat(os.environ.get("CEREBRAS_TRIAL_EXPIRES", ""))
+                model = os.environ.get("CEREBRAS_TRIAL_MODEL", "").strip()
+                if date.today() < expires and model:
+                    chain.append(("cerebras", "https://api.cerebras.ai/v1/chat/completions", self.cerebras_key, model))
+            except ValueError:
+                pass
+        # Additional OpenAI-compatible adapters. No arbitrary URL or paid fallback.
+        # Accounts, model IDs and production-use permission are verified separately.
+        # Evaluation-only / paid-only providers are intentionally excluded from live routing.
+        extra = {
+            "sambanova": ("https://api.sambanova.ai/v1/chat/completions", "SAMBANOVA"),
+            "siliconflow": ("https://api.siliconflow.com/v1/chat/completions", "SILICONFLOW"),
+            "alibaba": ("https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions", "DASHSCOPE"),
+            "hyperbolic": ("https://api.hyperbolic.xyz/v1/chat/completions", "HYPERBOLIC"),
+            "vercel": ("https://ai-gateway.vercel.sh/v1/chat/completions", "VERCEL_AI"),
+            "hetzner": ("https://inference.hetzner.com/api/v1/chat/completions", "HETZNER_AI"),
+            "huggingface": ("https://router.huggingface.co/v1/chat/completions", "HF"),
+            "ollama": ("https://ollama.com/v1/chat/completions", "OLLAMA"),
+        }
+        for provider, (url, prefix) in extra.items():
+            if provider not in self.free_accounts:
+                continue
+            key = os.environ.get(prefix + "_API_KEY", "").strip()
+            model = os.environ.get(prefix + "_FREE_MODEL", "").strip()
+            # Requires explicit confirmation that provider hard-stops at free quota.
+            if key and model and os.environ.get(prefix + "_FREE_HARD_STOP") == "1":
+                chain.append((provider, url, key, model))
+        return chain
 
     def has_ai_provider(self) -> bool:
-        return bool(self.groq_key or self.gemini_key or self.openrouter_key or self.openai_key)
+        return bool(self._provider_chain(1) or self._provider_chain(2))
 
     def active_providers(self) -> List[str]:
         providers = ["L0: local_nlu + rapidfuzz + rules (0 token, offline)"]
-        if self.groq_key:
-            providers.append("L1: groq/llama-3.1-8b-instant | L2: groq/llama-3.3-70b-versatile (bepul)")
-        if self.gemini_key:
-            providers.append("L1: gemini-2.0-flash-lite | L2: gemini-2.0-flash (bepul)")
-        if self.openrouter_key:
-            providers.append("L1/L2: openrouter (:free)")
-        if self.openai_key:
-            providers.append("L1: gpt-4o-mini | L2: gpt-4o (byudzhet limitli)")
+        for level in (1, 2):
+            providers.extend(f"L{level}: {name}/{model} (configured; live quota unverified)" for name, _, _, model in self._provider_chain(level))
+        if self.portkey_enabled:
+            providers.append("Portkey: private gateway transport enabled (live status unverified)")
         return providers
 
     def extract_usd_amount(self, text: str, usd_rate: float, min_val: float = 100.0) -> Optional[float]:
@@ -501,7 +634,7 @@ class SmartModelRouter:
 
         # Guard check before spending ANY tokens
         if self.guard is not None:
-            est_cost = 0.0005 if target_level == 1 else 0.004
+            est_cost = 0.0
             allowed, reason = self.guard.allow_ai_call(user_id=user_id, estimated_cost_usd=est_cost)
             if not allowed:
                 local.level = 0
@@ -574,8 +707,6 @@ class SmartModelRouter:
                 {
                     "id": idx + 1,
                     "n": str(c.get("name", ""))[:56],
-                    "p": int(c.get("price_uzs", 0)),
-                    "s": str(c.get("stock", "Bor"))[:8],
                 }
                 for idx, c in enumerate(candidates[:10])
             ]
@@ -618,6 +749,9 @@ class SmartModelRouter:
         candidates: Optional[List[Dict[str, Any]]] = None,
         is_analog: bool = False,
     ) -> Optional[RoutedIntent]:
+        # Never forward obvious contact details or credentials to hosted NLU.
+        if re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?:\+998|\b998)[\s()-]*\d|\b(?:sk-|gsk_|AIza)[A-Za-z0-9_-]{12,}", text):
+            return None
         sys_prompt, user_msg, max_tokens = self._build_compact_prompt(
             level=level,
             text=text,
@@ -626,53 +760,44 @@ class SmartModelRouter:
             is_analog=is_analog,
         )
 
-        # Ordered provider chain per tier (single attempt each — NO infinite retry loops!)
-        chain: List[Tuple[str, str, str, str]] = []
-        if level == 1:
-            if self.groq_key:
-                chain.append(("openai_compat", "https://api.groq.com/openai/v1/chat/completions", self.groq_key, "llama-3.1-8b-instant"))
-            if self.gemini_key:
-                chain.append(("gemini", "", self.gemini_key, "gemini-2.0-flash-lite"))
-            if self.openrouter_key:
-                chain.append(("openai_compat", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, "google/gemma-3-12b-it:free"))
-            if self.openai_key:
-                chain.append(("openai_compat", "https://api.openai.com/v1/chat/completions", self.openai_key, "gpt-4o-mini"))
-        else:
-            if self.groq_key:
-                chain.append(("openai_compat", "https://api.groq.com/openai/v1/chat/completions", self.groq_key, "llama-3.3-70b-versatile"))
-            if self.gemini_key:
-                chain.append(("gemini", "", self.gemini_key, "gemini-2.0-flash"))
-            if self.openrouter_key:
-                chain.append(("openai_compat", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, "meta-llama/llama-3.3-70b-instruct:free"))
-            if self.openai_key:
-                chain.append(("openai_compat", "https://api.openai.com/v1/chat/completions", self.openai_key, "gpt-4o"))
-
-        for kind, url, api_key, model in chain:
-            provider_name = f"{'groq' if 'groq' in url else ('openrouter' if 'openrouter' in url else ('openai' if 'openai' in url else 'gemini'))}_L{level}"
-            if kind == "openai_compat":
-                res = await self._call_openai_compat(
-                    url=url,
-                    api_key=api_key,
-                    model=model,
-                    system_prompt=sys_prompt,
-                    user_text=user_msg,
-                    max_tokens=max_tokens,
-                    provider_name=provider_name,
-                    level=level,
-                    is_analog=is_analog,
-                )
-            else:
-                res = await self._call_gemini(
-                    model=model,
-                    system_prompt=sys_prompt,
-                    user_text=user_msg,
-                    max_tokens=max_tokens,
-                    provider_name=provider_name,
-                    level=level,
-                    is_analog=is_analog,
-                )
+        import asyncio
+        import time
+        deadline = time.monotonic() + 15
+        if os.environ.get("V7_DISCOVER_FREE_MODELS") == "1":
+            await self._refresh_free_models()
+        chain = self._provider_chain(level)
+        # Keep the existing free router as primary, use discovered variants as fallbacks.
+        if self.openrouter_key:
+            chain.extend(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, m)
+                         for m in self._free_models[:100])
+        # At most three outbound inference attempts per request.
+        attempts = 0
+        for provider, url, api_key, model in chain:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or attempts >= 3:
+                break
+            identity = (provider, model)
+            if self._cooldown.get(identity, 0) > time.monotonic():
+                continue
+            attempts += 1
+            provider_name = f"{provider}_L{level}"
+            kwargs = dict(model=model, system_prompt=sys_prompt, user_text=user_msg,
+                          max_tokens=max_tokens, provider_name=provider_name,
+                          level=level, is_analog=is_analog)
+            try:
+                if provider == "openrouter" and os.environ.get("V7_USE_LITELLM") == "1" and not self._portkey_route(url, model):
+                    sdk_kwargs = dict(kwargs)
+                    sdk_kwargs.pop("model")
+                    call = self._call_free_litellm(model, api_key, **sdk_kwargs)
+                else:
+                    call = (self._call_gemini(**kwargs) if provider == "gemini" else
+                            self._call_openai_compat(url=url, api_key=api_key, **kwargs))
+                res = await asyncio.wait_for(call, timeout=min(6, remaining))
+            except Exception:
+                res = None
             if res is not None:
                 return res
+            self._cooldown[identity] = time.monotonic() + 60
         return None
 
     async def _call_openai_compat(
@@ -692,10 +817,16 @@ class SmartModelRouter:
             import aiohttp
 
             timeout = aiohttp.ClientTimeout(total=6)
+            headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+            route = self._portkey_route(url, model)
+            if route:
+                url, portkey_headers = route
+                headers.update(portkey_headers)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     url,
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                    headers=headers,
+                    allow_redirects=False,
                     json={
                         "model": model,
                         "temperature": 0,
@@ -724,7 +855,7 @@ class SmartModelRouter:
                         is_analog=is_analog,
                     )
         except Exception as exc:
-            logger.debug("Router %s skipped: %s", provider_name, exc)
+            logger.debug("Router %s skipped: %s", provider_name, type(exc).__name__)
             return None
 
     async def _call_gemini(
@@ -743,13 +874,14 @@ class SmartModelRouter:
 
             url = (
                 "https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{model}:generateContent?key={self.gemini_key}"
+                f"{model}:generateContent"
             )
             prompt_all = f"{system_prompt}\n\n{user_text}"
             timeout = aiohttp.ClientTimeout(total=6)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     url,
+                    headers={"x-goog-api-key": self.gemini_key},
                     json={
                         "contents": [{"parts": [{"text": prompt_all}]}],
                         "generationConfig": {"temperature": 0, "maxOutputTokens": max_tokens},
@@ -773,7 +905,7 @@ class SmartModelRouter:
                         is_analog=is_analog,
                     )
         except Exception as exc:
-            logger.debug("Router %s skipped: %s", provider_name, exc)
+            logger.debug("Router %s skipped: %s", provider_name, type(exc).__name__)
             return None
 
     def _parse_llm_json(
@@ -795,7 +927,7 @@ class SmartModelRouter:
         except Exception:
             return None
 
-        cost = estimate_model_cost(model, in_tok, out_tok)
+        cost = 0.0  # Expected free inference cost, not a billing statement.
 
         if is_analog:
             ids = [int(x) for x in (obj.get("ids") or []) if str(x).isdigit()]
