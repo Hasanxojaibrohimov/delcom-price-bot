@@ -201,6 +201,47 @@ class SmartModelRouter:
         self.free_accounts = set(os.environ.get("AI_FREE_PROVIDERS", "").lower().replace(" ", "").split(","))
         self.guard = guard
         self._cooldown = {}
+        self._free_models = []
+        self._free_models_until = 0.0
+
+    async def _refresh_free_models(self):
+        import time
+        if not self.openrouter_key or time.monotonic() < self._free_models_until:
+            return
+        # No stale catalog use after refresh failure.
+        self._free_models = []
+        self._free_models_until = time.monotonic() + 300
+        try:
+            from v6.free_model_pool import discover_free_models
+            self._free_models = await discover_free_models()
+        except Exception:
+            pass
+
+    async def _call_free_litellm(self, model, api_key, **kwargs):
+        from v6.free_model_pool import free_litellm_model
+        target = free_litellm_model("openrouter", model)
+        if not target:
+            return None
+        try:
+            import litellm
+            response = await litellm.acompletion(
+                model=target, api_key=api_key,
+                api_base="https://openrouter.ai/api/v1",
+                messages=[{"role":"system","content":kwargs["system_prompt"]},
+                          {"role":"user","content":kwargs["user_text"]}],
+                max_tokens=kwargs["max_tokens"], temperature=0,
+                timeout=5, num_retries=0,
+            )
+            content = response.choices[0].message.content
+            usage = response.usage
+            return self._parse_llm_json(content, provider_name=kwargs["provider_name"],
+                model=model, level=kwargs["level"],
+                in_tok=int(getattr(usage,"prompt_tokens",0) or 0),
+                out_tok=int(getattr(usage,"completion_tokens",0) or 0),
+                is_analog=kwargs["is_analog"])
+        except Exception:
+            return None
+
 
     def _provider_chain(self, level: int):
         from datetime import date
@@ -702,20 +743,35 @@ class SmartModelRouter:
         import asyncio
         import time
         deadline = time.monotonic() + 15
-        for provider, url, api_key, model in self._provider_chain(level):
+        if os.environ.get("V7_DISCOVER_FREE_MODELS") == "1":
+            await self._refresh_free_models()
+        chain = self._provider_chain(level)
+        # Keep the existing free router as primary, use discovered variants as fallbacks.
+        if self.openrouter_key:
+            chain.extend(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, m)
+                         for m in self._free_models[:100])
+        # At most three outbound inference attempts per request.
+        attempts = 0
+        for provider, url, api_key, model in chain:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or attempts >= 3:
                 break
             identity = (provider, model)
             if self._cooldown.get(identity, 0) > time.monotonic():
                 continue
+            attempts += 1
             provider_name = f"{provider}_L{level}"
             kwargs = dict(model=model, system_prompt=sys_prompt, user_text=user_msg,
                           max_tokens=max_tokens, provider_name=provider_name,
                           level=level, is_analog=is_analog)
             try:
-                call = (self._call_gemini(**kwargs) if provider == "gemini" else
-                        self._call_openai_compat(url=url, api_key=api_key, **kwargs))
+                if provider == "openrouter" and os.environ.get("V7_USE_LITELLM") == "1":
+                    sdk_kwargs = dict(kwargs)
+                    sdk_kwargs.pop("model")
+                    call = self._call_free_litellm(model, api_key, **sdk_kwargs)
+                else:
+                    call = (self._call_gemini(**kwargs) if provider == "gemini" else
+                            self._call_openai_compat(url=url, api_key=api_key, **kwargs))
                 res = await asyncio.wait_for(call, timeout=min(6, remaining))
             except Exception:
                 res = None
