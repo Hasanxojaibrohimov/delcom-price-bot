@@ -1558,7 +1558,12 @@ def run_search_health_probe() -> Dict[str, Any]:
     zero_tokens = True
     per_query: Dict[str, str] = {}
 
+    has_router_price = any(
+        re.search(r"\b(?:tl[- ]?)?wr84[01]n\b", p.name + " " + p.model, re.I)
+        for p in fresh_items
+    )
     for q in TPLINK_840_EQUIV_QUERIES:
+        no_price_expected = False
         zt = zero_search.process_message(q, session_id="", include_admin=False, is_bot_api=True)
         if zt.mode in ("single_card", "priced_card") and zt.product:
             target_id = str(zt.product.get("canonical_key") or zt.product.get("display_name") or "")
@@ -1579,11 +1584,17 @@ def run_search_health_probe() -> Dict[str, Any]:
             toks = int(q_res.get("input_tokens", 0) or 0) + int(q_res.get("output_tokens", 0) or 0)
             if not q_res.get("should_reply"):
                 all_replied = False
+            no_price_expected = (
+                not has_router_price
+                and bool(q_res.get("not_found"))
+                and not q_res.get("alternatives_count")
+                and "katalogda topilmadi" in rep_txt
+            )
             per_query[q] = f"legacy:{q_res.get('reason') or 'matched'}:{target_id}"
         targets.add(target_id)
         if not rep_txt.strip():
             all_replied = False
-        if "so'm" not in rep_txt or "$" in rep_txt:
+        if "$" in rep_txt or ("so'm" not in rep_txt and not no_price_expected):
             all_uzs_only = False
         if any(bad in rep_txt.lower() for bad in ("eliteone", "b840m", "hdwt840", "keystone")):
             no_false_positive = False
