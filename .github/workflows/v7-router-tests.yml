@@ -1,7 +1,7 @@
 name: V7 free router tests
 on:
   push:
-    branches: [feat/v7-free-multi-ai-router]
+    branches: [feat/v7-free-multi-ai-router, feat/v7-ai-switch]
   pull_request:
     branches: [main]
 permissions:
@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m py_compile ai_router.py bot.py v6/engine.py v6/free_model_pool.py
+      - run: python -m py_compile ai_router.py bot.py v6/engine.py v6/free_model_pool.py v6/ai_switch.py
       - run: pip install -r requirements.txt pytest
       - run: python -m unittest discover -s tests -p 'test_v7_*.py' -v
       - name: Regression suite (no production secrets)

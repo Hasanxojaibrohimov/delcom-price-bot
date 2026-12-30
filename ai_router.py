@@ -41,6 +41,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from v6.ai_switch import AISwitch, local_only
 from smart_cache import APIGuard, estimate_model_cost, estimate_tokens
 
 logger = logging.getLogger("delcom-ai-router")
@@ -201,13 +202,14 @@ class SmartModelRouter:
         self.free_accounts = set(os.environ.get("AI_FREE_PROVIDERS", "").lower().replace(" ", "").split(","))
         self.guard = guard
         self._cooldown = {}
+        self.ai_switch = AISwitch(self._cooldown)
         self._free_models = []
         self._free_models_until = 0.0
-        self.portkey_enabled = os.environ.get("V7_USE_PORTKEY") == "1"
+        self.portkey_enabled = not local_only() and os.environ.get("V7_USE_PORTKEY") == "1"
 
     def _portkey_route(self, url, model):
         """Private self-hosted Portkey transport; never forwards keys to arbitrary hosts."""
-        if not self.portkey_enabled:
+        if local_only() or not self.portkey_enabled:
             return None
         base = os.environ.get("PORTKEY_BASE_URL", "").rstrip("/")
         if base not in ("http://portkey.railway.internal:8787/v1", "http://127.0.0.1:8787/v1", "http://localhost:8787/v1"):
@@ -224,7 +226,7 @@ class SmartModelRouter:
 
     async def _refresh_free_models(self):
         import time
-        if not self.openrouter_key or time.monotonic() < self._free_models_until:
+        if local_only() or not self.openrouter_key or time.monotonic() < self._free_models_until:
             return
         # No stale catalog use after refresh failure.
         self._free_models = []
@@ -236,6 +238,8 @@ class SmartModelRouter:
             pass
 
     async def _call_free_litellm(self, model, api_key, **kwargs):
+        if local_only():
+            return None
         from v6.free_model_pool import free_litellm_model
         target = free_litellm_model("openrouter", model)
         if not target:
@@ -262,6 +266,8 @@ class SmartModelRouter:
 
 
     def _provider_chain(self, level: int):
+        if local_only():
+            return []
         from datetime import date
         chain = []
         if self.groq_key and "groq" in self.free_accounts and os.environ.get("GROQ_FREE_HARD_STOP") == "1":
@@ -311,7 +317,40 @@ class SmartModelRouter:
     def has_ai_provider(self) -> bool:
         return bool(self._provider_chain(1) or self._provider_chain(2))
 
+    def switch_status(self):
+        prefixes = {
+            "groq": "GROQ_API_KEY", "cloudflare": "CLOUDFLARE_API_TOKEN",
+            "gemini": "GEMINI_API_KEY", "openrouter": "OPENROUTER_API_KEY",
+            "cerebras": "CEREBRAS_API_KEY", "sambanova": "SAMBANOVA_API_KEY",
+            "siliconflow": "SILICONFLOW_API_KEY", "alibaba": "DASHSCOPE_API_KEY",
+            "hyperbolic": "HYPERBOLIC_API_KEY", "vercel": "VERCEL_AI_API_KEY",
+            "hetzner": "HETZNER_AI_API_KEY", "huggingface": "HF_API_KEY",
+            "ollama": "OLLAMA_API_KEY", "nvidia": "NVIDIA_API_KEY",
+            "cohere": "COHERE_API_KEY", "mistral": "MISTRAL_API_KEY",
+            "deepseek": "DEEPSEEK_API_KEY", "openai": "OPENAI_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY", "xai": "XAI_API_KEY",
+        }
+        credentials = {name: bool(os.environ.get(key)) for name, key in prefixes.items()}
+        team_ready = self.ai_switch.can_team(
+            2, self.ai_switch.order(self._provider_chain(2)), self.ai_switch.team_enabled
+        )
+        return {
+            "provider_registry": self.ai_switch.status(V7_PROVIDER_CATALOG,
+                self._provider_chain(1) + self._provider_chain(2), credentials),
+            "team_mode": self.ai_switch.team_enabled,
+            "team_ready": team_ready,
+            "checks": self.ai_switch.diagnostics(),
+            "local_first": True, "max_attempts": self.ai_switch.max_attempts,
+            "discovered_free_models": len(self._free_models),
+            "portkey": "configured_unverified" if self.portkey_enabled else "inactive",
+            "litellm": "configured_unverified" if not local_only() and os.environ.get("V7_USE_LITELLM") == "1" else "inactive",
+        }
+
     def active_providers(self) -> List[str]:
+        if local_only():
+            return ["Mahalliy qidiruv, matn tahlili va kompyuter yig‘ish",
+                    "Hujjat, OCR va mahalliy Whisper",
+                    "Tashqi AI so‘rovlari bloklangan"]
         providers = ["L0: local_nlu + rapidfuzz + rules (0 token, offline)"]
         for level in (1, 2):
             providers.extend(f"L{level}: {name}/{model} (configured; live quota unverified)" for name, _, _, model in self._provider_chain(level))
@@ -431,6 +470,9 @@ class SmartModelRouter:
         usd_rate: float = 12250.0,
         has_session: bool = False,
     ) -> RoutedIntent:
+        return self.ai_switch.run_local("local_nlu", self._local_intent, text, usd_rate, has_session)
+
+    def _local_intent(self, text, usd_rate, has_session):
         s = text.strip()
         if not s:
             return RoutedIntent(intent="other", level=0, provider_used="local_nlu", model_used="local_nlu")
@@ -749,6 +791,8 @@ class SmartModelRouter:
         candidates: Optional[List[Dict[str, Any]]] = None,
         is_analog: bool = False,
     ) -> Optional[RoutedIntent]:
+        if local_only():
+            return None
         # Never forward obvious contact details or credentials to hosted NLU.
         if re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?:\+998|\b998)[\s()-]*\d|\b(?:sk-|gsk_|AIza)[A-Za-z0-9_-]{12,}", text):
             return None
@@ -770,9 +814,15 @@ class SmartModelRouter:
         if self.openrouter_key:
             chain.extend(("openrouter", "https://openrouter.ai/api/v1/chat/completions", self.openrouter_key, m)
                          for m in self._free_models[:100])
-        # At most three outbound inference attempts per request.
+        # One switch coordinates all eligible providers, not 100 simultaneous calls.
+        chain = self.ai_switch.order(chain)
+        team_mode = self.ai_switch.can_team(level, chain, self.ai_switch.team_enabled)
+        first_result = None
+        first_provider = None
         attempts = 0
         for provider, url, api_key, model in chain:
+            if team_mode and first_result is not None and provider == first_provider:
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0 or attempts >= 3:
                 break
@@ -795,9 +845,18 @@ class SmartModelRouter:
                 res = await asyncio.wait_for(call, timeout=min(6, remaining))
             except Exception:
                 res = None
+            self.ai_switch.record(provider_name, res is not None)
             if res is not None:
-                return res
+                if not team_mode:
+                    return res
+                if first_result is not None:
+                    return self.ai_switch.combine(first_result, res)
+                first_result, first_provider = res, provider
+                continue
             self._cooldown[identity] = time.monotonic() + 60
+        if first_result is not None:
+            first_result.fallback_reason = "single_agent_only_unconfirmed"
+            return first_result
         return None
 
     async def _call_openai_compat(
@@ -813,6 +872,8 @@ class SmartModelRouter:
         level: int,
         is_analog: bool = False,
     ) -> Optional[RoutedIntent]:
+        if local_only():
+            return None
         try:
             import aiohttp
 
@@ -869,6 +930,8 @@ class SmartModelRouter:
         level: int,
         is_analog: bool = False,
     ) -> Optional[RoutedIntent]:
+        if local_only():
+            return None
         try:
             import aiohttp
 

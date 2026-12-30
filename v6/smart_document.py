@@ -27,6 +27,8 @@ import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
+from v6.ai_switch import local_only
+
 logger = logging.getLogger("aidelcom-v6.smart_document")
 
 ALLOWED_DOC_EXTENSIONS = {"jpg", "jpeg", "png", "pdf", "docx", "xls", "xlsx", "csv", "txt"}
@@ -661,6 +663,8 @@ def analyze_product_image_groq(
     """
     global _groq_vision_cooldown_until
 
+    if local_only():
+        return None
     api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
     if not api_key:
         return None

@@ -35,6 +35,7 @@ from catalog import (
 )
 from pc_builder import PCBuildResult, format_customer_build
 from v6 import __product_name__
+from v6.ai_switch import AISwitch
 from v6.crm import MiniCRM, extract_phone_if_provided
 from v6.db import V6Database
 from v6.price_monitor import SmartPriceMonitor, parse_r23_price_file
@@ -67,6 +68,7 @@ class AIDelcomV6Engine:
         store: CatalogStore,
         data_dir: str = "data",
         alert_callback: Optional[Callable[[str], Awaitable[None]]] = None,
+        ai_switch: Optional[AISwitch] = None,
     ) -> None:
         self.store = store
         self.data_dir = data_dir
@@ -81,7 +83,8 @@ class AIDelcomV6Engine:
         self.sales = SmartSalesEngine(self.db, store)
         self.demand = SmartDemandTracker(self.db, store)
         self.tender = SmartTenderEngine(self.db, store, self.zero_token, self.stock)
-        self.voice = SmartVoiceEngine()
+        self.ai_switch = ai_switch or AISwitch({})
+        self.voice = SmartVoiceEngine(ai_switch=self.ai_switch)
         self.marketing = SmartMarketingEngine(self.db, store, self.profit, data_dir=data_dir)
 
         # Keep SmartProfit USD rate & retail markup synchronized with CatalogStore
@@ -625,7 +628,7 @@ class AIDelcomV6Engine:
         qty_row_re = re.compile(r"^\s*\d{1,3}\s*[xх×]\s+(?=\S)|\b\d{1,3}\s*(?:шт|dona|pcs|ta)\.?\s*$", re.I)
         qty_rows = [ln for ln in ocr_lines if qty_row_re.search(ln) and re.search(r"[a-zа-я]{3,}", ln, re.I)]
         if len(qty_rows) >= 2:
-            tender_res = self.tender.analyze_spec(
+            tender_res = self.ai_switch.run_local("tender", self.tender.analyze_spec,
                 "\n".join(qty_rows),
                 title=f"Hujjat hisob-kitobi: {filename}",
                 source_filename=filename,
@@ -675,7 +678,7 @@ class AIDelcomV6Engine:
         vis: Optional[Dict[str, Any]] = None
         can_ai, _ = self.zero_token.can_use_ai()
         if can_ai:
-            vis = analyze_product_image_groq(raw_bytes, caption=caption)
+            vis = self.ai_switch.vision(analyze_product_image_groq, raw_bytes, caption=caption)
             if vis and vis.get("ok"):
                 ms_v = (time.perf_counter() - t0) * 1000.0
                 in_t = int(vis.get("input_tokens") or 0)
@@ -695,7 +698,7 @@ class AIDelcomV6Engine:
                 img_type = vis.get("image_type")
                 if img_type == "product_list" and len(vis.get("items") or []) >= 2:
                     items = list(vis["items"])
-                    tender_res = self.tender.analyze_spec(
+                    tender_res = self.ai_switch.run_local("tender", self.tender.analyze_spec,
                         "\n".join(items),
                         title=f"Hujjat hisob-kitobi: {filename}",
                         source_filename=filename,
@@ -832,7 +835,7 @@ class AIDelcomV6Engine:
         if not sec_ok:
             return {"ok": False, "error": sec_err}
 
-        ext_res = extract_text_local(filename, raw_bytes)
+        ext_res = self.ai_switch.run_local("local_document", extract_text_local, filename, raw_bytes)
         if sec_ext in {"jpg", "jpeg", "png"}:
             # Even if local OCR fails (e.g. Tesseract missing/timeout), still allow Groq Vision to inspect the photo!
             if not ext_res.get("ok"):
@@ -858,7 +861,7 @@ class AIDelcomV6Engine:
                 "method": ext_res["method"],
             }
 
-        tender_res = self.tender.analyze_spec(
+        tender_res = self.ai_switch.run_local("tender", self.tender.analyze_spec,
             "\n".join(cand_lines),
             title=f"Hujjat hisob-kitobi: {filename}",
             source_filename=filename,
