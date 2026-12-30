@@ -17,4 +17,4 @@ jobs:
           python-version: '3.12'
       - run: python -m py_compile ai_router.py
       - run: pip install aiohttp rapidfuzz
-      - run: python -m unittest discover -s tests -p test_v7_router.py -v
+      - run: python -m unittest discover -s tests -p 'test_v7_*.py' -v
