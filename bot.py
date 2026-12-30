@@ -2034,6 +2034,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "usd_rate": store.usd_rate,
                 "currency_display": store.currency_display,
                 "ai_router_providers": ai_router.active_providers(),
+                "ai_switch": ai_router.switch_status(),
                 "counts": store.counts(),
                 "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
