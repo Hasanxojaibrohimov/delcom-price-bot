@@ -395,6 +395,12 @@ FILLER_PHRASES = [
     "есть ли", "в наличии", "qancha bo'ladi", "qancha boladi", "hisoblab bering",
     "xisoplab bering", "hisoblab ber", "xisoplab ber", "sborka qancha",
     "konfiguratsiya", "konfugratsiya", "сборка сколько", "посчитайте",
+    "kirib kelayotgan yangi yilingiz bilan", "kirib kelayotgan yangi yil bilan",
+    "yangi yilingiz bilan", "yangi yil bilan", "yangi yil muborak",
+    "bayramingiz bilan", "bayramingiz muborak", "bayram muborak",
+    "hayit muborak", "juma muborak", "navroz muborak",
+    "с наступающим новым годом", "с новым годом", "с наступающим", "с праздником",
+    "happy new year", "happy holidays",
 ]
 
 FILLER_WORDS = {
@@ -421,6 +427,181 @@ PRICE_INTENT_RE = re.compile(
     r"цена|сколько|стоит|прайс|сборка|посчита|есть\s*ли|наличи|price|cost|buy|stock)",
     re.I,
 )
+
+HOLIDAY_HARDWARE_GUARD_RE = re.compile(
+    r"(\b(?:rtx|gtx|rx|ssd|hdd|nvme|ddr[345]|ram|cpu|gpu|psu|ups|lga\s*\d{3,4}|am[45]|"
+    r"ryzen|intel|core|asus|msi|gigabyte|zotac|palit|deepcool|kingston|logitech|a4tech|edifier|"
+    r"tp-?link|mikrotik|macbook|iphone|ipad|printer|monitor|noutbuk|kompyuter|klaviatura|mishka|"
+    r"videokarta|protsessor|operativka|kuler|korpus|router|modem|pc|laptop|keyboard|mouse)\b|"
+    r"\bi[3579][-\s]?\d{4,5}[a-z]*\b|\b[bhz]\d{3}m?\b|"
+    r"(?:процессор|видеокарт|ноутбук|монитор|клавиатур|мышк|роутер|компьютер|принтер|корпус|кулер|блок\s+питан))",
+    re.I,
+)
+
+HOLIDAY_NEW_YEAR_RE = re.compile(
+    r"(yangi\s*(?:20\d{2}\s*[-\u2013]?\s*)?yil|янги\s*(?:20\d{2}\s*[-\u2013]?\s*)?йил|"
+    r"kirib\s+kelayotgan\s+(?:20\d{2}|yangi)|кириб\s+келаётган\s+(?:20\d{2}|янги)|"
+    r"с\s+наступающим(?:\s+новым\s+годом)?|с\s+новым\s+(?:20\d{2}\s+)?годом|"
+    r"новогодн\w*\s+праздник|happy\s+new\s+year|merry\s+christmas|с\s+рождеством)",
+    re.I,
+)
+
+HOLIDAY_EID_RE = re.compile(
+    r"((?:ramazon|qurbon|рамазон|қурбон|курбан|ураза)[-\s]*(?:hayit\w*|ҳайит\w*|байрам\w*|muborak|муборак)|"
+    r"\bhayit\w*\s+(?:muborak|bilan|ayyom)|\bҳайит\w*\s+(?:муборак|билан|айём)|"
+    r"\beid\s+mubarak\b|\bramadan\s+mubarak\b)",
+    re.I,
+)
+
+HOLIDAY_JUMA_RE = re.compile(
+    r"(\bjuma\s+(?:muborak|ayyom\w*\s+muborak|bilan)|\bжума\s+(?:муборак|айём\w*\s+муборак|билан))",
+    re.I,
+)
+
+HOLIDAY_NAVROZ_RE = re.compile(
+    r"(navro['’`]?z\w*\s*(?:muborak|bilan|ayyom|bayram)|наврўз\w*\s*(?:муборак|билан|айём|байрам)|"
+    r"с\s+праздником\s+навруз|навруз\s+муборак|happy\s+navruz)",
+    re.I,
+)
+
+HOLIDAY_MARCH8_RE = re.compile(
+    r"(8\s*[-\s]?\s*mart\w*\s*(?:bilan|muborak|bayram)|8\s*[-\s]?\s*март\w*\s*(?:билан|муборак|байрам)|"
+    r"с\s+(?:праздником\s+)?8\s+марта|happy\s+women'?s\s+day)",
+    re.I,
+)
+
+HOLIDAY_GENERAL_RE = re.compile(
+    r"(bayram\w*\s*(?:bilan|muborak)|байрам\w*\s*(?:билан|муборак)|"
+    r"mustaqillik\s+(?:kuni|bayram)|мустақиллик\s+(?:куни|байрам)|"
+    r"vatan\s+himoyachilar\w*\s+(?:kuni|bayram|bilan)|14\s*[-\s]?\s*yanvar\w*\s*(?:bilan|muborak)|"
+    r"ayyom\w*\s*(?:muborak|bilan)|айём\w*\s*(?:муборак|билан)|"
+    r"с\s+праздником|поздравляю\s+с\s+(?:праздником|дн[её]м)|"
+    r"happy\s+holidays|season'?s\s+greetings)",
+    re.I,
+)
+
+_UZ_CYR_HINT_RE = re.compile(r"([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан)", re.I)
+_RU_HINT_RE = re.compile(r"(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья)", re.I)
+_EN_HINT_RE = re.compile(r"(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz)", re.I)
+
+
+def _detect_holiday_lang(text: str) -> str:
+    if _EN_HINT_RE.search(text):
+        return "en"
+    if _RU_HINT_RE.search(text) and not _UZ_CYR_HINT_RE.search(text):
+        return "ru"
+    return "uz"
+
+
+def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
+    """
+    Detect standalone holiday greetings (New Year, Eid, Juma, Navruz, March 8, general)
+    in Uzbek (Latin/Cyrillic), Russian, and English and return (holiday_key, reply_text).
+    Returns None if the message also asks for hardware prices/models so real inquiries are never hijacked.
+    """
+    text = str(raw_text or "").strip()
+    if not text or len(text) < 4 or len(text) > 1500 or text.startswith("."):
+        return None
+
+    # Never intercept real hardware/price/PC build inquiries that also begin with a greeting
+    if PRICE_INTENT_RE.search(text) or HOLIDAY_HARDWARE_GUARD_RE.search(text):
+        return None
+
+    lang = _detect_holiday_lang(text)
+
+    if HOLIDAY_NEW_YEAR_RE.search(text):
+        replies = {
+            "uz": (
+                "Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\n"
+                "Yangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\n"
+                "Желаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!"
+            ),
+            "en": (
+                "Thank you! Wishing you a very Happy New Year! 🎉✨\n"
+                "May the new year bring you health, happiness, and great success!"
+            ),
+        }
+        return ("new_year", replies[lang])
+
+    if HOLIDAY_EID_RE.search(text):
+        replies = {
+            "uz": (
+                "Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\n"
+                "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\n"
+                "Желаем мира, добра, крепкого здоровья и благополучия Вашему дому!"
+            ),
+            "en": (
+                "Thank you! Eid Mubarak to you and your loved ones! 🌙✨\n"
+                "Wishing you peace, health, and prosperity!"
+            ),
+        }
+        return ("eid", replies[lang])
+
+    if HOLIDAY_JUMA_RE.search(text):
+        return (
+            "juma",
+            "Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\n"
+            "Kuningiz xayrli va barakali o‘tsin!",
+        )
+
+    if HOLIDAY_NAVROZ_RE.search(text):
+        replies = {
+            "uz": (
+                "Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\n"
+                "Bahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\n"
+                "Желаем весеннего настроения, крепкого здоровья и благополучия!"
+            ),
+            "en": (
+                "Thank you! Happy Navruz! 🌸✨\n"
+                "Wishing you joy, health, and a wonderful spring season!"
+            ),
+        }
+        return ("navroz", replies[lang])
+
+    if HOLIDAY_MARCH8_RE.search(text):
+        replies = {
+            "uz": (
+                "Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\n"
+                "Bahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\n"
+                "Желаем весеннего настроения, счастья, здоровья и улыбок!"
+            ),
+            "en": (
+                "Thank you! Happy International Women's Day! 💐✨\n"
+                "Wishing you joy, health, and happiness!"
+            ),
+        }
+        return ("march_8", replies[lang])
+
+    if HOLIDAY_GENERAL_RE.search(text):
+        replies = {
+            "uz": (
+                "Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\n"
+                "Mustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\n"
+                "Желаем крепкого здоровья, счастья и успехов во всех делах!"
+            ),
+            "en": (
+                "Thank you! Warmest holiday wishes to you as well! 🎉✨\n"
+                "Wishing you health, happiness, and continued success!"
+            ),
+        }
+        return ("holiday_general", replies[lang])
+
+    return None
 
 
 def parse_number(val: object) -> float:
@@ -2350,6 +2531,16 @@ class CatalogStore:
         clean_chitchat = re.sub(r"[!?.,\s]+", " ", text.lower()).strip()
         if CHITCHAT_RE.match(clean_chitchat):
             return {"should_reply": False, "reason": "chitchat", "matches_count": 0, "reply": ""}
+
+        holiday_hit = match_holiday_greeting(text)
+        if holiday_hit is not None:
+            holiday_key, holiday_reply = holiday_hit
+            return {
+                "should_reply": True,
+                "reason": f"holiday_{holiday_key}",
+                "matches_count": 0,
+                "reply": holiday_reply,
+            }
 
         rows = [line.strip() for line in text.splitlines() if line.strip()]
         bullets = [re.fullmatch(r"(?:[•●▪*–-]|\d+[.)])\s*(.+)", row) for row in rows]

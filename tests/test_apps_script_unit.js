@@ -516,6 +516,26 @@ runTest('FortPro CSV parser: computes stock minus reserve and detects UZS curren
   assert.strictEqual(rows[0][5], 320000);
 });
 
+runTest('Holiday greetings: replies warmly in UZ/RU/EN without hijacking hardware queries', () => {
+  const { sandbox } = createHarness();
+  const uz = sandbox.handlePriceQuery_('Kirib kelayotgan Yangi yilingiz bilan!');
+  assert.strictEqual(uz.should_reply, true);
+  assert.strictEqual(uz.reason, 'holiday_new_year');
+  assert.ok(uz.reply.includes('Yangi yil bilan'));
+
+  const ru = sandbox.handlePriceQuery_('С наступающим Новым годом!');
+  assert.strictEqual(ru.should_reply, true);
+  assert.ok(ru.reply.toLowerCase().includes('с новым годом'));
+
+  const en = sandbox.handlePriceQuery_('Happy New Year!');
+  assert.strictEqual(en.should_reply, true);
+  assert.ok(en.reply.includes('Happy New Year'));
+
+  const mixed = sandbox.handlePriceQuery_('Yangi yilingiz bilan! RTX 5060 narxi qancha?');
+  assert.strictEqual(mixed.should_reply, true);
+  assert.ok(mixed.reply.includes('RTX 5060'));
+});
+
 console.log(`\nApps Script Unit Suite Result: ${passed} passed, ${failed} failed.`);
 if (failed > 0) {
   process.exit(1);

@@ -599,6 +599,18 @@ class ZeroTokenSearchEngine:
                 latency_ms=(time.perf_counter() - t0) * 1000.0,
             )
 
+        from catalog import match_holiday_greeting
+
+        holiday_hit = match_holiday_greeting(text)
+        if holiday_hit is not None:
+            holiday_key, holiday_reply = holiday_hit
+            return ZeroTokenResult(
+                mode="action_reply",
+                action_type=f"holiday_{holiday_key}",
+                text_reply=holiday_reply,
+                latency_ms=(time.perf_counter() - t0) * 1000.0,
+            )
+
         # 0. Handle numeric selection from a previous disambiguation / analog list (1..6)
         if sid and sid in self.pending_choices and re.fullmatch(r"[1-6]", text):
             idx = int(text) - 1

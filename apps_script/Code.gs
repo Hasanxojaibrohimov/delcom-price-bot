@@ -861,7 +861,17 @@ function handlePriceQuery_(rawMessage) {
   }
 
   const text = String(rawMessage || '').trim();
-  if (!text || text.length < 2 || text.length > 400) {
+  if (!text || text.length < 2 || text.length > 1500) {
+    return { ok: true, should_reply: false, reason: 'invalid_length', matches_count: 0, reply: '' };
+  }
+
+  // Reply warmly to standalone holiday greetings (New Year, Eid, Navruz, March 8, Juma, etc.)
+  const holiday = matchHolidayGreeting_(text);
+  if (holiday) {
+    return { ok: true, should_reply: true, reason: 'holiday_' + holiday.key, matches_count: 0, reply: holiday.reply };
+  }
+
+  if (text.length > 400) {
     return { ok: true, should_reply: false, reason: 'invalid_length', matches_count: 0, reply: '' };
   }
 
@@ -1575,10 +1585,85 @@ function isPureChitchat_(text) {
   return /^(salom|assalom|assalomu alaykum|vaalaykum|alaykum|rahmat|raxmat|ok|okay|xo'p|xop|hop|mayli|ha|yo'q|yoq|qalesiz|qalaysiz|yaxshimisiz|tinchmisiz|привет|здравствуйте|спасибо|ок|да|нет|хорошо|понятно|ладно|hi|hello|thanks|thx)$/.test(t);
 }
 
+function matchHolidayGreeting_(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text || text.length < 4 || text.length > 1500 || text.charAt(0) === '.') return null;
+
+  // Never hijack hardware/price queries that start with a holiday greeting
+  if (/(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|sborka|konfig|цена|сколько|стоит|прайс|есть\s*ли|наличи|price|cost|buy|stock)/i.test(text)) {
+    return null;
+  }
+  if (/(\b(?:rtx|gtx|rx|ssd|hdd|nvme|ddr[345]|ram|cpu|gpu|psu|ups|ryzen|intel|core|asus|msi|gigabyte|zotac|deepcool|kingston|logitech|a4tech|edifier|tp-?link|mikrotik|macbook|iphone|printer|monitor|noutbuk|kompyuter|klaviatura|mishka|videokarta|protsessor|router|pc|laptop)\b|\bi[3579][-\s]?\d{4,5}[a-z]*\b|(?:процессор|видеокарт|ноутбук|монитор|клавиатур|мышк|роутер|компьютер|принтер))/i.test(text)) {
+    return null;
+  }
+
+  const isEn = /(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz)/i.test(text);
+  const isUzCyr = /([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан)/i.test(text);
+  const isRu = !isUzCyr && /(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья)/i.test(text);
+  const lang = isEn ? 'en' : (isRu ? 'ru' : 'uz');
+
+  if (/(yangi\s*(?:20\d{2}\s*[-\u2013]?\s*)?yil|янги\s*(?:20\d{2}\s*[-\u2013]?\s*)?йил|kirib\s+kelayotgan\s+(?:20\d{2}|yangi)|кириб\s+келаётган\s+(?:20\d{2}|янги)|с\s+наступающим(?:\s+новым\s+годом)?|с\s+новым\s+(?:20\d{2}\s+)?годом|happy\s+new\s+year|merry\s+christmas|с\s+рождеством)/i.test(text)) {
+    const replies = {
+      uz: 'Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\nYangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!',
+      ru: 'Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\nЖелаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!',
+      en: 'Thank you! Wishing you a very Happy New Year! 🎉✨\nMay the new year bring you health, happiness, and great success!',
+    };
+    return { key: 'new_year', reply: replies[lang] };
+  }
+
+  if (/((?:ramazon|qurbon|рамазон|қурбон|курбан|ураза)[-\s]*(?:hayit|ҳайит|байрам|muborak|муборак)|hayit\w*\s+(?:muborak|bilan|ayyom)|ҳайит\w*\s+(?:муборак|билан|айём)|\beid\s+mubarak\b)/i.test(text)) {
+    const replies = {
+      uz: 'Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
+      ru: 'Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\nЖелаем мира, добра, крепкого здоровья и благополучия Вашему дому!',
+      en: 'Thank you! Eid Mubarak to you and your loved ones! 🌙✨\nWishing you peace, health, and prosperity!',
+    };
+    return { key: 'eid', reply: replies[lang] };
+  }
+
+  if (/(\bjuma\s+(?:muborak|ayyom\w*\s+muborak|bilan)|\bжума\s+(?:муборак|айём\w*\s+муборак|билан))/i.test(text)) {
+    return { key: 'juma', reply: 'Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\nKuningiz xayrli va barakali o‘tsin!' };
+  }
+
+  if (/(navro['’`]?z\w*\s*(?:muborak|bilan|ayyom|bayram)|наврўз\w*\s*(?:муборак|билан|айём|байрам)|с\s+праздником\s+навруз|happy\s+navruz)/i.test(text)) {
+    const replies = {
+      uz: 'Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\nBahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!',
+      ru: 'Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\nЖелаем весеннего настроения, крепкого здоровья и благополучия!',
+      en: 'Thank you! Happy Navruz! 🌸✨\nWishing you joy, health, and a wonderful spring season!',
+    };
+    return { key: 'navroz', reply: replies[lang] };
+  }
+
+  if (/(8\s*[-\s]?\s*mart\w*\s*(?:bilan|muborak|bayram)|8\s*[-\s]?\s*март\w*\s*(?:билан|муборак|байрам)|с\s+(?:праздником\s+)?8\s+марта|happy\s+women'?s\s+day)/i.test(text)) {
+    const replies = {
+      uz: 'Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\nBahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!',
+      ru: 'Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\nЖелаем весеннего настроения, счастья, здоровья и улыбок!',
+      en: 'Thank you! Happy International Women\'s Day! 💐✨\nWishing you joy, health, and happiness!',
+    };
+    return { key: 'march_8', reply: replies[lang] };
+  }
+
+  if (/(bayram\w*\s*(?:bilan|muborak)|байрам\w*\s*(?:билан|муборак)|mustaqillik\s+(?:kuni|bayram)|vatan\s+himoyachilar\w*\s+(?:kuni|bayram|bilan)|14\s*[-\s]?\s*yanvar\w*\s*(?:bilan|muborak)|ayyom\w*\s*(?:muborak|bilan)|айём\w*\s*(?:муборак|билан)|с\s+праздником|поздравляю\s+с\s+(?:праздником|дн[её]м)|happy\s+holidays)/i.test(text)) {
+    const replies = {
+      uz: 'Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\nMustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!',
+      ru: 'Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\nЖелаем крепкого здоровья, счастья и успехов во всех делах!',
+      en: 'Thank you! Warmest holiday wishes to you as well! 🎉✨\nWishing you health, happiness, and continued success!',
+    };
+    return { key: 'holiday_general', reply: replies[lang] };
+  }
+
+  return null;
+}
+
 const FILLER_PHRASES = [
   'assalomu alaykum', 'necha pul', 'bor mi', 'kerak edi', 'olmoqchi edim',
   'aytib yuboring', 'yozib yuboring', 'bilmoqchi edim', 'сколько стоит',
   'есть ли', 'в наличии',
+  'kirib kelayotgan yangi yilingiz bilan', 'kirib kelayotgan yangi yil bilan',
+  'yangi yilingiz bilan', 'yangi yil bilan', 'yangi yil muborak',
+  'bayramingiz bilan', 'bayramingiz muborak', 'bayram muborak',
+  'hayit muborak', 'juma muborak', 'navroz muborak',
+  'с наступающим новым годом', 'с новым годом', 'с наступающим', 'с праздником',
+  'happy new year', 'happy holidays',
 ];
 
 const FILLER_WORDS = new Set([
