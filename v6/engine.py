@@ -774,6 +774,9 @@ class AIDelcomV6Engine:
                         }
                     return {
                         "ok": True,
+                        "unrecognized_photo": True,
+                        "needs_admin_review": True,
+                        "notify_admin_reason": "Rasmda kompyuter texnikasi yoki bayram tabrigi aniqlanmadi",
                         "method": vis["provider"],
                         "reply": "Rasmda kompyuter texnikasi yoki mahsulot modeli aniqlanmadi. Mahsulot qutisi yoki model yozuvini yuboring.",
                     }
@@ -799,6 +802,9 @@ class AIDelcomV6Engine:
                     hint = f"{vis_brand} qurilmasi. " if vis_brand else ""
                     return {
                         "ok": True,
+                        "unrecognized_photo": not bool(vis_brand),
+                        "needs_admin_review": True,
+                        "notify_admin_reason": f"{vis_brand} aniq modeli tasdiqlanmadi" if vis_brand else "Rasmdagi mahsulot yoki model aniqlanmadi",
                         "method": vis["provider"],
                         "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki quti/qurilmadagi model yozuvini yaqinroq suratga olib yuboring.",
                     }
@@ -867,13 +873,24 @@ class AIDelcomV6Engine:
         if not ocr_lines:
             return {
                 "ok": False,
+                "unrecognized_photo": True,
+                "needs_admin_review": True,
+                "notify_admin_reason": "Rasmda tushunarli yozuv yoki mahsulot topilmadi",
                 "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing.",
             }
 
         cat_noun = "ona platasi" if local_sig["category"] == "mb" else "qurilmasi"
         hint = f"{local_sig['brand']} {cat_noun}. " if local_sig["brand"] else ""
+        has_brand_or_cat = bool(local_sig["brand"] or local_sig["category"])
         return {
             "ok": True,
+            "unrecognized_photo": not has_brand_or_cat,
+            "needs_admin_review": True,
+            "notify_admin_reason": (
+                f"{local_sig['brand']} aniq modeli tasdiqlanmadi"
+                if local_sig["brand"]
+                else "Rasmda texnika modeli yoki bayram tabrigi aniqlanmadi"
+            ),
             "method": ext_res.get("method", "local_ocr"),
             "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki quti/qurilmadagi model yozuvini yaqinroq suratga olib yuboring.",
         }

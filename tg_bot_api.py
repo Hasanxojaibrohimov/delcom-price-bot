@@ -143,6 +143,39 @@ class TelegramBotAPIRunner:
             logger.debug("Bot API %s error: %s", method, exc)
             return None
 
+    async def send_owner_alert(
+        self,
+        owner_chat_id: int,
+        text: str,
+        *,
+        photo_bytes: Optional[bytes] = None,
+        filename: str = "photo.jpg",
+    ) -> bool:
+        """Send a real push-notification alert (with optional photo) to the owner via Bot API if configured."""
+        token = self._get_token()
+        if not token or not owner_chat_id:
+            return False
+        try:
+            async with aiohttp.ClientSession() as session:
+                if photo_bytes:
+                    form = aiohttp.FormData()
+                    form.add_field("chat_id", str(owner_chat_id))
+                    form.add_field("caption", text[:1000])
+                    form.add_field("photo", photo_bytes, filename=filename or "photo.jpg", content_type="image/jpeg")
+                    res = await self._api_call(session, token, "sendPhoto", form=form)
+                    if res and res.get("ok"):
+                        return True
+                res = await self._api_call(
+                    session,
+                    token,
+                    "sendMessage",
+                    {"chat_id": int(owner_chat_id), "text": text[:4000]},
+                )
+                return bool(res and res.get("ok"))
+        except Exception as exc:
+            logger.debug("Owner Bot API alert skipped: %s", exc)
+            return False
+
     async def _download_file_bytes(
         self,
         session: aiohttp.ClientSession,
@@ -532,6 +565,22 @@ class TelegramBotAPIRunner:
                     "sendMessage",
                     _reply_payload({"text": hol_reply}),
                 )
+            else:
+                has_photo = bool(msg.get("photo"))
+                doc = msg.get("document")
+                has_img_doc = isinstance(doc, dict) and str(doc.get("mime_type") or "").lower().startswith("image/")
+                if (has_photo or has_img_doc) and self.notify_admin_cb:
+                    cname = f"{user.get('first_name', '')} {user.get('last_name', '')}".strip() or "Telegram Mijoz"
+                    uname = str(user.get("username") or "").strip()
+                    handle = f" (@{uname})" if uname else ""
+                    channel_lbl = "Telegram Business" if is_business else "Bot API"
+                    await self.notify_admin_cb(
+                        f"🔔 Tushunarsiz rasm keldi ({channel_lbl} — mijozga javob berilmadi)\n"
+                        f"👤 Mijoz: {cname}{handle}\n"
+                        f"🆔 Chat ID: {chat_id}\n"
+                        "ℹ️ Sabab: Rasmda mahsulot yoki bayram tabrigi aniqlanmadi\n"
+                        "👉 O‘zingiz ko‘rib javob berishingiz mumkin."
+                    )
             return
         # Never allow voice/stranger messages to execute admin dot-commands
         if text.startswith(".") or (is_business and is_chat_command(text)) or text.lower() == "/stop":

@@ -2825,6 +2825,17 @@ async def main() -> None:
             _remember_saved_bot_msg(sent)
         return sent
 
+    async def _safe_send_saved_photo(raw_bytes: bytes, filename: str, caption: str) -> Any:
+        _remember_saved_bot_text(caption)
+        try:
+            bio = io.BytesIO(raw_bytes)
+            bio.name = filename or "photo.jpg"
+            sent = await client.send_file(me.id, bio, caption=caption[:1000])
+            _remember_saved_bot_msg(sent)
+            return sent
+        except Exception:
+            return await _safe_send_saved(caption)
+
     async def _notify_admin_saved(text_msg: str) -> None:
         try:
             await _safe_send_saved(text_msg)
@@ -2847,6 +2858,51 @@ async def main() -> None:
         voice_engine=v6_engine.voice,
         smart_query_cb=process_smart_query,
     )
+
+    async def _notify_owner_unrecognized_photo(
+        *,
+        chat_id: int,
+        cust_name: str,
+        cust_username: str,
+        caption: str = "",
+        reason: str = "",
+        raw_bytes: Optional[bytes] = None,
+        filename: str = "photo.jpg",
+        replied_customer: bool = False,
+    ) -> None:
+        user_handle = f" (@{cust_username})" if cust_username else ""
+        header = (
+            "🔔 Rasmda aniq model tasdiqlanmadi"
+            if replied_customer
+            else "🔔 Tushunarsiz rasm keldi (mijozga javob berilmadi)"
+        )
+        lines = [
+            header,
+            f"👤 Mijoz: {cust_name or 'Telegram Mijoz'}{user_handle}",
+            f"🆔 Chat ID: {chat_id}",
+        ]
+        if caption:
+            lines.append(f"📝 Izoh: {caption[:250]}")
+        if reason:
+            lines.append(f"ℹ️ Sabab: {reason}")
+        lines.append("👉 O‘zingiz ko‘rib javob berishingiz mumkin.")
+        alert_text = "\n".join(lines)
+        try:
+            if raw_bytes:
+                await _safe_send_saved_photo(raw_bytes, filename or "photo.jpg", alert_text)
+            else:
+                await _safe_send_saved(alert_text)
+        except Exception as exc:
+            logger.debug("Owner Saved Messages photo notify error: %s", exc)
+        try:
+            await tg_bot_runner.send_owner_alert(
+                me.id,
+                alert_text,
+                photo_bytes=raw_bytes,
+                filename=filename or "photo.jpg",
+            )
+        except Exception as exc:
+            logger.debug("Owner Bot API photo notify skipped: %s", exc)
 
     # Start HTTP health & V6 API server
     web_app = build_web_app(client)
@@ -3725,6 +3781,7 @@ async def main() -> None:
                     _record_tg_reply("dm", True)
                     return
 
+            is_image_media = is_photo or doc_ext in {"jpg", "jpeg", "png"}
             should_process_media = is_photo or (doc_ext in {"jpg", "jpeg", "png", "pdf", "docx", "xls", "xlsx", "csv", "txt"}) or (not text and not is_non_doc_media)
             if should_process_media:
                 try:
@@ -3738,10 +3795,40 @@ async def main() -> None:
                             customer_name=cust_name,
                             caption=text,
                         )
+                        if is_image_media and (doc_res.get("unrecognized_photo") or not doc_res.get("ok")):
+                            # Do NOT send an awkward "model not found" message to customer for selfies/unreadable photos;
+                            # notify the owner directly with the photo instead!
+                            await _notify_owner_unrecognized_photo(
+                                chat_id=chat_id,
+                                cust_name=cust_name,
+                                cust_username=cust_username,
+                                caption=text,
+                                reason=str(
+                                    doc_res.get("notify_admin_reason")
+                                    or doc_res.get("error")
+                                    or "Rasmdagi model yoki tabrik aniqlanmadi"
+                                ),
+                                raw_bytes=raw_doc,
+                                filename=fname,
+                                replied_customer=False,
+                            )
+                            logger.info("Unrecognized photo chat=%s -> silently notified owner", chat_id)
+                            return
                         if doc_res.get("ok") and doc_res.get("reply"):
                             last_bot_reply[chat_id] = time.time()
                             await _safe_reply(event, str(doc_res["reply"])[:4000], is_saved=False)
                             _record_tg_reply("dm", True)
+                            if is_image_media and doc_res.get("needs_admin_review"):
+                                await _notify_owner_unrecognized_photo(
+                                    chat_id=chat_id,
+                                    cust_name=cust_name,
+                                    cust_username=cust_username,
+                                    caption=text,
+                                    reason=str(doc_res.get("notify_admin_reason") or "Aniq model tasdiqlanmadi"),
+                                    raw_bytes=raw_doc,
+                                    filename=fname,
+                                    replied_customer=True,
+                                )
                             return
                         elif doc_res.get("error"):
                             last_bot_reply[chat_id] = time.time()
