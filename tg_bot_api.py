@@ -244,32 +244,33 @@ class TelegramBotAPIRunner:
         Inspect captionless Telegram stickers, holiday greeting photos (via local OCR),
         and GIF/video greetings (via filename) for Bot API & Telegram Business messages.
         """
-        # 1) Telegram sticker (emoji, set_name, or static WEBP / thumbnail OCR)
+        # 1) Telegram sticker (explicit set_name first, then static WEBP / thumbnail OCR, then emoji fallback)
         sticker = msg.get("sticker")
         if isinstance(sticker, dict):
             st_emoji = str(sticker.get("emoji") or "")
             st_set = str(sticker.get("set_name") or "")
-            hit = match_holiday_sticker_or_media(emoji=st_emoji, set_name=st_set)
+            # Check explicit pack name first (no download needed for clear packs like NewYear2027 / JumaPack)
+            hit = match_holiday_sticker_or_media(set_name=st_set)
             if hit is not None:
                 return hit
-            # For static WEBP stickers (or thumbnails of animated/video stickers), try local OCR
+            # Read text printed on static WEBP sticker (or animated/video thumbnail) BEFORE relying on emoji
+            # so a "Juma Ayyomi Muborak!" sticker with 🕌 emoji is never confused with Hayit!
             is_static = not bool(sticker.get("is_animated")) and not bool(sticker.get("is_video"))
             file_id = str(sticker.get("file_id") or "") if is_static else ""
             if not file_id:
                 thumb = sticker.get("thumbnail") or sticker.get("thumb")
                 if isinstance(thumb, dict):
                     file_id = str(thumb.get("file_id") or "")
+            ocr_txt = ""
             if file_id:
                 raw = await self._download_file_bytes(session, token, file_id, max_bytes=2 * 1024 * 1024)
                 if raw:
                     ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "sticker.webp")
-                    if ocr_txt:
-                        return match_holiday_sticker_or_media(
-                            emoji=st_emoji,
-                            set_name=st_set,
-                            ocr_text=ocr_txt,
-                        )
-            return None
+            return match_holiday_sticker_or_media(
+                emoji=st_emoji,
+                set_name=st_set,
+                ocr_text=ocr_txt,
+            )
 
         # 2) GIF / Animation or Video greeting (by filename)
         for media_key in ("animation", "video"):

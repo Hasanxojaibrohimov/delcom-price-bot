@@ -1614,11 +1614,19 @@ function matchHolidayEmojiOnly_(rawText, allowSingleParty) {
       reply: 'Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\nYangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!',
     };
   }
-  const eidEmojis = ['🕌', '☪', '🕋'];
-  if (eidEmojis.some((em) => cleaned.indexOf(em) !== -1) || (cleaned.indexOf('🌙') !== -1 && (cleaned.indexOf('✨') !== -1 || cleaned.indexOf('⭐') !== -1 || cleaned.indexOf('🌟') !== -1))) {
+  const islamicEmojis = ['🕌', '☪', '🕋'];
+  if (islamicEmojis.some((em) => cleaned.indexOf(em) !== -1) || (cleaned.indexOf('🌙') !== -1 && (cleaned.indexOf('✨') !== -1 || cleaned.indexOf('⭐') !== -1 || cleaned.indexOf('🌟') !== -1))) {
+    // UTC+5 (Tashkent): Friday (day === 5) -> Juma; other days -> warm neutral blessing (never falsely say Hayit!)
+    const uzDay = new Date(Date.now() + 5 * 3600 * 1000).getUTCDay();
+    if (uzDay === 5) {
+      return {
+        key: 'juma',
+        reply: 'Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\nKuningiz xayrli va barakali o‘tsin!',
+      };
+    }
     return {
-      key: 'eid',
-      reply: 'Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
+      key: 'muborak_general',
+      reply: 'Rahmat! Sizga ham ushbu muborak ayyom xayrli va barakali bo‘lsin! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
     };
   }
   const partyEmojis = ['🎉', '🎊', '🥳'];
@@ -1781,7 +1789,7 @@ function matchHolidayGreeting_(rawText) {
     return { key: 'eid', reply: replies[lang] };
   }
 
-  if (/(\bjuma\s+(?:muborak|ayyom\w*\s+muborak|bilan)|\bжума\s+(?:муборак|айём\w*\s+муборак|билан))/i.test(text)) {
+  if (/(\bjum['’`]?a\w*[\s,!-]+(?:mubor[ae]k|mubarak|ayyom\w*|kuni\s*(?:mubor[ae]k|bilan)?|bilan|tabrik\w*)|\bжума\w*[\s,!-]+(?:муборак|айём\w*|куни\s*(?:муборак|билан)?|билан|табрик\w*)|с\s+(?:благословенной\s+)?пятницей)/i.test(text)) {
     return {
       key: 'juma',
       reply: isLong

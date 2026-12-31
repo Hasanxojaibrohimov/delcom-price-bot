@@ -168,11 +168,35 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         # Standalone holiday emojis
         self.assertEqual(match_holiday_greeting("🎄")[0], "new_year")
         self.assertEqual(match_holiday_greeting("🎅🥂✨")[0], "new_year")
-        self.assertEqual(match_holiday_greeting("🕌")[0], "eid")
+        # Mosque emoji alone must NEVER falsely reply "Hayit" (it is Juma on Friday or neutral muborak_general)
+        mosque_key, mosque_reply = match_holiday_greeting("🕌")
+        self.assertIn(mosque_key, ("juma", "muborak_general"))
+        self.assertNotIn("Hayit", mosque_reply)
         self.assertEqual(match_holiday_greeting("🎉🎊")[0], "holiday_general")
         # Generic reaction emojis must NOT trigger false positives
         for generic in ("👍", "❤️", "🔥", "😂", "🌙", "👌"):
             self.assertIsNone(match_holiday_greeting(generic), f"False positive for: {generic}")
+
+        # Juma vs Hayit strict separation (including exact screenshot case: 🕌 sticker with "Juma Ayyomi Muborak Bo'lsin !")
+        juma_sticker = match_holiday_sticker_or_media(
+            emoji="🕌",
+            set_name="DelcomStickers",
+            ocr_text="Juma Ayyomi\nMuborak\nBo'lsin !\n(55)500 05 51\nDELCOMUZ",
+        )
+        self.assertIsNotNone(juma_sticker)
+        self.assertEqual(juma_sticker[0], "juma")
+        self.assertIn("Juma ayyomi muborak", juma_sticker[1])
+        self.assertNotIn("Hayit", juma_sticker[1])
+
+        hayit_sticker = match_holiday_sticker_or_media(
+            emoji="🕌",
+            set_name="DelcomStickers",
+            ocr_text="Ramazon Hayiti Muborak Bo'lsin!",
+        )
+        self.assertIsNotNone(hayit_sticker)
+        self.assertEqual(hayit_sticker[0], "eid")
+        self.assertIn("Hayit ayyomi", hayit_sticker[1])
+        self.assertNotIn("Juma", hayit_sticker[1])
 
         # Sticker pack & emoji cases
         ny_uz = match_holiday_sticker_or_media(emoji="🎄", set_name="NewYear2027")
@@ -185,9 +209,13 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ny_ru[0], "new_year")
         self.assertIn("с новым годом", ny_ru[1].lower())
 
-        eid_st = match_holiday_sticker_or_media(emoji="✨", set_name="RamazonHayitPack")
+        eid_st = match_holiday_sticker_or_media(emoji="🕌", set_name="RamazonHayitPack")
         self.assertIsNotNone(eid_st)
         self.assertEqual(eid_st[0], "eid")
+
+        juma_pack = match_holiday_sticker_or_media(emoji="🕌", set_name="JumaTabrikPack")
+        self.assertIsNotNone(juma_pack)
+        self.assertEqual(juma_pack[0], "juma")
 
         gif_ny = match_holiday_sticker_or_media(filename="yangi_yil_tabrik_2027.mp4")
         self.assertIsNotNone(gif_ny)
@@ -307,6 +335,28 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         runner._download_file_bytes.assert_awaited_once()
         runner._api_call.assert_awaited_once()
         self.assertIn("Yangi yil bilan", runner._api_call.await_args.args[3]["text"])
+
+        # 2b) Static WEBP sticker with 🕌 emoji AND "Juma Ayyomi Muborak Bo'lsin !" text -> MUST reply Juma (NEVER Hayit!)
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        juma_mosque_sticker = {
+            "chat": {"id": 9906, "type": "private"},
+            "from": {"id": 9906, "is_bot": False},
+            "sticker": {
+                "emoji": "🕌",
+                "set_name": "DelcomCustomPack",
+                "file_id": "st_juma_webp",
+                "is_animated": False,
+                "is_video": False,
+            },
+        }
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value="Juma Ayyomi\nMuborak\nBo'lsin !\nDELCOMUZ"):
+            await runner._handle_message(None, "tok", juma_mosque_sticker, is_business=False)
+        runner._download_file_bytes.assert_awaited_once()
+        runner._api_call.assert_awaited_once()
+        juma_reply = runner._api_call.await_args.args[3]["text"]
+        self.assertIn("Juma ayyomi muborak", juma_reply)
+        self.assertNotIn("Hayit", juma_reply)
 
         # 3) Captionless holiday photo postcard -> downloads & OCRs -> replies in Russian
         runner._api_call.reset_mock()
