@@ -41,6 +41,7 @@ from telethon.sessions import StringSession
 
 from ai_router import SmartModelRouter
 from antigravity_agent import AntigravityPriceAgent
+from v6.agent_hub import AIDelcomAgentHub, GITHUB_AGENT_ECOSYSTEM
 from v6.ai_switch import local_only
 from card_renderer import stamp_price_on_existing_card
 from catalog import (
@@ -225,6 +226,13 @@ zero_search = ZeroTokenSearchEngine(
 card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR, ai_switch=ai_router.ai_switch)
+agent_hub = AIDelcomAgentHub(
+    store=store,
+    v6_engine=v6_engine,
+    ai_router=ai_router,
+    antigravity_agent=antigravity_agent,
+    public_base_url=(os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/"),
+)
 _catalog_sync_lock = asyncio.Lock()
 last_owner_reply: Dict[int, float] = {}
 last_bot_reply: Dict[int, float] = {}
@@ -1996,6 +2004,42 @@ def build_openapi_spec() -> Dict[str, object]:
                     "responses": {"200": {"description": "Strukturaviy mijoz-xavfsiz PC konfiguratsiyasi"}},
                 }
             },
+            "/api/v1/agents": {
+                "get": {
+                    "operationId": "listConnectedAgents",
+                    "summary": "AIDelcom'ga ulangan 20 ta ixtisoslashgan AI-agent va GitHub integratsiya nuqtalari ro'yxati",
+                    "responses": {"200": {"description": "20 ta ulangan agent ro'yxati va protokol ma'lumotlari"}},
+                }
+            },
+            "/api/v1/agents/dispatch": {
+                "post": {
+                    "operationId": "dispatchAgentQuery",
+                    "summary": "Erkin so'rovni 20 ta ixtisoslashgan agent orasidan eng mosiga avtomatik yo'naltirish",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["text"],
+                                    "properties": {
+                                        "text": {"type": "string"},
+                                        "session_id": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Tanlangan agentning mijoz-xavfsiz javobi"}},
+                }
+            },
+            "/mcp": {
+                "post": {
+                    "operationId": "mcpJsonRpc",
+                    "summary": "Model Context Protocol (MCP) JSON-RPC 2.0 serveri (20 ta tool — n8n, Dify, Cursor, Claude, Antigravity uchun)",
+                    "responses": {"200": {"description": "MCP JSON-RPC 2.0 javobi"}},
+                }
+            },
         },
     }
 
@@ -2033,7 +2077,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             "ok": ok, "version": __version__, "commit": get_build_info()["commit_short"],
             "telegram": online, "catalog_loaded": bool(products),
             "local_only": local_only(), "external_text_routes": len(ai_router._provider_chain(1)),
-            "switch_shared": _shared_switch(),
+            "switch_shared": _shared_switch(), "agents_connected": len(agent_hub.agents),
         }, status=200 if ok else 503, headers={"Cache-Control": "no-store"})
 
     async def health(request: web.Request) -> web.Response:
@@ -2122,6 +2166,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "ai_router_providers": ai_router.active_providers(),
                 "ai_switch": ai_router.switch_status(),
                 "antigravity_agent": antigravity_agent.status(),
+                "agents_hub": agent_hub.summary(),
                 "counts": store.counts(),
                 "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
@@ -2593,9 +2638,72 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         )
         return web.json_response(res)
 
+    async def api_a2a_agent_card(_request: web.Request) -> web.Response:
+        return web.json_response(agent_hub.build_a2a_agent_card())
+
+    async def api_v1_agents_list(_request: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "ok": True,
+                "total_agents": len(agent_hub.agents),
+                "agents": agent_hub.list_agents(),
+                "mcp_endpoint": f"{PUBLIC_BASE_URL}/mcp",
+                "agent_card_endpoint": f"{PUBLIC_BASE_URL}/.well-known/agent.json",
+                "github_integrations": GITHUB_AGENT_ECOSYSTEM,
+            }
+        )
+
+    async def api_v1_agents_dispatch(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        text = str((body or {}).get("text") or (body or {}).get("query") or "").strip()
+        if not text:
+            return web.json_response({"ok": False, "error": "Missing 'text' field"}, status=400)
+        if text.startswith("."):
+            return web.json_response({"ok": False, "error": "Admin dot-commands are blocked on public API"}, status=400)
+        sid = str((body or {}).get("session_id") or "").strip()
+        res = await agent_hub.dispatch(text, session_id=sid, include_admin=check_api_auth(request))
+        return web.json_response(res)
+
+    async def api_v1_agent_run(request: web.Request) -> web.Response:
+        agent_id = request.match_info.get("agent_id", "").strip()
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
+        sid = str(body.get("session_id") or "").strip()
+        res = await agent_hub.run_agent(agent_id, body, session_id=sid, include_admin=check_api_auth(request))
+        status = 200 if res.get("ok") else (404 if "Unknown agent_id" in str(res.get("error", "")) else 400)
+        return web.json_response(res, status=status)
+
+    async def api_mcp_endpoint(request: web.Request) -> web.Response:
+        try:
+            payload = await request.json()
+        except Exception:
+            return web.json_response(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}},
+                status=400,
+            )
+        if not isinstance(payload, dict):
+            return web.json_response(
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}},
+                status=400,
+            )
+        res = await agent_hub.handle_mcp_jsonrpc(payload, include_admin=check_api_auth(request))
+        return web.json_response(res)
+
     app.router.add_get("/readyz", ready)
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
+    app.router.add_get("/.well-known/agent.json", api_a2a_agent_card)
+    app.router.add_get("/api/v1/agents", api_v1_agents_list)
+    app.router.add_post("/api/v1/agents/dispatch", api_v1_agents_dispatch)
+    app.router.add_post("/api/v1/agents/{agent_id}/run", api_v1_agent_run)
+    app.router.add_post("/mcp", api_mcp_endpoint)
     app.router.add_get("/api/v1/products", api_v1_products)
     app.router.add_post("/api/v1/quote", api_v1_quote)
     app.router.add_get("/api/v1/analog", api_v1_analog)
@@ -3336,6 +3444,9 @@ async def main() -> None:
                 return
             if low in (".stats", ".tokens", ".monitor"):
                 await _safe_reply(event, format_v5_stats_report(), is_saved=True)
+                return
+            if low in (".agents", "/agents"):
+                await _safe_reply(event, agent_hub.format_telegram_summary(), is_saved=True)
                 return
             if low in (".ai", ".switch") and local_only():
                 count = len(ai_router.switch_status()["provider_registry"])
