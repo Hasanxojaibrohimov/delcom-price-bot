@@ -534,6 +534,17 @@ runTest('Holiday greetings: replies warmly in UZ/RU/EN without hijacking hardwar
   const mixed = sandbox.handlePriceQuery_('Yangi yilingiz bilan! RTX 5060 narxi qancha?');
   assert.strictEqual(mixed.should_reply, true);
   assert.ok(mixed.reply.includes('RTX 5060'));
+
+  const longUz = [
+    'Assalomu alaykum qadrli do\'stim!',
+    'Kirib kelayotgan Yangi 2027-yil muborak bo\'lsin!',
+    'Xonadoningizga tinchlik, fayz-baraka va quvonch tilayman.',
+    'Oilangiz bilan doimo sog\'-salomat va omadli bo\'ling!',
+  ].join('\n');
+  const longRes = sandbox.handlePriceQuery_(longUz);
+  assert.strictEqual(longRes.should_reply, true);
+  assert.ok(longRes.reply.length > uz.reply.length + 100);
+  assert.ok(longRes.reply.includes('samimiy tilaklaringiz'));
 });
 
 console.log(`\nApps Script Unit Suite Result: ${passed} passed, ${failed} failed.`);

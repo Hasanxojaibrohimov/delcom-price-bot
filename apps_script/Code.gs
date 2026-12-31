@@ -861,11 +861,11 @@ function handlePriceQuery_(rawMessage) {
   }
 
   const text = String(rawMessage || '').trim();
-  if (!text || text.length < 2 || text.length > 1500) {
+  if (!text || text.length < 2 || text.length > 4000) {
     return { ok: true, should_reply: false, reason: 'invalid_length', matches_count: 0, reply: '' };
   }
 
-  // Reply warmly to standalone holiday greetings (New Year, Eid, Navruz, March 8, Juma, etc.)
+  // Reply warmly to standalone holiday greetings & long wishes (New Year, Eid, Navruz, March 8, Juma, etc.)
   const holiday = matchHolidayGreeting_(text);
   if (holiday) {
     return { ok: true, should_reply: true, reason: 'holiday_' + holiday.key, matches_count: 0, reply: holiday.reply };
@@ -1587,7 +1587,7 @@ function isPureChitchat_(text) {
 
 function matchHolidayGreeting_(rawText) {
   const text = String(rawText || '').trim();
-  if (!text || text.length < 4 || text.length > 1500 || text.charAt(0) === '.') return null;
+  if (!text || text.length < 4 || text.length > 4000 || text.charAt(0) === '.') return null;
 
   // Never hijack hardware/price queries that start with a holiday greeting
   if (/(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|sborka|konfig|цена|сколько|стоит|прайс|есть\s*ли|наличи|price|cost|buy|stock)/i.test(text)) {
@@ -1597,13 +1597,23 @@ function matchHolidayGreeting_(rawText) {
     return null;
   }
 
-  const isEn = /(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz)/i.test(text);
-  const isUzCyr = /([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан)/i.test(text);
-  const isRu = !isUzCyr && /(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья)/i.test(text);
+  const isEn = /(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz|wishing\s+you)/i.test(text);
+  const isUzCyr = /([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан|тилайман|соғлик|бахт|барака)/i.test(text);
+  const isRu = !isUzCyr && /(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья|желаю|пусть)/i.test(text);
   const lang = isEn ? 'en' : (isRu ? 'ru' : 'uz');
+  const nonEmptyLines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const isLong = text.length >= 160 || nonEmptyLines.length >= 4;
+
+  const hasWishOpen = /(tabriklay\w*|tilayman|tilaymiz|табриклай\w*|тилайман|тилаймиз|поздравля\w*|желаю|желаем|wishing\s+you)/i.test(text);
+  const wishMatches = text.match(/(sog['’`]?lik|salomatlik|baxt|saodat|baraka|tinchlik|xotirjamlik|omad|quvonch|oilaviy|orzu|niyat|xonadon|соғлик|бахт|барака|тинчлик|омад|здоровь\w*|счасть\w*|благополуч\w*|удач\w*|мир\w*|радост\w*|успех\w*|health|happiness|prosperity|peace|joy|success)/gi) || [];
+  const isHeartfeltBlessing = hasWishOpen && wishMatches.length >= 2;
 
   if (/(yangi\s*(?:20\d{2}\s*[-\u2013]?\s*)?yil|янги\s*(?:20\d{2}\s*[-\u2013]?\s*)?йил|kirib\s+kelayotgan\s+(?:20\d{2}|yangi)|кириб\s+келаётган\s+(?:20\d{2}|янги)|с\s+наступающим(?:\s+новым\s+годом)?|с\s+новым\s+(?:20\d{2}\s+)?годом|happy\s+new\s+year|merry\s+christmas|с\s+рождеством)/i.test(text)) {
-    const replies = {
+    const replies = isLong ? {
+      uz: 'Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎄✨\n\nSizni va barcha yaqinlaringizni ham Yangi yil bilan chin qalbimizdan tabriklaymiz! 🎉\n\nYangi yil xonadoningizga cheksiz tinchlik, totuvlik, fayz-baraka va quvonch olib kelsin. Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobini hamda ishlaringizda ulkan zafarlar va muvaffaqiyatlar tilaymiz!\n\nYangi yilingiz muborak, har bir kuningiz fayzli va omadli bo‘lsin! ✨🤝',
+      ru: 'Огромное спасибо за такие тёплые и искренние пожелания! 🎄✨\n\nОт всей души поздравляем Вас и Ваших близких с Новым годом! 🎉\n\nПусть новый год принесёт в Ваш дом мир, уют, достаток и радость. Желаем крепкого здоровья, семейного счастья, исполнения всех заветных желаний, вдохновения и больших успехов во всех делах и начинаниях!\n\nС праздником! Пусть каждый день нового года будет наполнен добром и удачей! ✨🤝',
+      en: 'Thank you so much for your warm and heartfelt wishes! 🎄✨\n\nWishing you and your loved ones a truly wonderful Happy New Year! 🎉\n\nMay the coming year fill your home with peace, joy, and abundance. We wish you strong health, family happiness, the fulfillment of all your dreams, and great achievements in everything you do!\n\nWarmest wishes for a bright and prosperous year ahead! ✨🤝',
+    } : {
       uz: 'Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\nYangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!',
       ru: 'Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\nЖелаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!',
       en: 'Thank you! Wishing you a very Happy New Year! 🎉✨\nMay the new year bring you health, happiness, and great success!',
@@ -1612,7 +1622,11 @@ function matchHolidayGreeting_(rawText) {
   }
 
   if (/((?:ramazon|qurbon|рамазон|қурбон|курбан|ураза)[-\s]*(?:hayit|ҳайит|байрам|muborak|муборак)|hayit\w*\s+(?:muborak|bilan|ayyom)|ҳайит\w*\s+(?:муборак|билан|айём)|\beid\s+mubarak\b)/i.test(text)) {
-    const replies = {
+    const replies = isLong ? {
+      uz: 'Samimiy tilak va ezgu duolaringiz uchun katta rahmat! 🌙✨\n\nSizni va barcha oila a’zolaringizni ham muborak Hayit ayyomi bilan chin qalbimizdan tabriklaymiz!\n\nXonadoningizdan tinchlik, totuvlik, fayz-baraka va shodlik hech qachon arimasin. Mustahkam sog‘lik, qalb xotirjamligi, xayrli amallar va barcha ezgu niyatlaringizning ijobat bo‘lishini tilaymiz!\n\nHayit ayyomingiz muborak bo‘lsin! ✨🤝',
+      ru: 'Огромное спасибо за такие тёплые и добрые пожелания! 🌙✨\n\nОт всей души поздравляем Вас и Ваших близких со светлым праздником!\n\nПусть в Вашем доме всегда царят мир, согласие, тепло и благополучие. Желаем крепкого здоровья, душевного спокойствия, светлых дней и исполнения всех добрых надежд!\n\nС праздником! Добра и благодати Вашей семье! ✨🤝',
+      en: 'Thank you so much for your kind and heartfelt blessings! 🌙✨\n\nEid Mubarak to you and your entire family!\n\nMay this blessed occasion bring lasting peace, joy, good health, and abundance to your home. Wishing you and your loved ones warmth, harmony, and every success!\n\nWarmest Eid greetings! ✨🤝',
+    } : {
       uz: 'Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
       ru: 'Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\nЖелаем мира, добра, крепкого здоровья и благополучия Вашему дому!',
       en: 'Thank you! Eid Mubarak to you and your loved ones! 🌙✨\nWishing you peace, health, and prosperity!',
@@ -1621,11 +1635,20 @@ function matchHolidayGreeting_(rawText) {
   }
 
   if (/(\bjuma\s+(?:muborak|ayyom\w*\s+muborak|bilan)|\bжума\s+(?:муборак|айём\w*\s+муборак|билан))/i.test(text)) {
-    return { key: 'juma', reply: 'Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\nKuningiz xayrli va barakali o‘tsin!' };
+    return {
+      key: 'juma',
+      reply: isLong
+        ? 'Chiroyli tilak va duolaringiz uchun katta rahmat! 🌙✨\n\nSizga va yaqinlaringizga ham ulug‘ Juma ayyomi muborak bo‘lsin!\n\nUshbu muborak kunda xonadoningizga tinchlik, qalbingizga xotirjamlik, rizqingizga baraka va barcha ezgu ishlaringizda rivoj tilaymiz. Juma ayyomingiz xayrli va barakali o‘tsin! ✨🤝'
+        : 'Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\nKuningiz xayrli va barakali o‘tsin!',
+    };
   }
 
   if (/(navro['’`]?z\w*\s*(?:muborak|bilan|ayyom|bayram)|наврўз\w*\s*(?:муборак|билан|айём|байрам)|с\s+праздником\s+навруз|happy\s+navruz)/i.test(text)) {
-    const replies = {
+    const replies = isLong ? {
+      uz: 'Samimiy va go‘zal tilaklaringiz uchun katta rahmat! 🌸✨\n\nSizni va yaqinlaringizni ham yangilanish va yasharish bayrami — Navro‘z ayyomi bilan chin qalbimizdan tabriklaymiz!\n\nBahoriy iliqlik, mustahkam sog‘lik, xonadoningizga tinchlik, fayz-baraka va har bir kuningizga quvonch tilaymiz. Barcha ezgu rejalaringiz amalga oshsin, ishlaringizda doimo omad yor bo‘lsin!\n\nNavro‘z ayyomingiz muborak bo‘lsin! 🌸🤝',
+      ru: 'Огромное спасибо за такие светлые и тёплые поздравления! 🌸✨\n\nОт всей души поздравляем Вас и Ваших близких с весенним праздником Навруз!\n\nПусть весна принесёт обновление, вдохновение, крепкое здоровье, мир и достаток в Ваш дом. Желаем радостных дней, семейного благополучия и больших успехов во всех делах!\n\nС праздником Навруз! 🌸🤝',
+      en: 'Thank you so much for your wonderful spring wishes! 🌸✨\n\nWishing you and your family a joyful and blessed Navruz!\n\nMay this season of renewal bring you good health, peace, warmth, and prosperity throughout the year ahead! 🌸🤝',
+    } : {
       uz: 'Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\nBahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!',
       ru: 'Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\nЖелаем весеннего настроения, крепкого здоровья и благополучия!',
       en: 'Thank you! Happy Navruz! 🌸✨\nWishing you joy, health, and a wonderful spring season!',
@@ -1634,7 +1657,11 @@ function matchHolidayGreeting_(rawText) {
   }
 
   if (/(8\s*[-\s]?\s*mart\w*\s*(?:bilan|muborak|bayram)|8\s*[-\s]?\s*март\w*\s*(?:билан|муборак|байрам)|с\s+(?:праздником\s+)?8\s+марта|happy\s+women'?s\s+day)/i.test(text)) {
-    const replies = {
+    const replies = isLong ? {
+      uz: 'Chiroyli va samimiy tabrikingiz uchun katta rahmat! 💐✨\n\nSizni va yaqinlaringizni ham 8-mart bayrami bilan chin qalbimizdan muborakbod etamiz!\n\nDoimo bahoriy go‘zallik, cheksiz baxt-saodat, mustahkam sog‘lik, xonadoningizga tinchlik va fayz-baraka tilaymiz. Yuzingizdan tabassum, qalbingizdan esa quvonch hech qachon arimasin!\n\nBayramingiz muborak bo‘lsin! 💐✨',
+      ru: 'Огромное спасибо за такие тёплые и красивые поздравления! 💐✨\n\nОт всей души поздравляем с прекрасным весенним праздником 8 Марта!\n\nЖелаем весеннего настроения, крепкого здоровья, гармонии, любви, счастья и исполнения самых светлых желаний. Пусть каждый день дарит радость и улыбки!\n\nС праздником весны! 💐✨',
+      en: 'Thank you so much for your lovely and heartfelt wishes! 💐✨\n\nWishing you a truly wonderful International Women\'s Day!\n\nMay every day bring you joy, good health, inspiration, warmth, and success! 💐✨',
+    } : {
       uz: 'Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\nBahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!',
       ru: 'Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\nЖелаем весеннего настроения, счастья, здоровья и улыбок!',
       en: 'Thank you! Happy International Women\'s Day! 💐✨\nWishing you joy, health, and happiness!',
@@ -1642,8 +1669,12 @@ function matchHolidayGreeting_(rawText) {
     return { key: 'march_8', reply: replies[lang] };
   }
 
-  if (/(bayram\w*\s*(?:bilan|muborak)|байрам\w*\s*(?:билан|муборак)|mustaqillik\s+(?:kuni|bayram)|vatan\s+himoyachilar\w*\s+(?:kuni|bayram|bilan)|14\s*[-\s]?\s*yanvar\w*\s*(?:bilan|muborak)|ayyom\w*\s*(?:muborak|bilan)|айём\w*\s*(?:муборак|билан)|с\s+праздником|поздравляю\s+с\s+(?:праздником|дн[её]м)|happy\s+holidays)/i.test(text)) {
-    const replies = {
+  if (/(bayram\w*\s*(?:bilan|muborak)|байрам\w*\s*(?:билан|муборак)|mustaqillik\s+(?:kuni|bayram)|vatan\s+himoyachilar\w*\s+(?:kuni|bayram|bilan)|14\s*[-\s]?\s*yanvar\w*\s*(?:bilan|muborak)|ayyom\w*\s*(?:muborak|bilan)|айём\w*\s*(?:муборак|билан)|с\s+праздником|поздравляю\s+с\s+(?:праздником|дн[её]м)|happy\s+holidays)/i.test(text) || isHeartfeltBlessing) {
+    const replies = isLong ? {
+      uz: 'Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎉✨\n\nSizni va barcha yaqinlaringizni ham ushbu quvonchli bayram bilan chin qalbimizdan tabriklaymiz!\n\nXonadoningizga tinchlik, totuvlik, fayz-baraka va cheksiz quvonch tilaymiz. Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobi hamda ishlaringizda ulkan omad va muvaffaqiyatlar doimo hamroh bo‘lsin!\n\nBayramingiz muborak bo‘lsin! ✨🤝',
+      ru: 'Огромное спасибо за такие тёплые и искренние пожелания! 🎉✨\n\nОт всей души поздравляем Вас и Ваших близких с праздником!\n\nПусть в Вашем доме всегда царят мир, уют, достаток и радость. Желаем крепкого здоровья, семейного счастья, благополучия, вдохновения и больших успехов во всех делах!\n\nС праздником! Пусть каждый день приносит добрые новости и удачу! ✨🤝',
+      en: 'Thank you so much for your kind and heartfelt wishes! 🎉✨\n\nSending our warmest holiday greetings to you and your loved ones!\n\nWishing you strong health, happiness, peace, and prosperity, along with great success in every endeavor ahead! ✨🤝',
+    } : {
       uz: 'Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\nMustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!',
       ru: 'Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\nЖелаем крепкого здоровья, счастья и успехов во всех делах!',
       en: 'Thank you! Warmest holiday wishes to you as well! 🎉✨\nWishing you health, happiness, and continued success!',
