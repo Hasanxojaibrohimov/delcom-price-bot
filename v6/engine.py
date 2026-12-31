@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from catalog import (
     CatalogStore,
     Product,
+    _holiday_reply_for_key,
     extract_quantity,
     format_int,
     match_holiday_greeting,
@@ -823,6 +824,24 @@ class AIDelcomV6Engine:
                         "reply": self.tender.format_telegram_table(tender_res),
                     }
 
+                if img_type == "holiday_greeting":
+                    vis_text_hol = str(vis.get("visible_text") or "").strip()
+                    vis_hol = match_holiday_sticker_or_media(caption=caption, ocr_text=vis_text_hol)
+                    if vis_hol is not None:
+                        h_key, h_reply = vis_hol
+                    else:
+                        h_key = str(vis.get("holiday_type") or "new_year").strip() or "new_year"
+                        h_lang = str(vis.get("language") or "uz").strip() or "uz"
+                        is_long_hol = len(vis_text_hol) >= 160 or len([ln for ln in vis_text_hol.splitlines() if ln.strip()]) >= 4
+                        h_reply = _holiday_reply_for_key(h_key, h_lang, is_long=is_long_hol)
+                    return {
+                        "ok": True,
+                        "is_holiday": True,
+                        "method": vis["provider"],
+                        "reason": f"holiday_{h_key}",
+                        "reply": h_reply,
+                    }
+
                 if img_type == "not_hardware":
                     vis_hol = match_holiday_sticker_or_media(
                         caption=caption,
@@ -837,11 +856,15 @@ class AIDelcomV6Engine:
                             "reason": f"holiday_{h_key}",
                             "reply": h_reply,
                         }
+                    scene = str(vis.get("scene_summary") or "").strip()
+                    reason_str = "Rasmda kompyuter texnikasi yoki bayram tabrigi aniqlanmadi"
+                    if scene:
+                        reason_str += f" | Vision: {scene}"
                     return {
                         "ok": True,
                         "unrecognized_photo": True,
                         "needs_admin_review": True,
-                        "notify_admin_reason": "Rasmda kompyuter texnikasi yoki bayram tabrigi aniqlanmadi",
+                        "notify_admin_reason": reason_str,
                         "method": vis["provider"],
                         "reply": "Rasmda kompyuter texnikasi yoki mahsulot modeli aniqlanmadi. Mahsulot qutisi yoki model yozuvini yuboring.",
                     }

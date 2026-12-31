@@ -321,6 +321,86 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Yangi yil bilan", runner._api_call.await_args.args[3]["text"])
         notify_cb.assert_not_awaited()
 
+    def test_groq_photo_vision_date_scoped_override_holiday_and_cache(self) -> None:
+        from v6.smart_document import (
+            _groq_vision_cache,
+            _groq_vision_lock,
+            analyze_product_image_groq,
+            is_photo_vision_override_active,
+            set_photo_vision_api_key,
+        )
+
+        with _groq_vision_lock:
+            _groq_vision_cache.clear()
+        set_photo_vision_api_key("fake-groq-key")
+        self.addCleanup(set_photo_vision_api_key, "")
+
+        dec31 = datetime(2026, 12, 31, 20, 0, tzinfo=TASHKENT_TZ)
+        jan01 = datetime(2027, 1, 1, 10, 0, tzinfo=TASHKENT_TZ)
+        jan02 = datetime(2027, 1, 2, 0, 1, tzinfo=TASHKENT_TZ)
+
+        with patch.dict(
+            os.environ,
+            {
+                "V7_LOCAL_ONLY": "1",
+                "PHOTO_VISION_FALLBACK": "1",
+                "PHOTO_VISION_DATES": "2026-12-31,2027-01-01",
+            },
+            clear=True,
+        ):
+            self.assertTrue(is_photo_vision_override_active(dec31))
+            self.assertTrue(is_photo_vision_override_active(jan01))
+            self.assertFalse(is_photo_vision_override_active(jan02))
+
+            fake_groq_resp = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "image_type": "holiday_greeting",
+                                    "holiday_type": "new_year",
+                                    "language": "uz",
+                                    "scene_summary": "Decorated Christmas tree with 2027 lights",
+                                    "brand": "",
+                                    "category": "other",
+                                    "model": "",
+                                    "variant": "",
+                                    "full_name": "",
+                                    "visible_text": "Yangi 2027 yil muborak!",
+                                    "confidence": "high",
+                                    "items": [],
+                                }
+                            )
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 900, "completion_tokens": 60},
+            }
+            with patch("urllib.request.urlopen", return_value=_FakeHTTPResp(fake_groq_resp)) as mock_http:
+                vis1 = analyze_product_image_groq(self.dummy_jpg)
+                vis2 = analyze_product_image_groq(self.dummy_jpg)
+
+            # Second identical image hits SHA-256 cache (only 1 Groq call!)
+            mock_http.assert_called_once()
+            self.assertIsNotNone(vis1)
+            self.assertEqual(vis1["image_type"], "holiday_greeting")
+            self.assertEqual(vis1["holiday_type"], "new_year")
+            self.assertFalse(vis1["cached"])
+            self.assertTrue(vis2["cached"])
+
+            # Engine turns Vision holiday_greeting into warm Uzbek New Year reply
+            empty_ocr = {"ok": True, "ext": "jpg", "method": "local_ocr", "text": "", "lines": []}
+            with patch("v6.engine.extract_text_local", return_value=empty_ocr), patch(
+                "v6.engine.extract_holiday_ocr_text", return_value=""
+            ), patch("v6.engine.analyze_image_google_vision", return_value=None), patch(
+                "v6.engine.analyze_product_image_groq", return_value=vis1
+            ):
+                res = self.engine.process_document_bytes("ny_tree.jpg", self.dummy_jpg, session_id="u_pv1")
+            self.assertTrue(res["ok"])
+            self.assertTrue(res.get("is_holiday"))
+            self.assertIn("Yangi yil bilan", res["reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

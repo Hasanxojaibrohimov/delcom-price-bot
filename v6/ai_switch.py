@@ -66,8 +66,14 @@ class AISwitch:
     def media_allowed(self, name):
         # Preserve the existing opt-in Groq voice and vision routes. No new
         # media destinations or additional providers get photos or audio.
-        if local_only() or name not in ("groq_voice", "groq_vision"):
+        if name not in ("groq_voice", "groq_vision"):
             return False
+        if local_only():
+            if name != "groq_vision" or os.getenv("PHOTO_VISION_FALLBACK", "0").strip() != "1":
+                return False
+            from v6.smart_document import is_photo_vision_override_active
+            if not is_photo_vision_override_active():
+                return False
         with self._lock:
             return (os.getenv("V7_GROQ_MEDIA", "1") == "1"
                     and self.cooldown.get(("groq", name), 0) <= time.monotonic())
