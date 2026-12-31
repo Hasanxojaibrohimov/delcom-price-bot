@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import urllib.parse
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -624,6 +625,8 @@ async def find_and_build_card_for_product(
     Returns status dict: {ok, status, product_id, source, score, reason}.
     """
     pid = product["product_id"]
+    if product.get("mismatch_warning") or product.get("image_verified") == "flagged_mismatch":
+        return {"ok": False, "status": "flagged", "product_id": pid}
     is_monitor = (product.get("category") or "").lower() == "monitor"
     candidates: List[ImageCandidate] = []
 
@@ -633,7 +636,7 @@ async def find_and_build_card_for_product(
     prev_src = str(product.get("image_source") or "verified_cache").strip() or "verified_cache"
     prev_tg_ch = str(product.get("tg_source_channel") or "").strip()
     prev_tg_mid = product.get("tg_source_msg_id")
-    if prev_url or (prev_tg_ch and prev_tg_mid):
+    if product.get("image_verified") != "missing" and (prev_url or (prev_tg_ch and prev_tg_mid)):
         raw_prev: Optional[bytes] = None
         if prev_tg_ch and prev_tg_mid and tg_client is not None:
             try:
@@ -990,17 +993,27 @@ class CardQueueWorker:
                 await self._refresh_channel_photos(session)
                 await self.hydrate_from_seed_manifest(session)
 
+                last_refresh = time.monotonic()
+                next_retry = 0.0
                 while True:
                     if self._wakeup.is_set():
                         self._wakeup.clear()
                         await self.hydrate_from_seed_manifest(session)
                     pending = self.cards_db.list_pending(limit=self.batch_size, include_missing=False)
+                    if time.monotonic() >= next_retry:
+                        next_retry = time.monotonic() + 120
+                        retry = await asyncio.to_thread(self.cards_db.retry_missing)
+                        if retry:
+                            logger.info("Retrying verified photo lookup for %d missing cards", len(retry))
+                            pending.extend(retry)
                     if not pending:
                         try:
-                            await asyncio.wait_for(self._wakeup.wait(), timeout=600)
+                            await asyncio.wait_for(self._wakeup.wait(), timeout=120)
                         except asyncio.TimeoutError:
-                            await self.hydrate_from_seed_manifest(session, manufacturer_only=True)
-                            await self._refresh_channel_photos(session)
+                            if time.monotonic() - last_refresh > 3600:
+                                await self.hydrate_from_seed_manifest(session, manufacturer_only=True)
+                                await self._refresh_channel_photos(session)
+                                last_refresh = time.monotonic()
                         continue
 
                     ch_photos = self.cards_db.get_channel_photos()
@@ -1016,6 +1029,8 @@ class CardQueueWorker:
                                 allow_web_search=True,
                             )
                             self.processed_session += 1
+                            if res.get("ok") and not res.get("warning"):
+                                logger.info("Verified product image restored via %s", res.get("source"))
                             if res.get("ok"):
                                 self.verified_session += 1
                             else:

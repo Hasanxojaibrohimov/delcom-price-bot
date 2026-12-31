@@ -349,6 +349,9 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
             },
             clear=True,
         ):
+            # Make calls without an explicit now independent of the CI calendar.
+            clock = self.enterContext(patch("v6.smart_document.datetime", wraps=datetime))
+            clock.now.return_value = dec31
             self.assertTrue(is_photo_vision_override_active(dec31))
             self.assertTrue(is_photo_vision_override_active(jan01))
             self.assertFalse(is_photo_vision_override_active(jan02))

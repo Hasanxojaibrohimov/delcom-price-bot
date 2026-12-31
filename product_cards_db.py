@@ -73,6 +73,9 @@ class ProductCardsDB:
         with self._conn() as conn:
             conn.executescript(
                 """
+                CREATE TABLE IF NOT EXISTS photo_retry (
+                    product_id TEXT PRIMARY KEY, attempted_at INTEGER NOT NULL, attempts INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS product_cards (
                     product_id TEXT PRIMARY KEY,
                     canonical_key TEXT UNIQUE NOT NULL,
@@ -777,7 +780,15 @@ class ProductCardsDB:
                 (int(bytes_saved),),
             )
 
-    def record_search_event(
+    def record_search_event(self, *args, **kwargs):
+        # Monitoring must not hold a customer reply behind an inventory write.
+        try:
+            self._write_search_event(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+
+    def _write_search_event(
         self,
         query: str,
         mode: str,
@@ -787,7 +798,7 @@ class ProductCardsDB:
         file_id_hit: bool = False,
         bytes_saved: int = 0,
     ) -> None:
-        with self._conn() as conn:
+        with sqlite3.connect(self.db_path, timeout=0.05) as conn:
             conn.execute(
                 """
                 INSERT INTO search_events (ts, query, mode, product_id, tokens_used, latency_ms, file_id_hit, bytes_saved)
@@ -821,14 +832,14 @@ class ProductCardsDB:
     # ------------------------------------------------------------------
     # Queries & Lookups
     # ------------------------------------------------------------------
-    def _row_to_dict(self, row: sqlite3.Row) -> Dict[str, Any]:
+    def _row_to_dict(self, row: sqlite3.Row, *, check_file=True) -> Dict[str, Any]:
         d = dict(row)
         d["model_tokens"] = json.loads(d.pop("model_tokens_json", "[]"))
         d["specs"] = json.loads(d.pop("specs_json", "[]"))
         d["full_specs"] = json.loads(d.pop("full_specs_json", "[]"))
         d["suppliers"] = json.loads(d.pop("suppliers_json", "[]"))
         d["in_stock"] = bool(d.get("in_stock", 1))
-        has_file = bool(d.get("card_path")) and os.path.exists(d["card_path"])
+        has_file = bool(d.get("card_path")) and (not check_file or os.path.exists(d["card_path"]))
         d["has_card_file"] = has_file
         d["is_ready_verified"] = (
             d.get("image_verified") in ("verified", "admin_approved")
@@ -851,7 +862,7 @@ class ProductCardsDB:
         sig = _card_signature(prod)
         return self.get_by_canonical_key(sig.canonical_key)
 
-    def list_all_for_search(self) -> List[Dict[str, Any]]:
+    def list_all_for_search(self, *, check_files=True) -> List[Dict[str, Any]]:
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM product_cards ORDER BY in_stock DESC, price_uzs ASC").fetchall()
         # Keep archived aliases on disk for existing card links, out of search.
@@ -859,6 +870,37 @@ class ProductCardsDB:
         if any(r["canonical_key"] == current_key for r in rows):
             rows = [r for r in rows if r["canonical_key"] == current_key
                     or r["in_stock"] or not _is_black_8520d(r["display_name"], r["brand"])]
+        return [self._row_to_dict(r, check_file=check_files) for r in rows]
+
+    def by_verified_digest(self, digest):
+        if not digest:
+            return None
+        with self._conn() as conn:
+            rows = conn.execute("""SELECT * FROM product_cards
+                WHERE image_sha256=? OR card_sha256=? LIMIT 2""",(digest,digest)).fetchall()
+        if len(rows) != 1:
+            return None
+        row = self._row_to_dict(rows[0])
+        return row if row["is_ready_verified"] and row["in_stock"] and row["price_uzs"] > 0 else None
+
+    def retry_missing(self, limit=8, now=None):
+        """Lease a few missing, in-stock images. Never revive a flagged or revoked card."""
+        import time
+        now = int(time.time() if now is None else now)
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("""
+                SELECT p.* FROM product_cards p LEFT JOIN photo_retry r USING(product_id)
+                WHERE p.image_verified='missing' AND p.mismatch_warning='' AND p.in_stock=1
+                  AND p.price_uzs>0 AND (r.attempted_at IS NULL OR
+                  r.attempted_at + MIN(604800,86400 * r.attempts) <= ?)
+                ORDER BY coalesce(r.attempts,0), CASE WHEN lower(p.supplier)='delcom' THEN 0
+                  WHEN p.category='monitor' THEN 1 ELSE 2 END, p.product_id LIMIT ?
+            """, (now, limit)).fetchall()
+            conn.executemany("""
+                INSERT INTO photo_retry VALUES (?,?,1) ON CONFLICT(product_id) DO UPDATE SET
+                attempted_at=excluded.attempted_at, attempts=attempts+1
+            """, [(r["product_id"],now) for r in rows])
         return [self._row_to_dict(r) for r in rows]
 
     def list_pending(self, limit: int = 50, include_missing: bool = False) -> List[Dict[str, Any]]:
@@ -868,7 +910,7 @@ class ProductCardsDB:
             rows = conn.execute(
                 f"""
                 SELECT * FROM product_cards
-                WHERE image_verified IN ({placeholders})
+                WHERE image_verified IN ({placeholders}) AND mismatch_warning = ''
                 ORDER BY
                     CASE WHEN supplier='Delcom' THEN 0 WHEN category IN ('router','gpu','cpu','mb','monitor','ram','ssd','laptop') THEN 1 ELSE 2 END,
                     in_stock DESC,

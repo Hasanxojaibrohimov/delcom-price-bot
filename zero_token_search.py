@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -298,6 +299,7 @@ class ZeroTokenSearchEngine:
         # Per-chat lightweight state (no AI!)
         self.last_product: Dict[str, str] = {}            # session_id -> product_id
         self.pending_choices: Dict[str, List[str]] = {}   # session_id -> [product_id, ...]
+        self._index_lock = threading.RLock()
         self._index_cache_ts: float = 0.0
         self._index_rows: List[Dict[str, Any]] = []
         self._search_hays: List[str] = []
@@ -306,12 +308,19 @@ class ZeroTokenSearchEngine:
         self._router = getattr(store, "local_router", None) or FreeAIRouter()
 
     def invalidate_index(self) -> None:
-        self._index_cache_ts = 0.0
+        with self._index_lock:
+            self._index_cache_ts = 0.0
+
+    def warm_index(self):
+        with self._index_lock:
+            started = time.perf_counter()
+            count = len(self._ensure_index())
+            return count, (time.perf_counter()-started)*1000
 
     def _ensure_index(self) -> List[Dict[str, Any]]:
         now = time.time()
-        if not self._index_rows or (now - self._index_cache_ts) > 20.0:
-            rows = self.cards_db.list_all_for_search()
+        if not self._index_rows or (now - self._index_cache_ts) > 3600.0:
+            rows = self.cards_db.list_all_for_search(check_files=False)
             hays: List[str] = []
             tidx: Dict[str, List[int]] = {}
             for idx, r in enumerate(rows):
@@ -337,6 +346,7 @@ class ZeroTokenSearchEngine:
                             if len(sub) >= 2:
                                 toks.add(sub)
                 r["_tokens"] = toks
+                r["_modifiers"] = set(extract_modifiers(disp))
                 hays.append(hay)
                 for tk in toks:
                     if len(tk) >= 2:
@@ -379,7 +389,11 @@ class ZeroTokenSearchEngine:
             f"• AI token sarfi: 0"
         )
 
-    def search_candidates(self, raw_query: str, limit: int = 6) -> List[Tuple[float, Dict[str, Any]]]:
+    def search_candidates(self, raw_query: str, limit: int = 6):
+        with self._index_lock:
+            return self._search_candidates(raw_query, limit)
+
+    def _search_candidates(self, raw_query: str, limit: int = 6) -> List[Tuple[float, Dict[str, Any]]]:
         """
         Ultra-fast (<20ms on 4,000+ products) local deterministic + RapidFuzz search (0 AI tokens!).
         Returns list of (score_0_to_100, card_row) sorted descending (in-stock & cheapest prioritized).
@@ -539,7 +553,7 @@ class ZeroTokenSearchEngine:
                     score -= 12.0
 
             # Modifier check (e.g. "RTX 5060" vs "RTX 5060 Ti")
-            r_mods = set(extract_modifiers(r.get("display_name") or ""))
+            r_mods = r["_modifiers"]
             for cm in ("ti", "super", "pro", "plus", "max", "mini", "ultra"):
                 if (cm in q_mods) and (cm not in r_mods):
                     score -= 10.0
