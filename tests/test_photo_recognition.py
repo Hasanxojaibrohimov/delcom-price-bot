@@ -298,8 +298,39 @@ class TestProductPhotoRecognition(unittest.TestCase):
             res = self.engine.process_document_bytes("selfie.jpg", self.dummy_jpg, session_id="u_nh1")
 
         self.assertTrue(res["ok"])
+        self.assertTrue(res.get("unrecognized_photo"))
+        self.assertTrue(res.get("needs_admin_review"))
         self.assertIn("aniqlanmadi", res["reply"].lower())
         self.assertNotIn("TENDER TAHLILI", res["reply"])
+
+    def test_personal_selfie_with_ocr_noise_marks_unrecognized_photo_for_admin_notify(self) -> None:
+        """A selfie with random background OCR noise must flag unrecognized_photo=True so bot notifies owner instead of replying awkwardly."""
+        fake_ocr = {
+            "ok": True,
+            "ext": "jpg",
+            "method": "local_tesseract_ocr(eng+rus)",
+            "text": "16h2",
+            "lines": ["16h2"],
+            "used_ai": False,
+        }
+        with patch("v6.engine.extract_text_local", return_value=fake_ocr), patch(
+            "v6.engine.analyze_product_image_groq", return_value=None
+        ):
+            res = self.engine.process_document_bytes("selfie.jpg", self.dummy_jpg, session_id="u_selfie")
+
+        self.assertTrue(res.get("unrecognized_photo"))
+        self.assertTrue(res.get("needs_admin_review"))
+        self.assertTrue(bool(res.get("notify_admin_reason")))
+
+        empty_ocr = {"ok": True, "ext": "jpg", "method": "local_tesseract_ocr(eng+rus)", "text": "", "lines": []}
+        with patch("v6.engine.extract_text_local", return_value=empty_ocr), patch(
+            "v6.engine.extract_holiday_ocr_text", return_value=""
+        ), patch("v6.engine.analyze_product_image_groq", return_value=None):
+            res_empty = self.engine.process_document_bytes("blank.jpg", self.dummy_jpg, session_id="u_blank")
+
+        self.assertFalse(res_empty["ok"])
+        self.assertTrue(res_empty.get("unrecognized_photo"))
+        self.assertTrue(res_empty.get("needs_admin_review"))
 
     def test_model_code_and_category_helpers(self) -> None:
         self.assertIn("H610M", extract_model_codes_from_text("GIGABYTE H610M K DDR4 LGA 1700"))

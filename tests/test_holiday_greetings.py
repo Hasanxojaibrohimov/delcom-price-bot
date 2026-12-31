@@ -333,7 +333,27 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         await runner._handle_message(None, "tok", plain_sticker, is_business=False)
         runner._api_call.assert_not_awaited()
 
-        # 5) Paused chat ignores holiday stickers & photos completely
+        # 5) Unrecognized non-holiday photo -> silent to customer, sends admin notification!
+        notify_cb = AsyncMock()
+        runner.notify_admin_cb = notify_cb
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        selfie_msg = {
+            "chat": {"id": 9905, "type": "private"},
+            "from": {"id": 9905, "first_name": "Husanxodja", "username": "husan", "is_bot": False},
+            "business_connection_id": "biz_selfie",
+            "photo": [{"file_id": "selfie_1", "file_size": 45000}],
+        }
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value=""):
+            await runner._handle_message(None, "tok", selfie_msg, is_business=True)
+        runner._api_call.assert_not_awaited()
+        notify_cb.assert_awaited_once()
+        alert_msg = notify_cb.await_args.args[0]
+        self.assertIn("Tushunarsiz rasm keldi", alert_msg)
+        self.assertIn("Husanxodja", alert_msg)
+        self.assertIn("9905", alert_msg)
+
+        # 6) Paused chat ignores holiday stickers & photos completely
         self.store.disable_chat(9901)
         runner._api_call.reset_mock()
         runner._download_file_bytes.reset_mock()
