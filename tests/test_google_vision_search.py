@@ -343,6 +343,7 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
             os.environ,
             {
                 "V7_LOCAL_ONLY": "1",
+                "V7_GROQ_MEDIA": "0",
                 "PHOTO_VISION_FALLBACK": "1",
                 "PHOTO_VISION_DATES": "2026-12-31,2027-01-01",
             },
@@ -351,6 +352,9 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(is_photo_vision_override_active(dec31))
             self.assertTrue(is_photo_vision_override_active(jan01))
             self.assertFalse(is_photo_vision_override_active(jan02))
+            # AISwitch.media_allowed("groq_vision") MUST allow vision even when V7_GROQ_MEDIA=0!
+            self.assertTrue(self.engine.ai_switch.media_allowed("groq_vision"))
+            self.assertFalse(self.engine.ai_switch.media_allowed("groq_voice"))
 
             fake_groq_resp = {
                 "choices": [
@@ -367,7 +371,7 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
                                     "model": "",
                                     "variant": "",
                                     "full_name": "",
-                                    "visible_text": "Yangi 2027 yil muborak!",
+                                    "visible_text": "KIRIB KELAYOTGAN 2027-YIL BILAN!",
                                     "confidence": "high",
                                     "items": [],
                                 }
@@ -389,7 +393,20 @@ class TestGoogleVisionPhotoSearch(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(vis1["cached"])
             self.assertTrue(vis2["cached"])
 
-            # Engine turns Vision holiday_greeting into warm Uzbek New Year reply
+            # Engine runs inverted dark-card OCR even when default OCR returned noisy fragment "2027"
+            noisy_ocr = {"ok": True, "ext": "jpg", "method": "local_ocr", "text": "2027", "lines": ["2027"]}
+            with patch("v6.engine.extract_text_local", return_value=noisy_ocr), patch(
+                "v6.engine.extract_holiday_ocr_text", return_value="2027-YIL BILAN!\nMUSTAHKAM SOG'LIK!"
+            ), patch("v6.engine.analyze_image_google_vision", return_value=None), patch(
+                "v6.engine.analyze_product_image_groq"
+            ) as mock_gv_not_needed:
+                res_inv = self.engine.process_document_bytes("ny_dark.jpg", self.dummy_jpg, session_id="u_pv0")
+            mock_gv_not_needed.assert_not_called()
+            self.assertTrue(res_inv["ok"])
+            self.assertTrue(res_inv.get("is_holiday"))
+            self.assertIn("Yangi yil bilan", res_inv["reply"])
+
+            # Engine falls back to Groq Vision when both OCR passes miss stylized gold font
             empty_ocr = {"ok": True, "ext": "jpg", "method": "local_ocr", "text": "", "lines": []}
             with patch("v6.engine.extract_text_local", return_value=empty_ocr), patch(
                 "v6.engine.extract_holiday_ocr_text", return_value=""

@@ -53,6 +53,7 @@ from v6.smart_document import (
     extract_model_codes_from_text,
     extract_photo_signals_local,
     extract_text_local,
+    is_photo_vision_override_active,
     validate_document_security,
 )
 from v6.smart_marketing import SmartMarketingEngine
@@ -678,10 +679,11 @@ class AIDelcomV6Engine:
             or local_sig["repaired_codes"]
         )
         if not has_hw_signal:
-            card_ocr = ocr_full_text
-            if not card_ocr and raw_bytes:
+            hol_hit = match_holiday_sticker_or_media(caption=caption, ocr_text=ocr_full_text)
+            if hol_hit is None and raw_bytes:
                 card_ocr = self.ai_switch.run_local("local_document", extract_holiday_ocr_text, raw_bytes, filename)
-            hol_hit = match_holiday_sticker_or_media(caption=caption, ocr_text=card_ocr)
+                if card_ocr:
+                    hol_hit = match_holiday_sticker_or_media(caption=caption, ocr_text=card_ocr)
             if hol_hit is not None:
                 h_key, h_reply = hol_hit
                 ms = (time.perf_counter() - t0) * 1000.0
@@ -784,12 +786,22 @@ class AIDelcomV6Engine:
                         }
             gv_summary = str(gv.get("summary") or gv.get("best_guess") or "").strip()
 
-        # 4) Multimodal Groq Vision analysis (when GROQ_API_KEY is configured and AI budget allows)
+        # 4) Multimodal Groq Vision analysis (when GROQ_API_KEY is configured and AI budget or photo override allows)
         vis: Optional[Dict[str, Any]] = None
+        photo_override = is_photo_vision_override_active()
         can_ai, _ = self.zero_token.can_use_ai()
-        if can_ai:
+        if can_ai or photo_override:
             vis = self.ai_switch.vision(analyze_product_image_groq, raw_bytes, caption=caption)
             if vis and vis.get("ok"):
+                logger.info(
+                    "Groq Vision photo result: type=%s holiday=%s lang=%s brand=%s model=%s cached=%s",
+                    vis.get("image_type"),
+                    vis.get("holiday_type"),
+                    vis.get("language"),
+                    vis.get("brand"),
+                    vis.get("model"),
+                    bool(vis.get("cached")),
+                )
                 ms_v = (time.perf_counter() - t0) * 1000.0
                 in_t = int(vis.get("input_tokens") or 0)
                 out_t = int(vis.get("output_tokens") or 0)

@@ -68,13 +68,15 @@ class AISwitch:
         # media destinations or additional providers get photos or audio.
         if name not in ("groq_voice", "groq_vision"):
             return False
-        if local_only():
-            if name != "groq_vision" or os.getenv("PHOTO_VISION_FALLBACK", "0").strip() != "1":
-                return False
+        photo_override = False
+        if name == "groq_vision" and os.getenv("PHOTO_VISION_FALLBACK", "0").strip() == "1":
             from v6.smart_document import is_photo_vision_override_active
-            if not is_photo_vision_override_active():
-                return False
+            photo_override = is_photo_vision_override_active()
+        if local_only() and not photo_override:
+            return False
         with self._lock:
+            if photo_override:
+                return self.cooldown.get(("groq", name), 0) <= time.monotonic()
             return (os.getenv("V7_GROQ_MEDIA", "1") == "1"
                     and self.cooldown.get(("groq", name), 0) <= time.monotonic())
 

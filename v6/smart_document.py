@@ -896,7 +896,12 @@ def analyze_product_image_groq(
             _groq_vision_cooldown_until = time.time() + retry_s
             logger.warning("Groq Vision HTTP 429 rate-limited; cooling down %ds", retry_s)
         else:
-            logger.warning("Groq Vision HTTP %s error", exc.code)
+            err_detail = ""
+            try:
+                err_detail = exc.read().decode("utf-8", errors="replace")[:240].replace("\n", " ")
+            except Exception:
+                pass
+            logger.warning("Groq Vision HTTP %s error (model=%s): %s", exc.code, model, err_detail)
         return None
     except Exception as exc:
         logger.warning("Groq Vision request failed: %s", exc)
