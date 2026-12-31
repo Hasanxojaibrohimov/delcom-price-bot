@@ -480,9 +480,22 @@ HOLIDAY_GENERAL_RE = re.compile(
     re.I,
 )
 
-_UZ_CYR_HINT_RE = re.compile(r"([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан)", re.I)
-_RU_HINT_RE = re.compile(r"(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья)", re.I)
-_EN_HINT_RE = re.compile(r"(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz)", re.I)
+_UZ_CYR_HINT_RE = re.compile(r"([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан|тилайман|соғлик|бахт|барака)", re.I)
+_RU_HINT_RE = re.compile(r"(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья|желаю|пусть)", re.I)
+_EN_HINT_RE = re.compile(r"(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz|wishing\s+you)", re.I)
+
+_WISH_OPEN_RE = re.compile(
+    r"(tabriklay\w*|tilayman|tilaymiz|табриклай\w*|тилайман|тилаймиз|"
+    r"поздравля\w*|желаю|желаем|пусть\s+в\s+вашем|wishing\s+you|may\s+this\s+year)",
+    re.I,
+)
+_WISH_THEME_RE = re.compile(
+    r"(sog['’`]?lik|salomatlik|baxt|saodat|baraka|tinchlik|xotirjamlik|omad|quvonch|farovonlik|oilaviy|orzu|niyat|xonadon|"
+    r"соғлик|саломатлик|бахт|саодат|барака|тинчлик|хотиржамлик|омад|қувонч|фаровонлик|оилавий|орзу|ният|хонадон|"
+    r"здоровь\w*|счасть\w*|благополуч\w*|удач\w*|мир\w*|радост\w*|достатк\w*|успех\w*|любв\w*|гармони\w*|"
+    r"health|happiness|prosperity|peace|joy|success|blessings)",
+    re.I,
+)
 
 
 def _detect_holiday_lang(text: str) -> str:
@@ -493,14 +506,28 @@ def _detect_holiday_lang(text: str) -> str:
     return "uz"
 
 
+def _is_long_heartfelt_wish(text: str) -> bool:
+    """True when the greeting is a longer multi-line wish, poem, or detailed blessing."""
+    non_empty_lines = [ln for ln in text.splitlines() if ln.strip()]
+    return len(text) >= 160 or len(non_empty_lines) >= 4
+
+
+def _is_heartfelt_blessing_message(text: str) -> bool:
+    """True for rich heartfelt wishes/blessings even without an explicit holiday keyword."""
+    if not _WISH_OPEN_RE.search(text):
+        return False
+    return len(_WISH_THEME_RE.findall(text)) >= 2
+
+
 def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
     """
-    Detect standalone holiday greetings (New Year, Eid, Juma, Navruz, March 8, general)
-    in Uzbek (Latin/Cyrillic), Russian, and English and return (holiday_key, reply_text).
+    Detect standalone holiday greetings & heartfelt wishes (New Year, Eid, Juma, Navruz,
+    March 8, general) in Uzbek (Latin/Cyrillic), Russian, and English and return
+    (holiday_key, reply_text). Matches reply richness/length to short vs long poetic wishes.
     Returns None if the message also asks for hardware prices/models so real inquiries are never hijacked.
     """
     text = str(raw_text or "").strip()
-    if not text or len(text) < 4 or len(text) > 1500 or text.startswith("."):
+    if not text or len(text) < 4 or len(text) > 4000 or text.startswith("."):
         return None
 
     # Never intercept real hardware/price/PC build inquiries that also begin with a greeting
@@ -508,42 +535,104 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
         return None
 
     lang = _detect_holiday_lang(text)
+    is_long = _is_long_heartfelt_wish(text)
 
     if HOLIDAY_NEW_YEAR_RE.search(text):
-        replies = {
-            "uz": (
-                "Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\n"
-                "Yangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!"
-            ),
-            "ru": (
-                "Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\n"
-                "Желаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!"
-            ),
-            "en": (
-                "Thank you! Wishing you a very Happy New Year! 🎉✨\n"
-                "May the new year bring you health, happiness, and great success!"
-            ),
-        }
+        if is_long:
+            replies = {
+                "uz": (
+                    "Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎄✨\n\n"
+                    "Sizni va barcha yaqinlaringizni ham Yangi yil bilan chin qalbimizdan tabriklaymiz! 🎉\n\n"
+                    "Yangi yil xonadoningizga cheksiz tinchlik, totuvlik, fayz-baraka va quvonch olib kelsin. "
+                    "Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobini hamda "
+                    "ishlaringizda ulkan zafarlar va muvaffaqiyatlar tilaymiz!\n\n"
+                    "Yangi yilingiz muborak, har bir kuningiz fayzli va omadli bo‘lsin! ✨🤝"
+                ),
+                "ru": (
+                    "Огромное спасибо за такие тёплые и искренние пожелания! 🎄✨\n\n"
+                    "От всей души поздравляем Вас и Ваших близких с Новым годом! 🎉\n\n"
+                    "Пусть новый год принесёт в Ваш дом мир, уют, достаток и радость. "
+                    "Желаем крепкого здоровья, семейного счастья, исполнения всех заветных желаний, "
+                    "вдохновения и больших успехов во всех делах и начинаниях!\n\n"
+                    "С праздником! Пусть каждый день нового года будет наполнен добром и удачей! ✨🤝"
+                ),
+                "en": (
+                    "Thank you so much for your warm and heartfelt wishes! 🎄✨\n\n"
+                    "Wishing you and your loved ones a truly wonderful Happy New Year! 🎉\n\n"
+                    "May the coming year fill your home with peace, joy, and abundance. "
+                    "We wish you strong health, family happiness, the fulfillment of all your dreams, "
+                    "and great achievements in everything you do!\n\n"
+                    "Warmest wishes for a bright and prosperous year ahead! ✨🤝"
+                ),
+            }
+        else:
+            replies = {
+                "uz": (
+                    "Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\n"
+                    "Yangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!"
+                ),
+                "ru": (
+                    "Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\n"
+                    "Желаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!"
+                ),
+                "en": (
+                    "Thank you! Wishing you a very Happy New Year! 🎉✨\n"
+                    "May the new year bring you health, happiness, and great success!"
+                ),
+            }
         return ("new_year", replies[lang])
 
     if HOLIDAY_EID_RE.search(text):
-        replies = {
-            "uz": (
-                "Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\n"
-                "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
-            ),
-            "ru": (
-                "Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\n"
-                "Желаем мира, добра, крепкого здоровья и благополучия Вашему дому!"
-            ),
-            "en": (
-                "Thank you! Eid Mubarak to you and your loved ones! 🌙✨\n"
-                "Wishing you peace, health, and prosperity!"
-            ),
-        }
+        if is_long:
+            replies = {
+                "uz": (
+                    "Samimiy tilak va ezgu duolaringiz uchun katta rahmat! 🌙✨\n\n"
+                    "Sizni va barcha oila a’zolaringizni ham muborak Hayit ayyomi bilan chin qalbimizdan tabriklaymiz!\n\n"
+                    "Xonadoningizdan tinchlik, totuvlik, fayz-baraka va shodlik hech qachon arimasin. "
+                    "Mustahkam sog‘lik, qalb xotirjamligi, xayrli amallar va barcha ezgu niyatlaringizning ijobat bo‘lishini tilaymiz!\n\n"
+                    "Hayit ayyomingiz muborak bo‘lsin! ✨🤝"
+                ),
+                "ru": (
+                    "Огромное спасибо за такие тёплые и добрые пожелания! 🌙✨\n\n"
+                    "От всей души поздравляем Вас и Ваших близких со светлым праздником!\n\n"
+                    "Пусть в Вашем доме всегда царят мир, согласие, тепло и благополучие. "
+                    "Желаем крепкого здоровья, душевного спокойствия, светлых дней и исполнения всех добрых надежд!\n\n"
+                    "С праздником! Добра и благодати Вашей семье! ✨🤝"
+                ),
+                "en": (
+                    "Thank you so much for your kind and heartfelt blessings! 🌙✨\n\n"
+                    "Eid Mubarak to you and your entire family!\n\n"
+                    "May this blessed occasion bring lasting peace, joy, good health, and abundance to your home. "
+                    "Wishing you and your loved ones warmth, harmony, and every success!\n\n"
+                    "Warmest Eid greetings! ✨🤝"
+                ),
+            }
+        else:
+            replies = {
+                "uz": (
+                    "Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\n"
+                    "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
+                ),
+                "ru": (
+                    "Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\n"
+                    "Желаем мира, добра, крепкого здоровья и благополучия Вашему дому!"
+                ),
+                "en": (
+                    "Thank you! Eid Mubarak to you and your loved ones! 🌙✨\n"
+                    "Wishing you peace, health, and prosperity!"
+                ),
+            }
         return ("eid", replies[lang])
 
     if HOLIDAY_JUMA_RE.search(text):
+        if is_long:
+            return (
+                "juma",
+                "Chiroyli tilak va duolaringiz uchun katta rahmat! 🌙✨\n\n"
+                "Sizga va yaqinlaringizga ham ulug‘ Juma ayyomi muborak bo‘lsin!\n\n"
+                "Ushbu muborak kunda xonadoningizga tinchlik, qalbingizga xotirjamlik, rizqingizga baraka "
+                "va barcha ezgu ishlaringizda rivoj tilaymiz. Juma ayyomingiz xayrli va barakali o‘tsin! ✨🤝",
+            )
         return (
             "juma",
             "Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\n"
@@ -551,54 +640,126 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
         )
 
     if HOLIDAY_NAVROZ_RE.search(text):
-        replies = {
-            "uz": (
-                "Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\n"
-                "Bahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!"
-            ),
-            "ru": (
-                "Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\n"
-                "Желаем весеннего настроения, крепкого здоровья и благополучия!"
-            ),
-            "en": (
-                "Thank you! Happy Navruz! 🌸✨\n"
-                "Wishing you joy, health, and a wonderful spring season!"
-            ),
-        }
+        if is_long:
+            replies = {
+                "uz": (
+                    "Samimiy va go‘zal tilaklaringiz uchun katta rahmat! 🌸✨\n\n"
+                    "Sizni va yaqinlaringizni ham yangilanish va yasharish bayrami — Navro‘z ayyomi bilan chin qalbimizdan tabriklaymiz!\n\n"
+                    "Bahoriy iliqlik, mustahkam sog‘lik, xonadoningizga tinchlik, fayz-baraka va har bir kuningizga quvonch tilaymiz. "
+                    "Barcha ezgu rejalaringiz amalga oshsin, ishlaringizda doimo omad yor bo‘lsin!\n\n"
+                    "Navro‘z ayyomingiz muborak bo‘lsin! 🌸🤝"
+                ),
+                "ru": (
+                    "Огромное спасибо за такие светлые и тёплые поздравления! 🌸✨\n\n"
+                    "От всей души поздравляем Вас и Ваших близких с весенним праздником Навруз!\n\n"
+                    "Пусть весна принесёт обновление, вдохновение, крепкое здоровье, мир и достаток в Ваш дом. "
+                    "Желаем радостных дней, семейного благополучия и больших успехов во всех делах!\n\n"
+                    "С праздником Навруз! 🌸🤝"
+                ),
+                "en": (
+                    "Thank you so much for your wonderful spring wishes! 🌸✨\n\n"
+                    "Wishing you and your family a joyful and blessed Navruz!\n\n"
+                    "May this season of renewal bring you good health, peace, warmth, and prosperity "
+                    "throughout the year ahead! 🌸🤝"
+                ),
+            }
+        else:
+            replies = {
+                "uz": (
+                    "Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\n"
+                    "Bahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!"
+                ),
+                "ru": (
+                    "Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\n"
+                    "Желаем весеннего настроения, крепкого здоровья и благополучия!"
+                ),
+                "en": (
+                    "Thank you! Happy Navruz! 🌸✨\n"
+                    "Wishing you joy, health, and a wonderful spring season!"
+                ),
+            }
         return ("navroz", replies[lang])
 
     if HOLIDAY_MARCH8_RE.search(text):
-        replies = {
-            "uz": (
-                "Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\n"
-                "Bahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!"
-            ),
-            "ru": (
-                "Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\n"
-                "Желаем весеннего настроения, счастья, здоровья и улыбок!"
-            ),
-            "en": (
-                "Thank you! Happy International Women's Day! 💐✨\n"
-                "Wishing you joy, health, and happiness!"
-            ),
-        }
+        if is_long:
+            replies = {
+                "uz": (
+                    "Chiroyli va samimiy tabrikingiz uchun katta rahmat! 💐✨\n\n"
+                    "Sizni va yaqinlaringizni ham 8-mart bayrami bilan chin qalbimizdan muborakbod etamiz!\n\n"
+                    "Doimo bahoriy go‘zallik, cheksiz baxt-saodat, mustahkam sog‘lik, xonadoningizga tinchlik va fayz-baraka tilaymiz. "
+                    "Yuzingizdan tabassum, qalbingizdan esa quvonch hech qachon arimasin!\n\n"
+                    "Bayramingiz muborak bo‘lsin! 💐✨"
+                ),
+                "ru": (
+                    "Огромное спасибо за такие тёплые и красивые поздравления! 💐✨\n\n"
+                    "От всей души поздравляем с прекрасным весенним праздником 8 Марта!\n\n"
+                    "Желаем весеннего настроения, крепкого здоровья, гармонии, любви, счастья и исполнения самых светлых желаний. "
+                    "Пусть каждый день дарит радость и улыбки!\n\n"
+                    "С праздником весны! 💐✨"
+                ),
+                "en": (
+                    "Thank you so much for your lovely and heartfelt wishes! 💐✨\n\n"
+                    "Wishing you a truly wonderful International Women's Day!\n\n"
+                    "May every day bring you joy, good health, inspiration, warmth, and success! 💐✨"
+                ),
+            }
+        else:
+            replies = {
+                "uz": (
+                    "Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\n"
+                    "Bahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!"
+                ),
+                "ru": (
+                    "Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\n"
+                    "Желаем весеннего настроения, счастья, здоровья и улыбок!"
+                ),
+                "en": (
+                    "Thank you! Happy International Women's Day! 💐✨\n"
+                    "Wishing you joy, health, and happiness!"
+                ),
+            }
         return ("march_8", replies[lang])
 
-    if HOLIDAY_GENERAL_RE.search(text):
-        replies = {
-            "uz": (
-                "Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\n"
-                "Mustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!"
-            ),
-            "ru": (
-                "Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\n"
-                "Желаем крепкого здоровья, счастья и успехов во всех делах!"
-            ),
-            "en": (
-                "Thank you! Warmest holiday wishes to you as well! 🎉✨\n"
-                "Wishing you health, happiness, and continued success!"
-            ),
-        }
+    if HOLIDAY_GENERAL_RE.search(text) or _is_heartfelt_blessing_message(text):
+        if is_long:
+            replies = {
+                "uz": (
+                    "Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎉✨\n\n"
+                    "Sizni va barcha yaqinlaringizni ham ushbu quvonchli bayram bilan chin qalbimizdan tabriklaymiz!\n\n"
+                    "Xonadoningizga tinchlik, totuvlik, fayz-baraka va cheksiz quvonch tilaymiz. "
+                    "Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobi hamda "
+                    "ishlaringizda ulkan omad va muvaffaqiyatlar doimo hamroh bo‘lsin!\n\n"
+                    "Bayramingiz muborak bo‘lsin! ✨🤝"
+                ),
+                "ru": (
+                    "Огромное спасибо за такие тёплые и искренние пожелания! 🎉✨\n\n"
+                    "От всей души поздравляем Вас и Ваших близких с праздником!\n\n"
+                    "Пусть в Вашем доме всегда царят мир, уют, достаток и радость. "
+                    "Желаем крепкого здоровья, семейного счастья, благополучия, вдохновения и больших успехов во всех делах!\n\n"
+                    "С праздником! Пусть каждый день приносит добрые новости и удачу! ✨🤝"
+                ),
+                "en": (
+                    "Thank you so much for your kind and heartfelt wishes! 🎉✨\n\n"
+                    "Sending our warmest holiday greetings to you and your loved ones!\n\n"
+                    "Wishing you strong health, happiness, peace, and prosperity, along with great success "
+                    "in every endeavor ahead! ✨🤝"
+                ),
+            }
+        else:
+            replies = {
+                "uz": (
+                    "Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\n"
+                    "Mustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!"
+                ),
+                "ru": (
+                    "Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\n"
+                    "Желаем крепкого здоровья, счастья и успехов во всех делах!"
+                ),
+                "en": (
+                    "Thank you! Warmest holiday wishes to you as well! 🎉✨\n"
+                    "Wishing you health, happiness, and continued success!"
+                ),
+            }
         return ("holiday_general", replies[lang])
 
     return None

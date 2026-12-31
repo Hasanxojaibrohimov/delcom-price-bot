@@ -108,6 +108,45 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         await runner._handle_message(None, "tok", msg, is_business=True)
         runner._api_call.assert_not_awaited()
 
+    def test_long_poetic_wishes_receive_matching_rich_replies(self) -> None:
+        long_uz = (
+            "Assalomu alaykum qadrli do'stim!\n"
+            "Kirib kelayotgan Yangi 2027-yil barchamizga muborak bo'lsin!\n"
+            "Xonadoningizga tinchlik, totuvlik, fayz-baraka va cheksiz quvonch tilayman.\n"
+            "Oilangiz bilan doimo sog'-salomat, baxtli va omadli bo'lib yuring!"
+        )
+        short_key, short_reply = match_holiday_greeting("Yangi yilingiz bilan!")
+        long_key, long_reply = match_holiday_greeting(long_uz)
+        self.assertEqual(short_key, "new_year")
+        self.assertEqual(long_key, "new_year")
+        self.assertGreater(len(long_reply), len(short_reply) + 100)
+        self.assertIn("Chiroyli va samimiy tilaklaringiz uchun katta rahmat", long_reply)
+
+        long_ru = (
+            "Дорогие друзья!\n"
+            "От всей души поздравляю вас с наступающим Новым 2027 годом!\n"
+            "Пусть в вашем доме всегда будет тепло, уют, здоровье, счастье и достаток.\n"
+            "Желаю исполнения всех желаний и огромных успехов в работе!"
+        )
+        ru_key, ru_reply = match_holiday_greeting(long_ru)
+        self.assertEqual(ru_key, "new_year")
+        self.assertIn("Огромное спасибо за такие тёплые и искренние пожелания", ru_reply)
+
+        # Very long forwarded wish (> 1600 chars) still gets a warm rich reply
+        very_long_blessing = (
+            "Qadrdonim, sizni chin qalbimdan tabriklayman! "
+            "Sizga mustahkam sog'lik, baxt-saodat, tinchlik va baraka tilayman. "
+            + ("Ezgu orzularingiz ushalsin, xonadoningiz fayzli bo'lsin! " * 30)
+        )
+        self.assertGreater(len(very_long_blessing), 1600)
+        bl_hit = match_holiday_greeting(very_long_blessing)
+        self.assertIsNotNone(bl_hit)
+        self.assertGreater(len(bl_hit[1]), 220)
+
+        # Long message that mentions hardware models MUST still NOT be hijacked
+        long_mixed_hw = long_uz + "\nMenga RTX 5060 va i5 12400F narxi kerak edi."
+        self.assertIsNone(match_holiday_greeting(long_mixed_hw))
+
 
 if __name__ == "__main__":
     unittest.main()
