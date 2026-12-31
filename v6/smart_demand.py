@@ -13,6 +13,8 @@ Section 9 requirements:
 from __future__ import annotations
 
 import json
+from datetime import datetime
+from v6 import daily_sales
 from typing import Any, Dict, List, Optional
 
 from catalog import CatalogStore, Product, format_int, normalize_key, strip_supplier_artifacts
@@ -23,6 +25,7 @@ from v6.db import V6Database, utc_now_iso
 class SmartDemandTracker:
     def __init__(self, db: V6Database, store: CatalogStore) -> None:
         self.db = db
+        daily_sales.setup(db)
         self.store = store
 
     def record_missing_product(
@@ -83,6 +86,7 @@ class SmartDemandTracker:
                     """,
                     (json.dumps(reqs[-100:], ensure_ascii=False), now, nkey),
                 )
+            daily_sales.count_request(c, nkey, clean, datetime.now(daily_sales.TASHKENT_TZ))
             saved = c.execute("SELECT * FROM demand_requests WHERE normalized_key=?", (nkey,)).fetchone()
         return self._row_to_demand(dict(saved))
 

@@ -77,6 +77,8 @@ from v6.smart_document import (
     set_photo_vision_api_key,
 )
 from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
+from v6 import daily_sales
+from v6.supplier_snapshots import load_darian, newest_fortpro
 from exporters import generate_excel_bytes, generate_pdf_bytes
 from image_finder import CardQueueWorker, index_telegram_photos_via_telethon
 from pc_builder import (
@@ -240,6 +242,7 @@ zero_search = ZeroTokenSearchEngine(
 card_worker: Optional[CardQueueWorker] = None
 tg_bot_runner: Optional[TelegramBotAPIRunner] = None
 v6_engine = AIDelcomV6Engine(store, data_dir=DATA_DIR, ai_switch=ai_router.ai_switch)
+v6_engine.photo_cards = cards_db
 agent_hub = AIDelcomAgentHub(
     store=store,
     v6_engine=v6_engine,
@@ -665,8 +668,6 @@ def load_unidis():
 def load_fortpro_from_disk(force: bool = False) -> int:
     os.makedirs(DATA_DIR, exist_ok=True)
     csv_files = sorted(glob.glob(os.path.join(DATA_DIR, "fortpro_*.csv")))
-    if not csv_files:
-        return len(store.by_source.get("fortpro", []))
 
     raw_blobs: List[bytes] = []
     for path in csv_files:
@@ -676,6 +677,9 @@ def load_fortpro_from_disk(force: bool = False) -> int:
         except Exception as exc:
             logger.error("Failed reading FortPro CSV %s: %s", path, exc)
 
+    raw_blobs = newest_fortpro(raw_blobs)
+    if not raw_blobs:
+        return len(store.by_source.get("fortpro", []))
     combined_hash = sha256_bytes(b"||".join(raw_blobs))
     prev_state = store.cache_store.get_sync_state("fortpro")
     if not force and prev_state.get("file_hash") == combined_hash and store.by_source.get("fortpro"):
@@ -694,7 +698,7 @@ def load_fortpro_from_disk(force: bool = False) -> int:
         except Exception as exc:
             logger.error("Failed parsing FortPro CSV: %s", exc)
     delta = store.set_source_products("fortpro", items, utc_now_str(), file_hash=combined_hash)
-    logger.info("Loaded %d FortPro products (%s)", len(items), delta)
+    logger.info("Loaded %d FortPro products, dates=%s (%s)", len(items), sorted({p.date for p in items}), delta)
     return len(items)
 
 
@@ -1173,6 +1177,7 @@ async def sync_all(client: TelegramClient) -> Dict[str, int]:
 
 async def _sync_catalog(client: TelegramClient) -> Dict[str, int]:
     load_unidis()
+    load_darian(store, utc_now_str())
     load_fortpro_from_disk()
     if not store.by_source.get("delcom"):
         load_delcom_json_from_disk()
@@ -1188,6 +1193,7 @@ async def _sync_catalog(client: TelegramClient) -> Dict[str, int]:
     # zero-search invalidation on the Telegram event loop.
     cards = await asyncio.to_thread(cards_db.sync_from_catalog, store)
     sync_cards_incremental(cards)
+    await warm_catalog()
     try:
         v6_res = await asyncio.to_thread(v6_engine.on_catalog_synced)
         restocks = v6_res.get("restock_matches") or []
@@ -1222,6 +1228,15 @@ async def _sync_catalog(client: TelegramClient) -> Dict[str, int]:
     c = store.counts()
     logger.info("Full incremental sync complete: %s", c)
     return c
+
+
+async def warm_catalog():
+    if hasattr(zero_search, "warm_index"):
+        count, ms = await asyncio.to_thread(zero_search.warm_index)
+        start = time.perf_counter()
+        await asyncio.to_thread(zero_search.search_candidates, "G102 Logitech")
+        logger.info("Product index ready rows=%d warm_ms=%.1f sample_ms=%.1f", count, ms,
+                    (time.perf_counter()-start)*1000)
 
 
 async def initial_sync(client: TelegramClient) -> None:
@@ -1265,7 +1280,8 @@ async def daily_delcom_1900_loop() -> None:
                 store=store,
                 regenerate_excels=True,
             )
-            sync_cards_incremental()
+            sync_cards_incremental(await asyncio.to_thread(cards_db.sync_from_catalog, store))
+            await warm_catalog()
             if active_miniapp_ctx is not None:
                 active_miniapp_ctx.bump_version()
         except Exception as exc:
@@ -2564,6 +2580,7 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
             with open(os.path.join(DATA_DIR, f"fortpro_{idx}.csv"), "wb") as f:
                 f.write(raw)
         count = load_fortpro_from_disk()
+        sync_cards_incremental(await asyncio.to_thread(cards_db.sync_from_catalog, store))
         if active_miniapp_ctx is not None:
             active_miniapp_ctx.bump_version()
         return web.json_response(
@@ -2805,11 +2822,13 @@ async def main() -> None:
     # Pre-load local baseline data immediately (with SHA-256 deduplication)
     load_delcom_json_from_disk()
     load_unidis()
+    load_darian(store, utc_now_str())
     load_fortpro_from_disk()
     load_age_fallback_from_disk()
     load_r23_from_disk()
     sync_cards_incremental()
 
+    await warm_catalog()
     logger.info("Connecting to Telegram via StringSession...")
     client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
     await client.connect()
@@ -2945,6 +2964,7 @@ async def main() -> None:
     # Start background hourly incremental sync, daily 19:00 Tashkent Delcom sync, V5 card worker, and Bot API runner
     sync_task = asyncio.create_task(periodic_sync_loop(client))
     daily_1900_task = asyncio.create_task(daily_delcom_1900_loop())
+    report_task = asyncio.create_task(daily_sales.owner_loop(v6_engine.db, _safe_send_saved))
     card_worker.start()
     tg_bot_runner.start()
 
@@ -3037,8 +3057,8 @@ async def main() -> None:
             logger.debug("V6 pre-router skip: %s", exc)
 
         # === AIDelcom V5/V6: ZERO TOKEN SMART PRODUCT CARDS FIRST (0 AI TOKENS!) ===
-        zt = ai_router.ai_switch.run_local(
-            "product_cards", zero_search.process_message, text,
+        zt = await asyncio.to_thread(
+            ai_router.ai_switch.run_local, "product_cards", zero_search.process_message, text,
             session_id=sid,
             include_admin=store.admin_notify_enabled,
             is_bot_api=False,
@@ -3341,6 +3361,7 @@ async def main() -> None:
                         with open(os.path.join(DATA_DIR, slot), "wb") as f:
                             f.write(raw)
                         total_fp = load_fortpro_from_disk()
+                        sync_cards_incremental(await asyncio.to_thread(cards_db.sync_from_catalog, store))
                         if active_miniapp_ctx is not None:
                             active_miniapp_ctx.bump_version()
                         d = store.last_sync_delta.get("fortpro") or {}
@@ -3475,6 +3496,10 @@ async def main() -> None:
                 store.auto_reply_enabled = False
                 store.save_state()
                 await _safe_reply(event, "⏸️ Avto-javob O'CHIRILDI.", is_saved=True)
+                return
+            if low in (".talab", ".demand"):
+                day = daily_sales.window(datetime.now(TASHKENT_TZ))
+                await _safe_reply(event, daily_sales.summary(v6_engine.db, day), is_saved=True)
                 return
             if low == ".chats":
                 dis = store.list_disabled_chats()
@@ -3946,7 +3971,8 @@ async def main() -> None:
         initial_task.cancel()
         sync_task.cancel()
         daily_1900_task.cancel()
-        await asyncio.gather(initial_task, sync_task, daily_1900_task, return_exceptions=True)
+        report_task.cancel()
+        await asyncio.gather(initial_task, sync_task, daily_1900_task, report_task, return_exceptions=True)
         if card_worker is not None:
             card_worker.stop()
         if tg_bot_runner is not None:

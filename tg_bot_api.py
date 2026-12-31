@@ -718,7 +718,7 @@ class TelegramBotAPIRunner:
                 self._awaiting_phone.pop(chat_id, None)
 
         sid = f"bot:{chat_id}"
-        zt = self.search_engine.process_message(text, session_id=sid, include_admin=False, is_bot_api=True)
+        zt = await asyncio.to_thread(self.search_engine.process_message, text, session_id=sid, include_admin=False, is_bot_api=True)
 
         if zt.mode in ("single_card", "priced_card") and zt.product:
             await self.send_product_card(

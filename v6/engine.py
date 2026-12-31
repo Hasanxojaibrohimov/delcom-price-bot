@@ -684,6 +684,11 @@ class AIDelcomV6Engine:
                 card_ocr = self.ai_switch.run_local("local_document", extract_holiday_ocr_text, raw_bytes, filename)
                 if card_ocr:
                     hol_hit = match_holiday_sticker_or_media(caption=caption, ocr_text=card_ocr)
+                    if not hol_hit:
+                        # Dark labels and package photos often only work after inversion.
+                        second = extract_photo_signals_local(card_ocr.splitlines(), caption=caption)
+                        if second["clean_codes"] or second["is_station_midi"]:
+                            local_sig = second
             if hol_hit is not None:
                 h_key, h_reply = hol_hit
                 ms = (time.perf_counter() - t0) * 1000.0
@@ -1009,6 +1014,19 @@ class AIDelcomV6Engine:
         if not sec_ok:
             return {"ok": False, "error": sec_err}
 
+        if sec_ext in {"jpg", "jpeg", "png"}:
+            from v6.daily_sales import claim_photo
+            if not claim_photo(self.db):
+                return {"ok": False, "unrecognized_photo": True,
+                        "error": "Kunlik rasm limiti tugadi. Modelni matn orqali yuboring."}
+            db = getattr(self, "photo_cards", None)
+            if db and not caption:
+                from zero_token_search import format_product_caption
+                import hashlib
+                hit = db.by_verified_digest(hashlib.sha256(raw_bytes).hexdigest())
+                if hit:
+                    return {"ok": True, "method": "local_verified_image",
+                            "reply": format_product_caption(hit)}
         ext_res = self.ai_switch.run_local("local_document", extract_text_local, filename, raw_bytes)
         if sec_ext in {"jpg", "jpeg", "png"}:
             # Even if local OCR fails (e.g. Tesseract missing/timeout), still allow Groq Vision to inspect the photo!

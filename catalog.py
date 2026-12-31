@@ -82,6 +82,7 @@ SUPPLIER_PRIORITY = {
     "unidis": 3,
     "fortpro": 4,
     "r23": 5,
+    "darian e153": 6,
 }
 
 # Delcom channel priority brands for Case & Cooler slots
@@ -982,7 +983,7 @@ def sanitize_title(title: str) -> str:
 
 def strip_supplier_artifacts(title: str) -> str:
     s = sanitize_title(title)
-    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|unidis|r23)\b", "", s, flags=re.I)
+    s = re.sub(r"\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop|unidis|r23|darian\s*e153)\b", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*на\s+количеств[еа][^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*опт[^)]*\)", "", s, flags=re.I)
     s = re.sub(r"\s*\(\s*маркировка\s*\)", "", s, flags=re.I)
@@ -2451,6 +2452,7 @@ class CatalogStore:
             "unidis": [],
             "fortpro": [],
             "r23": [],
+            "darian": [],
         }
         self.last_sync: Dict[str, str] = {}
         self.last_sync_delta: Dict[str, Dict[str, int]] = {}
@@ -2470,7 +2472,7 @@ class CatalogStore:
                 _part = _part.strip()
                 if _part.lstrip("-").isdigit():
                     self.disabled_chats.add(int(_part))
-        self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "14"))
+        self.stale_warn_days: int = int(os.environ.get("STALE_WARN_DAYS", "3"))
         self.stale_max_days: int = int(os.environ.get("STALE_MAX_DAYS", "60"))
         self.delcom_catalog_max_days: int = int(os.environ.get("DELCOM_CATALOG_MAX_DAYS", "185"))
         self.min_score: float = 0.55
@@ -2663,7 +2665,7 @@ class CatalogStore:
 
     def all_products(self) -> List[Product]:
         out: List[Product] = []
-        for k in ("delcom", "age_tg", "age_xlsx", "unidis", "fortpro", "r23"):
+        for k in ("delcom", "age_tg", "age_xlsx", "unidis", "fortpro", "r23", "darian"):
             out.extend(self.by_source.get(k, []))
         return out
 
@@ -2698,12 +2700,12 @@ class CatalogStore:
         """Report newest date, age in days, and freshness status per supplier source."""
         now = datetime.now(TASHKENT_TZ)
         report: Dict[str, Dict[str, object]] = {}
-        for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23"):
+        for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23", "darian"):
             items = self.by_source.get(key, [])
             dates = [self._parse_date(p.date) for p in items]
             valid = [d for d in dates if d is not None]
             if not valid:
-                report[key] = {"count": len(items), "latest_date": "nomaʼlum", "age_days": None, "status": "EMPTY" if not items else "OK"}
+                report[key] = {"count": len(items), "latest_date": "nomaʼlum", "age_days": None, "status": "EMPTY" if not items else "WARN"}
                 continue
             newest = max(valid)
             age = max(0, (now - newest).days)
@@ -2719,7 +2721,7 @@ class CatalogStore:
     def stale_warnings(self) -> List[str]:
         rep = self.freshness_report()
         warns: List[str] = []
-        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23"}
+        names = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23", "darian": "Darian E153"}
         for k, info in rep.items():
             if info["status"] in ("WARN", "STALE"):
                 warns.append(f"{names.get(k, k)}: {info['latest_date']} ({info['age_days']} kun oldingi)")
@@ -2733,6 +2735,7 @@ class CatalogStore:
             "fortpro": len(self.by_source.get("fortpro", [])),
             "unidis": len(self.by_source.get("unidis", [])),
             "r23": len(self.by_source.get("r23", [])),
+            "darian": len(self.by_source.get("darian", [])),
             "total": sum(len(v) for v in self.by_source.values()),
         }
 
@@ -4775,10 +4778,10 @@ class CatalogStore:
 
 def format_freshness_lines(cat_store: CatalogStore) -> str:
     rep = cat_store.freshness_report()
-    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23"}
+    labels = {"delcom": "Delcom", "age_xlsx": "Age Excel", "age_tg": "Age Kanal", "unidis": "Unidis", "fortpro": "FortPro", "r23": "R23", "darian": "Darian E153"}
     icons = {"FRESH": "🟢", "OK": "🟢", "WARN": "🟡", "STALE": "🔴", "EMPTY": "⚪"}
     lines: List[str] = []
-    for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23"):
+    for key in ("delcom", "age_xlsx", "age_tg", "unidis", "fortpro", "r23", "darian"):
         info = rep[key]
         ico = icons.get(str(info["status"]), "⚪")
         age_str = f", {info['age_days']} kun" if info["age_days"] is not None else ""
