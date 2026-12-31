@@ -1920,6 +1920,9 @@ async def cors_middleware(request: web.Request, handler) -> web.StreamResponse:
         resp: web.StreamResponse = web.Response(status=204)
     else:
         resp = await handler(request)
+    if request.path == "/health" or request.path.startswith(("/api/admin/", "/api/v6/admin/")):
+        resp.headers["Cache-Control"] = "private, no-store"
+        return resp
     resp.headers["Access-Control-Allow-Origin"] = "*"
     resp.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-API-Key, X-Telegram-Init-Data"
@@ -2077,6 +2080,11 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
 
     async def health(request: web.Request) -> web.Response:
         global _LAST_HEALTH_TG_PROBE_TS
+        # Public monitoring must be cheap, read-only and independent of sales data.
+        if not miniapp_ctx.check_admin_auth(request):
+            return web.json_response({
+                "ok": True, "version": __version__, "commit_id": get_build_info()["commit_short"],
+            }, headers={"Cache-Control": "no-store"})
         binfo = get_build_info()
         mon = store.cache_store.get_monitoring_report(
             daily_cost_limit_usd=api_guard.daily_cost_limit_usd,
