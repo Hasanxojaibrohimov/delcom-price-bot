@@ -31,6 +31,7 @@ from catalog import CatalogStore, format_int, match_holiday_sticker_or_media
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
 from v6.chat_controls import PersonalChatControls, is_chat_command
+from v6.google_vision_search import analyze_image_google_vision, is_google_vision_enabled
 from v6.smart_document import extract_holiday_ocr_text
 from zero_token_search import (
     ZeroTokenSearchEngine,
@@ -282,7 +283,7 @@ class TelegramBotAPIRunner:
                     if hit is not None:
                         return hit
 
-        # 3) Captionless photo (greeting postcard image -> local OCR, 0 AI tokens)
+        # 3) Captionless photo (greeting postcard image -> local OCR first, then Google Cloud Vision if enabled today)
         photos = msg.get("photo")
         if isinstance(photos, list) and photos:
             # Prefer largest photo under 3 MB (or last available)
@@ -297,7 +298,24 @@ class TelegramBotAPIRunner:
                 if raw:
                     ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "photo.jpg")
                     if ocr_txt:
-                        return match_holiday_sticker_or_media(ocr_text=ocr_txt)
+                        hit = match_holiday_sticker_or_media(ocr_text=ocr_txt)
+                        if hit is not None:
+                            return hit
+                    if is_google_vision_enabled():
+                        gv = await asyncio.to_thread(analyze_image_google_vision, raw)
+                        if gv and gv.get("ok"):
+                            if gv.get("kind") == "holiday" and gv.get("reply"):
+                                return (str(gv.get("holiday_key") or "holiday"), str(gv["reply"]))
+                            if gv.get("kind") == "hardware":
+                                gv_sig = gv.get("signals") or {}
+                                gv_codes = list(gv_sig.get("clean_codes") or []) + list(gv_sig.get("repaired_codes") or [])
+                                q_str = f"{gv_sig.get('brand', '')} {' '.join(gv_codes[:2])}".strip() or str(gv.get("best_guess") or "").strip()
+                                if q_str:
+                                    zres = self.search_engine.process_message(q_str, session_id=f"bot_gv:{msg.get('chat', {}).get('id', 0)}")
+                                    if zres.mode in ("single_product", "multi_product", "action_reply") and zres.text_reply:
+                                        return ("google_hardware", zres.text_reply)
+                            if gv.get("summary") or gv.get("best_guess"):
+                                msg["_google_vision_summary"] = str(gv.get("summary") or gv.get("best_guess"))
 
         # 4) Image sent as uncompressed document (e.g. PNG/JPG/WEBP greeting card)
         doc = msg.get("document")
@@ -312,7 +330,16 @@ class TelegramBotAPIRunner:
                 if raw:
                     ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, fname or "photo.jpg")
                     if ocr_txt:
-                        return match_holiday_sticker_or_media(filename=fname, ocr_text=ocr_txt)
+                        hit = match_holiday_sticker_or_media(filename=fname, ocr_text=ocr_txt)
+                        if hit is not None:
+                            return hit
+                    if is_google_vision_enabled():
+                        gv = await asyncio.to_thread(analyze_image_google_vision, raw)
+                        if gv and gv.get("ok"):
+                            if gv.get("kind") == "holiday" and gv.get("reply"):
+                                return (str(gv.get("holiday_key") or "holiday"), str(gv["reply"]))
+                            if gv.get("summary") or gv.get("best_guess"):
+                                msg["_google_vision_summary"] = str(gv.get("summary") or gv.get("best_guess"))
 
         return None
 
@@ -575,11 +602,13 @@ class TelegramBotAPIRunner:
                     uname = str(user.get("username") or "").strip()
                     handle = f" (@{uname})" if uname else ""
                     channel_lbl = "Telegram Business" if is_business else "Bot API"
+                    gv_sum = str(msg.get("_google_vision_summary") or "").strip()
+                    gv_line = f"\n🔎 Google taxmini: {gv_sum}" if gv_sum else ""
                     await self.notify_admin_cb(
                         f"🔔 Tushunarsiz rasm keldi ({channel_lbl} — mijozga javob berilmadi)\n"
                         f"👤 Mijoz: {cname}{handle}\n"
                         f"🆔 Chat ID: {chat_id}\n"
-                        "ℹ️ Sabab: Rasmda mahsulot yoki bayram tabrigi aniqlanmadi\n"
+                        f"ℹ️ Sabab: Rasmda mahsulot yoki bayram tabrigi aniqlanmadi{gv_line}\n"
                         "👉 O‘zingiz ko‘rib javob berishingiz mumkin."
                     )
             return
