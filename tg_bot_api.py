@@ -27,7 +27,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import aiohttp
 
-from card_renderer import stamp_price_on_existing_card
+from card_renderer import stamp_price_on_existing_card, render_live_product_card
 from catalog import CatalogStore, format_int
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
@@ -266,47 +266,21 @@ class TelegramBotAPIRunner:
             )
             return True
 
-        # On-demand priced card (dynamic Pillow UZS badge)
-        if include_price_in_image:
-            live_uzs = self.search_engine.get_live_price_uzs(product)
-            priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, product["card_path"], live_uzs)
+        fresh = self.cards_db.get_by_id(pid) or product
+        try:
+            priced_bytes = await asyncio.to_thread(
+                render_live_product_card, fresh, int(fresh.get("price_uzs") or 0)
+            )
             form = _with_biz_form(aiohttp.FormData())
             form.add_field("chat_id", str(chat_id))
             form.add_field("caption", caption)
             form.add_field("reply_markup", json.dumps(kb))
-            form.add_field("photo", priced_bytes, filename=f"{pid}_priced.jpg", content_type="image/jpeg")
-            await self._api_call(session, token, "sendPhoto", form=form)
-            return True
-
-        # 1. Try cached Bot API Telegram file_id (0 upload traffic, 0 re-render, 0 AI tokens!)
-        cached_fid = (product.get("telegram_file_id") or "").strip()
-        if cached_fid:
-            res = await self._api_call(
-                session,
-                token,
-                "sendPhoto",
-                _with_biz_payload({"chat_id": chat_id, "photo": cached_fid, "caption": caption, "reply_markup": kb}),
-            )
+            form.add_field("photo", priced_bytes, filename=f"{pid}_live.jpg", content_type="image/jpeg")
+            res = await self._api_call(session, token, "sendPhoto", form=form)
             if res and res.get("ok"):
-                self.cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
                 return True
-
-        # 2. First-time upload -> save returned file_id permanently in SQLite!
-        with open(product["card_path"], "rb") as f:
-            img_bytes = f.read()
-        form = _with_biz_form(aiohttp.FormData())
-        form.add_field("chat_id", str(chat_id))
-        form.add_field("caption", caption)
-        form.add_field("reply_markup", json.dumps(kb))
-        form.add_field("photo", img_bytes, filename=f"{pid}.jpg", content_type="image/jpeg")
-        res = await self._api_call(session, token, "sendPhoto", form=form)
-        if res and res.get("ok"):
-            photos = (res.get("result") or {}).get("photo") or []
-            if photos:
-                new_fid = photos[-1].get("file_id") or ""
-                if new_fid:
-                    self.cards_db.save_bot_file_id(pid, new_fid)
-            return True
+        except Exception:
+            pass
 
         # Fallback text if Telegram rejected photo
         await self._api_call(
@@ -576,27 +550,13 @@ class TelegramBotAPIRunner:
             return
 
         if zt.mode == "kit_album" and zt.album_products:
-            # Send media group using cached file_ids where available
-            media = []
-            form = aiohttp.FormData()
-            form.add_field("chat_id", str(chat_id))
-            if biz_id:
-                form.add_field("business_connection_id", biz_id)
+            # Individual verified cards with current price/stock, not stale file_ids.
             for idx, p in enumerate(zt.album_products[:10]):
-                fid = (p.get("telegram_file_id") or "").strip()
-                item_meta: Dict[str, Any] = {"type": "photo"}
-                if idx == 0:
-                    item_meta["caption"] = zt.caption
-                if fid:
-                    item_meta["media"] = fid
-                else:
-                    attach_name = f"photo_{idx}"
-                    item_meta["media"] = f"attach://{attach_name}"
-                    with open(p["card_path"], "rb") as f:
-                        form.add_field(attach_name, f.read(), filename=f"{p['product_id']}.jpg", content_type="image/jpeg")
-                media.append(item_meta)
-            form.add_field("media", json.dumps(media))
-            await self._api_call(session, token, "sendMediaGroup", form=form)
+                await self.send_product_card(
+                    session, token, chat_id, p,
+                    zt.caption if idx == 0 else str(p.get("display_name") or p.get("model") or ""),
+                    business_connection_id=biz_id,
+                )
             return
 
         if zt.mode == "action_reply" and zt.text_reply:
