@@ -440,8 +440,9 @@ HOLIDAY_HARDWARE_GUARD_RE = re.compile(
 
 HOLIDAY_NEW_YEAR_RE = re.compile(
     r"(yangi\s*(?:20\d{2}\s*[-\u2013]?\s*)?yil|янги\s*(?:20\d{2}\s*[-\u2013]?\s*)?йил|"
+    r"20\d{2}\s*[-\u2013]?\s*yil\w*\s*(?:bilan|muborak)|20\d{2}\s*[-\u2013]?\s*йил\w*\s*(?:билан|муборак)|"
     r"kirib\s+kelayotgan\s+(?:20\d{2}|yangi)|кириб\s+келаётган\s+(?:20\d{2}|янги)|"
-    r"с\s+наступающим(?:\s+новым\s+годом)?|с\s+новым\s+(?:20\d{2}\s+)?годом|"
+    r"с\s+наступающим(?:\s+новым\s+годом)?|с\s+(?:новым\s+)?20\d{2}\s+годом|с\s+новым\s+годом|"
     r"новогодн\w*\s+праздник|happy\s+new\s+year|merry\s+christmas|с\s+рождеством)",
     re.I,
 )
