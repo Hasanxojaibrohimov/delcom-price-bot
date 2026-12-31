@@ -40,6 +40,7 @@ from v6 import __product_name__
 from v6.ai_switch import AISwitch
 from v6.crm import MiniCRM, extract_phone_if_provided
 from v6.db import V6Database
+from v6.google_vision_search import analyze_image_google_vision
 from v6.price_monitor import SmartPriceMonitor, parse_r23_price_file
 from v6.self_healing import SelfHealingManager
 from v6.smart_demand import SmartDemandTracker
@@ -718,6 +719,70 @@ class AIDelcomV6Engine:
                     "reply": self._format_photo_matches_reply(clean_hits, qty=req_qty),
                 }
 
+        # 3b) Google Cloud Vision Web Detection + OCR (active on configured dates, e.g. Dec 31 - Jan 1)
+        gv_summary = ""
+        gv = analyze_image_google_vision(raw_bytes, caption=caption)
+        if gv and gv.get("ok"):
+            ms_gv = (time.perf_counter() - t0) * 1000.0
+            gv_provider = str(gv.get("provider") or "google_cloud_vision")
+            gv_kind = gv.get("kind")
+            if gv_kind == "holiday" and gv.get("reply"):
+                self.zero_token.log_query("smart_document_google_vision", used_ai=False, provider=gv_provider, latency_ms=ms_gv, session_id=session_id)
+                return {
+                    "ok": True,
+                    "is_holiday": True,
+                    "method": gv_provider,
+                    "reason": f"holiday_{gv.get('holiday_key', 'general')}",
+                    "google_best_guess": str(gv.get("best_guess") or ""),
+                    "reply": str(gv["reply"]),
+                }
+            if gv_kind == "hardware":
+                gv_sig = gv.get("signals") or {}
+                if gv_sig.get("is_station_midi"):
+                    self.zero_token.log_query("smart_document_google_vision", used_ai=False, provider=gv_provider, latency_ms=ms_gv, session_id=session_id)
+                    return self._lookup_station_midi()
+                gv_codes = list(gv_sig.get("clean_codes") or []) + [
+                    c for c in (gv_sig.get("repaired_codes") or []) if c not in (gv_sig.get("clean_codes") or [])
+                ]
+                gv_brand = str(gv_sig.get("brand") or "").strip()
+                gv_cat = str(gv_sig.get("category") or "").strip()
+                if gv_codes or (gv_brand and gv_cat):
+                    gv_hits = self._match_photo_product_in_catalog(
+                        brand=gv_brand,
+                        category=gv_cat,
+                        model_codes=gv_codes,
+                        submodel_tokens=list(gv_sig.get("submodel_tokens") or []),
+                        ram_type=str(gv_sig.get("ram_type") or ""),
+                        capacity_gb=int(gv_sig.get("capacity_gb") or 0),
+                        raw_query=f"{gv_brand} {' '.join(gv_codes)} {gv.get('best_guess', '')}".strip(),
+                    )
+                    detected_gv = f"{gv_brand} {gv_codes[0]}".strip() if gv_codes else str(gv.get("best_guess") or gv_brand).strip()
+                    if gv_hits:
+                        self.zero_token.log_query("smart_document_google_vision", used_ai=False, provider=gv_provider, latency_ms=ms_gv, session_id=session_id)
+                        return {
+                            "ok": True,
+                            "method": gv_provider,
+                            "detected_product": detected_gv,
+                            "google_best_guess": str(gv.get("best_guess") or ""),
+                            "reply": self._format_photo_matches_reply(gv_hits, qty=req_qty, detected_label=detected_gv),
+                        }
+                    if gv_codes and gv_brand:
+                        if session_id and detected_gv:
+                            self.demand.record_missing_product(
+                                query=detected_gv,
+                                telegram_id=session_id,
+                                customer_name=customer_name,
+                                notify_consent=False,
+                            )
+                        return {
+                            "ok": True,
+                            "method": gv_provider,
+                            "detected_product": detected_gv,
+                            "google_best_guess": str(gv.get("best_guess") or ""),
+                            "reply": f"📦 Rasmda aniqlandi: {detected_gv}\nKatalogda ushbu aniq model topilmadi. Boshqa o‘xshash variant kerak bo‘lsa yozing.",
+                        }
+            gv_summary = str(gv.get("summary") or gv.get("best_guess") or "").strip()
+
         # 4) Multimodal Groq Vision analysis (when GROQ_API_KEY is configured and AI budget allows)
         vis: Optional[Dict[str, Any]] = None
         can_ai, _ = self.zero_token.can_use_ai()
@@ -870,12 +935,13 @@ class AIDelcomV6Engine:
                     "reply": self._format_photo_matches_reply(local_hits, qty=req_qty, detected_label=detected_lbl),
                 }
 
+        gv_note = f" | Google taxmini: {gv_summary}" if gv_summary else ""
         if not ocr_lines:
             return {
                 "ok": False,
                 "unrecognized_photo": True,
                 "needs_admin_review": True,
-                "notify_admin_reason": "Rasmda tushunarli yozuv yoki mahsulot topilmadi",
+                "notify_admin_reason": "Rasmda tushunarli yozuv yoki mahsulot topilmadi" + gv_note,
                 "error": "Rasmdagi model nomini o‘qiy olmadim. Qutidagi yozuvni yaqinroq suratga oling yoki modelni yozing.",
             }
 
@@ -887,9 +953,8 @@ class AIDelcomV6Engine:
             "unrecognized_photo": not has_brand_or_cat,
             "needs_admin_review": True,
             "notify_admin_reason": (
-                f"{local_sig['brand']} aniq modeli tasdiqlanmadi"
-                if local_sig["brand"]
-                else "Rasmda texnika modeli yoki bayram tabrigi aniqlanmadi"
+                (f"{local_sig['brand']} aniq modeli tasdiqlanmadi" if local_sig["brand"] else "Rasmda texnika modeli yoki bayram tabrigi aniqlanmadi")
+                + gv_note
             ),
             "method": ext_res.get("method", "local_ocr"),
             "reply": hint + "Aniq modelni tasdiqlay olmadim. Model kodini yozing yoki quti/qurilmadagi model yozuvini yaqinroq suratga olib yuboring.",

@@ -68,6 +68,7 @@ from catalog import (
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
+from v6.google_vision_search import analyze_image_google_vision, get_google_vision_status
 from v6.smart_document import extract_holiday_ocr_text
 from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
 from exporters import generate_excel_bytes, generate_pdf_bytes
@@ -3763,9 +3764,9 @@ async def main() -> None:
                 # 2) For Telegram stickers, read printed text on the sticker (OCR) BEFORE relying on emoji
                 # so a "Juma Ayyomi Muborak!" sticker with 🕌 emoji is never confused with Hayit!
                 st_ocr = ""
+                raw_st: Optional[bytes] = None
                 if hol_media is None and sticker_doc is not None:
                     try:
-                        raw_st = None
                         if st_is_static_img:
                             raw_st = await event.download_media(bytes)
                         elif getattr(sticker_doc, "thumbs", None):
@@ -3782,6 +3783,13 @@ async def main() -> None:
                         caption=text,
                         ocr_text=st_ocr,
                     )
+                if hol_media is None and sticker_doc is not None and raw_st:
+                    try:
+                        gv_st = await asyncio.to_thread(analyze_image_google_vision, raw_st, caption=text)
+                        if gv_st and gv_st.get("ok") and gv_st.get("kind") == "holiday" and gv_st.get("reply"):
+                            hol_media = (str(gv_st.get("holiday_key") or "holiday"), str(gv_st["reply"]))
+                    except Exception as exc:
+                        logger.debug("Google Vision sticker check skipped chat=%s: %s", chat_id, exc)
                 if hol_media is not None:
                     last_bot_reply[chat_id] = time.time()
                     await _safe_reply(event, hol_media[1], is_saved=False)
@@ -3873,6 +3881,18 @@ async def main() -> None:
                 local_only(), _shared_switch(),
                 len(ai_router._provider_chain(1)) + len(ai_router._provider_chain(2)),
                 len(ai_router.switch_status()["provider_registry"]))
+    try:
+        gv_st = get_google_vision_status()
+        logger.info(
+            "Google Cloud Vision Web Detection: enabled=%s api_key=%s active_today=%s dates=%s daily_limit=%d",
+            gv_st["enabled"],
+            gv_st["api_key_configured"],
+            gv_st["active_today"],
+            gv_st["dates"],
+            gv_st["daily_limit"],
+        )
+    except Exception:
+        pass
 
     logger.info(
         "%s v%s (commit=%s) Auto-reply listener is LIVE! Listening to Personal DMs + Saved Messages...",
