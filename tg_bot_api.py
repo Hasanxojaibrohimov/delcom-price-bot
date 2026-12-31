@@ -27,12 +27,16 @@ from typing import Any, Callable, Dict, List, Optional
 import aiohttp
 
 from card_renderer import render_live_product_card
-from catalog import CatalogStore, format_int, match_holiday_sticker_or_media
+from catalog import CatalogStore, _holiday_reply_for_key, format_int, match_holiday_sticker_or_media
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
 from v6.chat_controls import PersonalChatControls, is_chat_command
 from v6.google_vision_search import analyze_image_google_vision, is_google_vision_enabled
-from v6.smart_document import extract_holiday_ocr_text
+from v6.smart_document import (
+    analyze_product_image_groq,
+    extract_holiday_ocr_text,
+    is_photo_vision_override_active,
+)
 from zero_token_search import (
     ZeroTokenSearchEngine,
     format_analogs_message,
@@ -316,6 +320,27 @@ class TelegramBotAPIRunner:
                                         return ("google_hardware", zres.text_reply)
                             if gv.get("summary") or gv.get("best_guess"):
                                 msg["_google_vision_summary"] = str(gv.get("summary") or gv.get("best_guess"))
+                    if is_photo_vision_override_active():
+                        vis = await asyncio.to_thread(analyze_product_image_groq, raw)
+                        if vis and vis.get("ok"):
+                            itype = vis.get("image_type")
+                            if itype == "holiday_greeting":
+                                vt = str(vis.get("visible_text") or "").strip()
+                                vhit = match_holiday_sticker_or_media(ocr_text=vt)
+                                if vhit is not None:
+                                    return vhit
+                                hk = str(vis.get("holiday_type") or "new_year").strip() or "new_year"
+                                hl = str(vis.get("language") or "uz").strip() or "uz"
+                                is_l = len(vt) >= 160 or len([ln for ln in vt.splitlines() if ln.strip()]) >= 4
+                                return (hk, _holiday_reply_for_key(hk, hl, is_long=is_l))
+                            if itype == "single_product":
+                                q_vis = f"{vis.get('brand', '')} {vis.get('model', '')} {vis.get('variant', '')}".strip()
+                                if q_vis:
+                                    zres = self.search_engine.process_message(q_vis, session_id=f"bot_vis:{msg.get('chat', {}).get('id', 0)}")
+                                    if zres.mode in ("single_product", "multi_product", "action_reply") and zres.text_reply:
+                                        return ("vision_hardware", zres.text_reply)
+                            if vis.get("scene_summary"):
+                                msg["_google_vision_summary"] = str(vis["scene_summary"])
 
         # 4) Image sent as uncompressed document (e.g. PNG/JPG/WEBP greeting card)
         doc = msg.get("document")

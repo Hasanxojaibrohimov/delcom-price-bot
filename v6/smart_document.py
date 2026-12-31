@@ -27,6 +27,12 @@ import urllib.request
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple
 
+from collections import OrderedDict
+from datetime import datetime
+import hashlib
+import threading
+
+from catalog import TASHKENT_TZ
 from v6.ai_switch import local_only
 
 logger = logging.getLogger("aidelcom-v6.smart_document")
@@ -37,7 +43,58 @@ MAX_ZIP_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB zip-bomb limit
 
 GROQ_VISION_ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
 DEFAULT_GROQ_VISION_MODEL = "qwen/qwen3.8-27b"
+DEFAULT_PHOTO_VISION_DATES = "2026-12-31,2027-01-01"
 _groq_vision_cooldown_until: float = 0.0
+_photo_vision_api_key: str = ""
+_groq_vision_lock = threading.Lock()
+_groq_vision_cache: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+_GROQ_VISION_CACHE_MAX = 300
+
+
+def set_photo_vision_api_key(api_key: str) -> None:
+    """Store Groq API key strictly for date-scoped photo vision when V7_LOCAL_ONLY pops env key."""
+    global _photo_vision_api_key
+    _photo_vision_api_key = str(api_key or "").strip()
+
+
+def _get_groq_vision_api_key() -> str:
+    return (os.environ.get("GROQ_API_KEY") or _photo_vision_api_key or "").strip()
+
+
+def is_photo_vision_active_today(now_uzt: Optional[datetime] = None) -> bool:
+    """True when today's Tashkent date (UTC+5) is inside PHOTO_VISION_DATES (default: Dec 31 - Jan 1)."""
+    raw = (os.environ.get("PHOTO_VISION_DATES") or DEFAULT_PHOTO_VISION_DATES).strip().lower()
+    if raw in {"off", "0", "false", "none", ""}:
+        return False
+    if raw in {"always", "*", "all"}:
+        return True
+    dt = now_uzt or datetime.now(TASHKENT_TZ)
+    today_str = dt.astimezone(TASHKENT_TZ).strftime("%Y-%m-%d")
+    allowed = {tok.strip() for tok in re.split(r"[\s,;]+", raw) if tok.strip()}
+    return today_str in allowed
+
+
+def is_photo_vision_override_active(now_uzt: Optional[datetime] = None) -> bool:
+    """Explicit opt-in gate for photo-only Groq Vision on configured holiday dates under V7_LOCAL_ONLY=1."""
+    if os.environ.get("PHOTO_VISION_FALLBACK", "0").strip() != "1":
+        return False
+    if not _get_groq_vision_api_key():
+        return False
+    return is_photo_vision_active_today(now_uzt=now_uzt)
+
+
+def get_photo_vision_status(now_uzt: Optional[datetime] = None) -> Dict[str, Any]:
+    dt = now_uzt or datetime.now(TASHKENT_TZ)
+    with _groq_vision_lock:
+        cached = len(_groq_vision_cache)
+    return {
+        "override_enabled": is_photo_vision_override_active(now_uzt=dt),
+        "api_key_configured": bool(_get_groq_vision_api_key()),
+        "active_today": is_photo_vision_active_today(now_uzt=dt),
+        "dates": (os.environ.get("PHOTO_VISION_DATES") or DEFAULT_PHOTO_VISION_DATES).strip(),
+        "model": (os.environ.get("GROQ_VISION_MODEL") or DEFAULT_GROQ_VISION_MODEL).strip(),
+        "cache_entries": cached,
+    }
 
 # Neutralize prompt injection & bot admin command attempts inside uploaded documents!
 INJECTION_PATTERNS = [
@@ -717,18 +774,21 @@ def _strip_json_wrappers(raw: str) -> str:
 
 def analyze_product_image_groq(
     raw_bytes: bytes,
+    *,
     caption: str = "",
     timeout_s: float = 15.0,
 ) -> Optional[Dict[str, Any]]:
     """
-    Analyze a product/document image using Groq Vision API (OpenAI-compatible chat completions).
-    Requires GROQ_API_KEY env var. Returns structured dict or None on unavailable/rate-limit/error.
+    Analyze a photo/sticker using Groq Vision API (Qwen 3.8 27B multimodal).
+    Classifies hardware products, multi-item lists, holiday greeting cards/stickers
+    (New Year, Juma, Hayit/Eid, Navruz, March 8, general), and unrelated personal photos.
+    Requires GROQ_API_KEY (or private photo-vision key when PHOTO_VISION_FALLBACK=1 is active today).
     """
     global _groq_vision_cooldown_until
 
-    if local_only():
+    if local_only() and not is_photo_vision_override_active():
         return None
-    api_key = (os.environ.get("GROQ_API_KEY") or "").strip()
+    api_key = _get_groq_vision_api_key()
     if not api_key:
         return None
 
@@ -736,13 +796,27 @@ def analyze_product_image_groq(
     if now < _groq_vision_cooldown_until:
         return None
 
+    img_hash = hashlib.sha256(raw_bytes).hexdigest()
+    cache_key = f"{img_hash}:{hashlib.sha256(caption.encode('utf-8')).hexdigest()[:12]}"
+    with _groq_vision_lock:
+        cached = _groq_vision_cache.get(cache_key)
+        if cached is not None:
+            _groq_vision_cache.move_to_end(cache_key)
+            return dict(cached, cached=True)
+
     try:
         from PIL import Image, ImageOps  # type: ignore
 
         with Image.open(io.BytesIO(raw_bytes)) as src:
             if src.width * src.height > 24000000:
                 return None
-            img = ImageOps.exif_transpose(src).convert("RGB")
+            img = ImageOps.exif_transpose(src)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                img = Image.alpha_composite(bg, rgba).convert("RGB")
+            else:
+                img = img.convert("RGB")
         img.thumbnail((1280, 1280))
         buf = io.BytesIO()
         img.save(buf, format="JPEG", quality=85)
@@ -754,18 +828,25 @@ def analyze_product_image_groq(
     model = (os.environ.get("GROQ_VISION_MODEL") or DEFAULT_GROQ_VISION_MODEL).strip()
     safe_caption = sanitize_document_text(caption)[:200] if caption else ""
     prompt_text = (
-        "You analyze photos sent to a computer hardware & electronics store (Delcom).\n"
-        "Classify the image into one of:\n"
-        '- "single_product": photo of ONE product, its box, sticker, or label (motherboard, GPU, CPU, RAM, SSD, PSU, case, cooler, monitor, laptop, keyboard, mouse, headset, smart speaker, router, switch, printer, UPS, VoIP phone, etc.).\n'
+        "You analyze photos and stickers sent to a computer hardware & electronics store in Uzbekistan (Delcom).\n"
+        "Classify the image into ONE of:\n"
+        '- "single_product": photo of ONE computer/electronics product, its box, sticker, or label (motherboard, GPU, CPU, RAM, SSD, PSU, case, cooler, monitor, laptop, keyboard, mouse, headset, smart speaker, router, switch, printer, UPS, VoIP phone, etc.).\n'
         '- "product_list": document, invoice, table, screenshot, or handwritten/printed list asking to quote 2 or more SEPARATE products.\n'
+        '- "holiday_greeting": a festive holiday postcard, greeting card, celebratory artwork, or holiday sticker (e.g., New Year / Christmas tree / Santa / fireworks / 2027 greeting, Juma Mubarak, Eid/Hayit, Navruz, March 8, or general holiday wishes).\n'
         '- "unreadable": too blurry/dark to identify.\n'
-        '- "not_hardware": unrelated photo.\n\n'
+        '- "not_hardware": personal photo (selfie, portrait of people, random street/food/car photo with NO holiday greeting theme and NO computer hardware).\n\n'
         "STRICT RULES:\n"
-        "1. Read ALL visible text on the box/product accurately (brand, exact model code, chipset, sub-model letter like K/S/F/S2H/DS3H, DDR4/DDR5, LGA1700/AM4/AM5, VRAM/GB, etc.).\n"
-        "2. NEVER invent or guess a model number that is NOT visibly printed in the photo! If only the brand/device type is visible (e.g. phone front/keypad without model text), set model to \"\" and confidence to \"low\".\n"
+        "1. Read ALL visible text in the image accurately (Uzbek Latin/Cyrillic, Russian, English, or product model codes like GIGABYTE H610M K DDR4, RTX 5060).\n"
+        "2. NEVER invent or guess a hardware model number that is NOT visibly printed in the photo! If only the brand/device type is visible (e.g. phone keypad without model text), set model to \"\" and confidence to \"low\".\n"
         "3. A single product box with slogans/features (e.g. GIGABYTE, ULTRA DURABLE, H610M K DDR4, LGA 1700) is ALWAYS \"single_product\", NEVER \"product_list\".\n"
-        "4. Return ONLY valid JSON with exact keys:\n"
-        '{"image_type":"single_product|product_list|unreadable|not_hardware",'
+        "4. For \"holiday_greeting\", set holiday_type to one of: \"new_year\", \"juma\", \"eid\", \"navroz\", \"march_8\", \"holiday_general\".\n"
+        "   CRITICAL: Strictly separate \"juma\" (Friday / Juma Mubarak) from \"eid\" (Ramazon/Qurbon Hayit / Eid Mubarak). NEVER output \"eid\" unless Hayit/Ramazon/Qurbon/Eid is actually indicated; NEVER confuse a personal selfie near a mosque with a holiday card (a selfie of people is \"not_hardware\").\n"
+        "5. Set language to \"ru\" if visible greeting text is Russian, \"en\" if English, otherwise \"uz\".\n"
+        "6. Set scene_summary to a short 3-8 word neutral description of what is in the photo.\n"
+        "7. Return ONLY valid JSON with exact keys:\n"
+        '{"image_type":"single_product|product_list|holiday_greeting|unreadable|not_hardware",'
+        '"holiday_type":"new_year|juma|eid|navroz|march_8|holiday_general|",'
+        '"language":"uz|ru|en","scene_summary":"",'
         '"brand":"","category":"mb|cpu|gpu|ram|ssd|psu|case|cooler|monitor|laptop|keyboard|mouse|headset|chair|speaker|router|switch|printer|ups|phone|accessory|other",'
         '"model":"","variant":"","full_name":"","visible_text":"","confidence":"high|medium|low","items":[]}'
     )
@@ -775,7 +856,7 @@ def analyze_product_image_groq(
     payload = {
         "model": model,
         "temperature": 0,
-        "max_completion_tokens": 450,
+        "max_completion_tokens": 500,
         "response_format": {"type": "json_object"},
         "messages": [
             {
@@ -797,7 +878,7 @@ def analyze_product_image_groq(
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "AIDelcom-V6/1.0",
+            "User-Agent": "AIDelcom-V7/1.0",
         },
         method="POST",
     )
@@ -836,8 +917,16 @@ def analyze_product_image_groq(
     out_tok = int(usage.get("completion_tokens") or 0)
 
     img_type = str(parsed.get("image_type") or "").strip().lower()
-    if img_type not in {"single_product", "product_list", "unreadable", "not_hardware"}:
+    if img_type not in {"single_product", "product_list", "holiday_greeting", "unreadable", "not_hardware"}:
         img_type = "single_product" if parsed.get("model") else "unreadable"
+
+    holiday_type = str(parsed.get("holiday_type") or "").strip().lower()
+    if holiday_type not in {"new_year", "juma", "eid", "navroz", "march_8", "holiday_general"}:
+        holiday_type = ""
+    lang = str(parsed.get("language") or "uz").strip().lower()
+    if lang not in {"uz", "ru", "en"}:
+        lang = "uz"
+    scene_summary = sanitize_document_text(str(parsed.get("scene_summary") or ""))[:140]
 
     raw_cat = str(parsed.get("category") or "").strip().lower()
     cat = raw_cat if raw_cat in _VALID_PHOTO_CATEGORIES else ""
@@ -865,10 +954,13 @@ def analyze_product_image_groq(
         if inferred:
             cat = inferred
 
-    return {
+    res_obj: Dict[str, Any] = {
         "ok": True,
         "provider": f"groq_vision({model})",
         "image_type": img_type,
+        "holiday_type": holiday_type,
+        "language": lang,
+        "scene_summary": scene_summary,
         "brand": canon_brand,
         "category": cat,
         "model": model_str,
@@ -879,5 +971,11 @@ def analyze_product_image_groq(
         "items": items,
         "input_tokens": in_tok,
         "output_tokens": out_tok,
+        "cached": False,
     }
+    with _groq_vision_lock:
+        _groq_vision_cache[cache_key] = dict(res_obj)
+        while len(_groq_vision_cache) > _GROQ_VISION_CACHE_MAX:
+            _groq_vision_cache.popitem(last=False)
+    return res_obj
 

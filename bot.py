@@ -69,7 +69,13 @@ from catalog import (
     strip_supplier_artifacts,
 )
 from v6.google_vision_search import analyze_image_google_vision, get_google_vision_status
-from v6.smart_document import extract_holiday_ocr_text
+from v6.smart_document import (
+    analyze_product_image_groq,
+    extract_holiday_ocr_text,
+    get_photo_vision_status,
+    is_photo_vision_override_active,
+    set_photo_vision_api_key,
+)
 from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
 from exporters import generate_excel_bytes, generate_pdf_bytes
 from image_finder import CardQueueWorker, index_telegram_photos_via_telethon
@@ -87,6 +93,10 @@ from zero_token_search import ZeroTokenSearchEngine
 
 load_dotenv()
 if local_only():
+    # Preserve GROQ_API_KEY ONLY for date-scoped photo vision when explicitly opted in (PHOTO_VISION_FALLBACK=1),
+    # while keeping os.environ clean so all text LLM helpers remain 100% 0-token local.
+    if os.environ.get("PHOTO_VISION_FALLBACK", "0").strip() == "1":
+        set_photo_vision_api_key(os.environ.get("GROQ_API_KEY", ""))
     # Process-only protection for legacy helpers. The Railway secret is untouched.
     os.environ.pop("GROQ_API_KEY", None)
 
@@ -3790,6 +3800,19 @@ async def main() -> None:
                             hol_media = (str(gv_st.get("holiday_key") or "holiday"), str(gv_st["reply"]))
                     except Exception as exc:
                         logger.debug("Google Vision sticker check skipped chat=%s: %s", chat_id, exc)
+                if hol_media is None and sticker_doc is not None and raw_st and is_photo_vision_override_active():
+                    try:
+                        vis_st = await asyncio.to_thread(analyze_product_image_groq, raw_st, caption=text)
+                        if vis_st and vis_st.get("ok") and vis_st.get("image_type") == "holiday_greeting":
+                            vt = str(vis_st.get("visible_text") or "").strip()
+                            hol_media = match_holiday_sticker_or_media(caption=text, ocr_text=vt)
+                            if hol_media is None:
+                                hk = str(vis_st.get("holiday_type") or "new_year").strip() or "new_year"
+                                hl = str(vis_st.get("language") or "uz").strip() or "uz"
+                                from catalog import _holiday_reply_for_key
+                                hol_media = (hk, _holiday_reply_for_key(hk, hl, is_long=False))
+                    except Exception as exc:
+                        logger.debug("Groq Vision sticker check skipped chat=%s: %s", chat_id, exc)
                 if hol_media is not None:
                     last_bot_reply[chat_id] = time.time()
                     await _safe_reply(event, hol_media[1], is_saved=False)
@@ -3890,6 +3913,15 @@ async def main() -> None:
             gv_st["active_today"],
             gv_st["dates"],
             gv_st["daily_limit"],
+        )
+        pv_st = get_photo_vision_status()
+        logger.info(
+            "Groq Photo Vision Fallback: enabled=%s api_key=%s active_today=%s dates=%s model=%s",
+            pv_st["override_enabled"],
+            pv_st["api_key_configured"],
+            pv_st["active_today"],
+            pv_st["dates"],
+            pv_st["model"],
         )
     except Exception:
         pass
