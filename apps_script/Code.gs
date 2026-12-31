@@ -52,7 +52,19 @@ function getSpreadsheet_() {
     const active = SpreadsheetApp.getActiveSpreadsheet();
     if (active) return active;
   } catch (e) {}
-  return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
+  const propId = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  return SpreadsheetApp.openById((propId || '').trim() || CONFIG.SPREADSHEET_ID);
+}
+
+function timingSafeEqual_(a, b) {
+  const s1 = String(a || '');
+  const s2 = String(b || '');
+  const maxLen = Math.max(s1.length, s2.length);
+  let diff = s1.length ^ s2.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (s1.charCodeAt(i) || 0) ^ (s2.charCodeAt(i) || 0);
+  }
+  return diff === 0 && s1.length > 0;
 }
 
 function setupHourlyTrigger() {
@@ -76,6 +88,16 @@ function getOrCreateApiSecret_() {
   if (!secret) {
     secret = Utilities.getUuid().replace(/-/g, '');
     props.setProperty('API_SECRET', secret);
+  }
+  return secret;
+}
+
+function getOrCreateWebhookSecret_() {
+  const props = PropertiesService.getScriptProperties();
+  let secret = props.getProperty('TELEGRAM_WEBHOOK_SECRET');
+  if (!secret) {
+    secret = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('TELEGRAM_WEBHOOK_SECRET', secret);
   }
   return secret;
 }
@@ -116,12 +138,16 @@ function setupTelegramWebhookDialog() {
   if (!token) return;
 
   props.setProperty('TELEGRAM_BOT_TOKEN', token);
+  const whSecret = getOrCreateWebhookSecret_();
+  const sep = webAppUrl.indexOf('?') === -1 ? '?' : '&';
+  const securedWebhookUrl = webAppUrl + sep + 'wh_secret=' + encodeURIComponent(whSecret);
   const url = 'https://api.telegram.org/bot' + token + '/setWebhook';
   const res = UrlFetchApp.fetch(url, {
     method: 'post',
     contentType: 'application/json',
     payload: JSON.stringify({
-      url: webAppUrl,
+      url: securedWebhookUrl,
+      secret_token: whSecret,
       allowed_updates: ['message', 'business_message', 'edited_business_message'],
     }),
     muteHttpExceptions: true,
@@ -207,8 +233,21 @@ function syncAllSources() {
   const nowStr = Utilities.formatDate(new Date(), 'Asia/Tashkent', 'yyyy-MM-dd HH:mm');
   const importId = 'IMP-' + Utilities.formatDate(new Date(), 'Asia/Tashkent', 'yyyyMMdd-HHmmss');
 
+  const prodSheet = ss.getSheetByName(CONFIG.SHEET_PRODUCTS);
+  const existingBySource = {};
+  if (prodSheet && prodSheet.getLastRow() > 1) {
+    const existingRows = prodSheet.getRange(2, 1, prodSheet.getLastRow() - 1, 14).getValues();
+    for (let i = 0; i < existingRows.length; i++) {
+      const srcKey = String(existingRows[i][8] || '').trim().toLowerCase();
+      if (!srcKey) continue;
+      if (!existingBySource[srcKey]) existingBySource[srcKey] = [];
+      existingBySource[srcKey].push(existingRows[i]);
+    }
+  }
+
   const allProducts = [];
   const logs = [];
+  const failedSources = [];
 
   // 1) Delcom Telegram (@delcomuz)
   try {
@@ -216,7 +255,10 @@ function syncAllSources() {
     allProducts.push.apply(allProducts, delcomItems);
     logs.push([importId, 'Delcom', 'https://t.me/' + CONFIG.DELCOM_CHANNEL, nowStr, '', delcomItems.length, 'OK', '']);
   } catch (e) {
-    logs.push([importId, 'Delcom', 'https://t.me/' + CONFIG.DELCOM_CHANNEL, nowStr, '', 0, 'ERROR', String(e)]);
+    failedSources.push('delcom');
+    const prev = existingBySource['delcom'] || [];
+    allProducts.push.apply(allProducts, prev);
+    logs.push([importId, 'Delcom', 'https://t.me/' + CONFIG.DELCOM_CHANNEL, nowStr, '', prev.length, 'ERROR', String(e)]);
   }
 
   // 2) Age Computers (Google Drive Excel + @agecomputer Telegram)
@@ -225,7 +267,10 @@ function syncAllSources() {
     allProducts.push.apply(allProducts, ageRes.items);
     logs.push([importId, 'Age Computers', ageRes.sourceLabel, nowStr, '', ageRes.items.length, 'OK', '']);
   } catch (e) {
-    logs.push([importId, 'Age Computers', 'Price of Age Computers.xlsx', nowStr, '', 0, 'ERROR', String(e)]);
+    failedSources.push('age computers');
+    const prev = existingBySource['age computers'] || [];
+    allProducts.push.apply(allProducts, prev);
+    logs.push([importId, 'Age Computers', 'Price of Age Computers.xlsx', nowStr, '', prev.length, 'ERROR', String(e)]);
   }
 
   // 3) FortPro Gmail (USD + UZS CSV)
@@ -234,11 +279,13 @@ function syncAllSources() {
     allProducts.push.apply(allProducts, fpRes.items);
     logs.push([importId, 'FortPro', fpRes.sourceLabel, nowStr, '', fpRes.items.length, 'OK', '']);
   } catch (e) {
-    logs.push([importId, 'FortPro', 'Gmail: Остатки FortPro', nowStr, '', 0, 'ERROR', String(e)]);
+    failedSources.push('fortpro');
+    const prev = existingBySource['fortpro'] || [];
+    allProducts.push.apply(allProducts, prev);
+    logs.push([importId, 'FortPro', 'Gmail: Остатки FortPro', nowStr, '', prev.length, 'ERROR', String(e)]);
   }
 
-  // Write Products sheet (preserving row 1 header)
-  const prodSheet = ss.getSheetByName(CONFIG.SHEET_PRODUCTS);
+  // Write Products sheet (preserving row 1 header and failed sources' prior rows)
   if (prodSheet && allProducts.length > 0) {
     const neededRows = allProducts.length + 1;
     if (prodSheet.getMaxRows() < neededRows) {
@@ -258,13 +305,11 @@ function syncAllSources() {
     logSheet.getRange(startRow, 1, logs.length, 8).setValues(logs);
   }
 
-  // Bust search cache
-  try {
-    CacheService.getScriptCache().remove('PRODUCTS_INDEX_V1');
-  } catch (e) {}
+  // Bust search cache (legacy key + chunked V2 cache)
+  invalidateProductsCache_();
 
-  Logger.log('Sync complete: ' + allProducts.length + ' products.');
-  return { ok: true, total: allProducts.length, logs: logs };
+  Logger.log('Sync complete: ' + allProducts.length + ' products (failed sources: ' + failedSources.length + ').');
+  return { ok: failedSources.length < 3, total: allProducts.length, failed_sources: failedSources, logs: logs };
 }
 
 // --- 3A. Delcom Telegram Channel Parser ---
@@ -874,13 +919,15 @@ function searchProducts_(cleanedQuery, queryTokens, settings) {
     .map((b) => b.toLowerCase())
     .filter((b) => cleanedQuery.indexOf(b) !== -1 || queryTokens.indexOf(b.replace(/[^a-z0-9]/g, '')) !== -1);
 
+  const compiledMatchers = compileQueryMatchers_(queryTokens);
+
   const scored = [];
   for (let i = 0; i < products.length; i++) {
     const p = products[i];
     if (p.status && p.status !== 'ACTIVE') continue;
     if (!p.price || p.price <= 0) continue;
 
-    const score = scoreProduct_(p, queryTokens, compactQuery, requestedBrands);
+    const score = scoreProduct_(p, queryTokens, compactQuery, requestedBrands, compiledMatchers);
     if (score >= settings.minScore) {
       const supPrio = priorities[(p.source || '').toLowerCase()] || 5;
       scored.push({
@@ -919,25 +966,44 @@ function searchProducts_(cleanedQuery, queryTokens, settings) {
   return unique;
 }
 
-function tokenMatchesHaystack_(tok, haystack, compactHay) {
-  if (/\d/.test(tok)) {
+function compileQueryMatchers_(queryTokens) {
+  return queryTokens.map((tok) => {
+    const hasDigit = /\d/.test(tok);
+    const weight = hasDigit ? 2.5 : (tok.length >= 4 ? 1.5 : 1.0);
+    if (!hasDigit) {
+      return { tok: tok, hasDigit: false, weight: weight, regex: null, compactRegex: null };
+    }
     // Prevent partial digit matches like "m60" inside "m607" or "5060" inside "50600"
     const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const prefix = /^\d/.test(tok) ? '(?:^|[^0-9])' : '(?:^|[^a-zа-яё0-9])';
     const suffix = /\d$/.test(tok) ? '(?:$|[^0-9])' : '(?:$|[^a-zа-яё0-9])';
-    if (new RegExp(prefix + esc + suffix, 'i').test(haystack)) return true;
+    const regex = new RegExp(prefix + esc + suffix, 'i');
     const cleanTok = tok.replace(/[^a-z0-9а-яё]/gi, '');
+    let compactRegex = null;
     if (cleanTok.length >= 4) {
       const escC = cleanTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const sufC = /\d$/.test(cleanTok) ? '(?:$|[^0-9])' : '';
-      if (new RegExp(escC + sufC, 'i').test(compactHay)) return true;
+      compactRegex = new RegExp(escC + sufC, 'i');
     }
-    return false;
-  }
-  return haystack.indexOf(tok) !== -1;
+    return { tok: tok, hasDigit: true, weight: weight, regex: regex, compactRegex: compactRegex };
+  });
 }
 
-function scoreProduct_(product, queryTokens, compactQuery, requestedBrands) {
+function matcherMatchesHaystack_(matcher, haystack, compactHay) {
+  if (matcher.hasDigit) {
+    if (matcher.regex && matcher.regex.test(haystack)) return true;
+    if (matcher.compactRegex && matcher.compactRegex.test(compactHay)) return true;
+    return false;
+  }
+  return haystack.indexOf(matcher.tok) !== -1;
+}
+
+function tokenMatchesHaystack_(tok, haystack, compactHay) {
+  const m = compileQueryMatchers_([tok])[0];
+  return matcherMatchesHaystack_(m, haystack, compactHay);
+}
+
+function scoreProduct_(product, queryTokens, compactQuery, requestedBrands, compiledMatchers) {
   const haystack = product.searchText;
   const compactHay = product.compactText;
 
@@ -946,20 +1012,24 @@ function scoreProduct_(product, queryTokens, compactQuery, requestedBrands) {
     return 1.0;
   }
 
+  const matchers = compiledMatchers || compileQueryMatchers_(queryTokens);
   let matchedWeight = 0;
   let totalWeight = 0;
+  let hasNumericTokens = false;
+  let anyNumericMatched = false;
 
-  for (let i = 0; i < queryTokens.length; i++) {
-    const tok = queryTokens[i];
-    const weight = /\d/.test(tok) ? 2.5 : (tok.length >= 4 ? 1.5 : 1.0);
-    totalWeight += weight;
+  for (let i = 0; i < matchers.length; i++) {
+    const m = matchers[i];
+    totalWeight += m.weight;
+    if (m.hasDigit) hasNumericTokens = true;
 
-    if (tokenMatchesHaystack_(tok, haystack, compactHay)) {
-      matchedWeight += weight;
+    if (matcherMatchesHaystack_(m, haystack, compactHay)) {
+      matchedWeight += m.weight;
+      if (m.hasDigit) anyNumericMatched = true;
     } else {
-      const syns = HARDWARE_SYNONYMS[tok];
+      const syns = HARDWARE_SYNONYMS[m.tok];
       if (syns && syns.some((s) => haystack.indexOf(s) !== -1)) {
-        matchedWeight += weight * 0.85;
+        matchedWeight += m.weight * 0.85;
       }
     }
   }
@@ -981,12 +1051,8 @@ function scoreProduct_(product, queryTokens, compactQuery, requestedBrands) {
   }
 
   // Penalize if query has numeric model token(s) and NONE of them matched cleanly
-  const numericTokens = queryTokens.filter((t) => /\d/.test(t));
-  if (numericTokens.length > 0) {
-    const anyNumericMatched = numericTokens.some((t) => tokenMatchesHaystack_(t, haystack, compactHay));
-    if (!anyNumericMatched) {
-      score *= 0.3;
-    }
+  if (hasNumericTokens && !anyNumericMatched) {
+    score *= 0.3;
   }
 
   return score;
@@ -1014,22 +1080,26 @@ function formatCustomerReply_(matches, settings) {
 }
 
 function formatFinalPrice_(basePrice, currency, settings) {
-  const multiplier = 1 + (settings.markupPercent / 100);
+  const markup = Number(settings.markupPercent);
+  const safeMarkup = isNaN(markup) || markup < 0 ? 0 : Math.min(markup, 300);
+  const safeUsdRate = Number(settings.usdRate) > 1000 ? Number(settings.usdRate) : 12900;
+  const multiplier = 1 + (safeMarkup / 100);
   const cur = String(currency || 'USD').toUpperCase();
   const mode = String(settings.currencyDisplay || 'Ikkalasi').toLowerCase();
 
   if (cur === 'UZS') {
-    const finalUzs = roundToThousand_(basePrice * multiplier);
-    const approxUsd = Math.ceil(finalUzs / settings.usdRate);
+    const rawUzs = Math.round(basePrice * multiplier * 1e6) / 1e6;
+    const finalUzs = roundToThousand_(rawUzs);
+    const approxUsd = Math.ceil(Math.round((finalUzs / safeUsdRate) * 1e6) / 1e6);
     if (mode === 'usd') return '$' + formatInt_(approxUsd);
     if (mode === 'uzs') return formatInt_(finalUzs) + " so'm";
     return formatInt_(finalUzs) + " so'm (≈ $" + formatInt_(approxUsd) + ')';
   }
 
-  // USD base
-  const rawUsd = basePrice * multiplier;
-  const finalUsd = rawUsd < 20 ? Math.ceil(rawUsd * 2) / 2 : Math.ceil(rawUsd);
-  const finalUzs = roundToThousand_(finalUsd * settings.usdRate);
+  // USD base (guard against IEEE-754 drift like 110 * 1.1 === 121.00000000000001)
+  const rawUsd = Math.round(basePrice * multiplier * 1e6) / 1e6;
+  const finalUsd = rawUsd < 20 ? Math.ceil(Math.round(rawUsd * 2 * 1e6) / 1e6) / 2 : Math.ceil(rawUsd);
+  const finalUzs = roundToThousand_(finalUsd * safeUsdRate);
 
   const usdLabel = '$' + (Number.isInteger(finalUsd) ? formatInt_(finalUsd) : finalUsd.toFixed(1));
   if (mode === 'usd') return usdLabel;
@@ -1037,7 +1107,77 @@ function formatFinalPrice_(basePrice, currency, settings) {
   return usdLabel + ' (≈ ' + formatInt_(finalUzs) + " so'm)";
 }
 
+const CACHE_KEY_META = 'PRODUCTS_INDEX_V2_META';
+const CACHE_KEY_PREFIX = 'PRODUCTS_INDEX_V2_C_';
+const CACHE_CHUNK_LIMIT = 85000;
+
+function invalidateProductsCache_() {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (!cache) return;
+    const keysToRemove = ['PRODUCTS_INDEX_V1', CACHE_KEY_META];
+    if (typeof cache.get === 'function') {
+      const metaRaw = cache.get(CACHE_KEY_META);
+      if (metaRaw) {
+        const meta = JSON.parse(metaRaw);
+        const n = Math.min(Number(meta && meta.chunks) || 0, 50);
+        for (let i = 0; i < n; i++) {
+          keysToRemove.push(CACHE_KEY_PREFIX + i);
+        }
+      }
+    }
+    if (typeof cache.removeAll === 'function') {
+      cache.removeAll(keysToRemove);
+    } else if (typeof cache.remove === 'function') {
+      keysToRemove.forEach((k) => cache.remove(k));
+    }
+  } catch (e) {}
+}
+
+function readProductsFromCache_() {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (!cache || typeof cache.get !== 'function') return null;
+    const metaRaw = cache.get(CACHE_KEY_META);
+    if (!metaRaw) return null;
+    const meta = JSON.parse(metaRaw);
+    const chunksCount = Number(meta && meta.chunks) || 0;
+    if (chunksCount <= 0 || chunksCount > 50) return null;
+    const parts = [];
+    for (let i = 0; i < chunksCount; i++) {
+      const part = cache.get(CACHE_KEY_PREFIX + i);
+      if (part === null || part === undefined) return null;
+      parts.push(part);
+    }
+    const parsed = JSON.parse(parts.join(''));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeProductsToCache_(list) {
+  try {
+    const cache = CacheService.getScriptCache();
+    if (!cache || typeof cache.put !== 'function') return;
+    const serialized = JSON.stringify(list);
+    const chunks = [];
+    for (let offset = 0; offset < serialized.length; offset += CACHE_CHUNK_LIMIT) {
+      chunks.push(serialized.slice(offset, offset + CACHE_CHUNK_LIMIT));
+    }
+    if (chunks.length === 0 || chunks.length > 50) return;
+    const ttl = CONFIG.CACHE_TTL_SECONDS || 300;
+    for (let i = 0; i < chunks.length; i++) {
+      cache.put(CACHE_KEY_PREFIX + i, chunks[i], ttl);
+    }
+    cache.put(CACHE_KEY_META, JSON.stringify({ chunks: chunks.length, count: list.length }), ttl);
+  } catch (e) {}
+}
+
 function loadProducts_() {
+  const cached = readProductsFromCache_();
+  if (cached) return cached;
+
   const ss = getSpreadsheet_();
   const sheet = ss.getSheetByName(CONFIG.SHEET_PRODUCTS);
   if (!sheet) return [];
@@ -1075,34 +1215,90 @@ function loadProducts_() {
       compactModel: (sku || model).toLowerCase().replace(/[^a-z0-9а-яё]/gi, ''),
     });
   }
+  writeProductsToCache_(list);
   return list;
 }
 
 // ============================================================================
-// 5. WEB APP ENDPOINTS (USERBOT API + TELEGRAM BUSINESS/BOT WEBHOOK)
+// 5. CHAT STATE & WEB APP ENDPOINTS (USERBOT API + TELEGRAM WEBHOOK)
 // ============================================================================
+
+function getDisabledChatsMap_() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty('DISABLED_CHATS_JSON');
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function isChatDisabled_(chatId) {
+  const key = String(chatId || '').trim();
+  if (!key) return false;
+  const map = getDisabledChatsMap_();
+  return Boolean(map[key]);
+}
+
+function setChatDisabled_(chatId, disabled) {
+  const key = String(chatId || '').trim();
+  if (!key) return false;
+  const props = PropertiesService.getScriptProperties();
+  const map = getDisabledChatsMap_();
+  if (disabled) {
+    map[key] = new Date().toISOString();
+  } else {
+    delete map[key];
+  }
+  props.setProperty('DISABLED_CHATS_JSON', JSON.stringify(map));
+  return true;
+}
+
+function listDisabledChats_() {
+  return Object.keys(getDisabledChatsMap_()).sort();
+}
+
+function isAdminChat_(chatId) {
+  const adminId = String(PropertiesService.getScriptProperties().getProperty('ADMIN_CHAT_ID') || '').trim();
+  if (!adminId) return false; // Fail-closed: require explicit ADMIN_CHAT_ID configuration
+  return timingSafeEqual_(String(chatId || '').trim(), adminId);
+}
+
+function verifyTelegramWebhookRequest_(e) {
+  const expected = String(PropertiesService.getScriptProperties().getProperty('TELEGRAM_WEBHOOK_SECRET') || '').trim();
+  if (!expected) return true; // Backward-compatible until webhook is registered via setupTelegramWebhookDialog
+  const params = (e && e.parameter) || {};
+  const provided = String(params.wh_secret || '').trim();
+  return timingSafeEqual_(provided, expected);
+}
 
 function doGet(e) {
   const params = (e && e.parameter) || {};
   const action = String(params.action || 'status').toLowerCase();
+  const secret = getOrCreateApiSecret_();
+  const isAuthenticated = Boolean(params.key) && timingSafeEqual_(params.key, secret);
 
   if (action === 'status') {
     const settings = getSettings_();
     const ss = getSpreadsheet_();
     const prodSheet = ss.getSheetByName(CONFIG.SHEET_PRODUCTS);
     const count = prodSheet ? Math.max(0, prodSheet.getLastRow() - 1) : 0;
-    return jsonResponse_({
+    const statusPayload = {
       ok: true,
       service: 'Delcom Price Agent',
       products_count: count,
       auto_reply_enabled: settings.autoReplyEnabled,
-      markup_percent: settings.markupPercent,
       usd_rate: settings.usdRate,
-    });
+    };
+    if (isAuthenticated) {
+      statusPayload.markup_percent = settings.markupPercent;
+      statusPayload.disabled_chats_count = listDisabledChats_().length;
+    }
+    return jsonResponse_(statusPayload);
   }
 
-  const secret = getOrCreateApiSecret_();
-  if (params.key !== secret) {
+  if (!isAuthenticated) {
     return jsonResponse_({ ok: false, error: 'Unauthorized' });
   }
 
@@ -1125,13 +1321,16 @@ function doPost(e) {
     const body = JSON.parse(raw);
 
     // A) JSON API request from Python Telethon Userbot
-    if (body && body.api_key) {
+    if (body && body.api_key !== undefined) {
       const secret = getOrCreateApiSecret_();
-      if (body.api_key !== secret) {
+      if (!timingSafeEqual_(body.api_key, secret)) {
         return jsonResponse_({ ok: false, error: 'Unauthorized' });
       }
       const action = String(body.action || 'search').toLowerCase();
       if (action === 'search') {
+        if (body.chat_id !== undefined && isChatDisabled_(body.chat_id)) {
+          return jsonResponse_({ ok: true, should_reply: false, reason: 'chat_disabled', matches_count: 0, reply: '' });
+        }
         return jsonResponse_(handlePriceQuery_(body.text || ''));
       }
       if (action === 'sync') {
@@ -1141,17 +1340,36 @@ function doPost(e) {
         setSettingValue_('Avto-javob holati', body.enabled ? 'ON' : 'OFF');
         return jsonResponse_({ ok: true, auto_reply_enabled: !!body.enabled });
       }
+      if (action === 'chat_state') {
+        const mode = String(body.mode || 'list').toLowerCase();
+        if (mode === 'disable' && body.chat_id !== undefined) {
+          setChatDisabled_(body.chat_id, true);
+        } else if (mode === 'enable' && body.chat_id !== undefined) {
+          setChatDisabled_(body.chat_id, false);
+        }
+        return jsonResponse_({
+          ok: true,
+          disabled_chats: listDisabledChats_(),
+          is_disabled: body.chat_id !== undefined ? isChatDisabled_(body.chat_id) : false,
+        });
+      }
       return jsonResponse_({ ok: false, error: 'Unknown action' });
     }
 
     // B) Telegram Business Bot Webhook (Personal account DMs on Telegram Premium!)
     if (body && body.business_message) {
+      if (!verifyTelegramWebhookRequest_(e)) {
+        return jsonResponse_({ ok: false, error: 'Unauthorized webhook' });
+      }
       handleTelegramBusinessMessage_(body.business_message);
       return jsonResponse_({ ok: true });
     }
 
     // C) Standard Telegram Bot Webhook
     if (body && body.message) {
+      if (!verifyTelegramWebhookRequest_(e)) {
+        return jsonResponse_({ ok: false, error: 'Unauthorized webhook' });
+      }
       handleTelegramStandardMessage_(body.message);
       return jsonResponse_({ ok: true });
     }
@@ -1165,10 +1383,16 @@ function doPost(e) {
 
 function handleTelegramBusinessMessage_(msg) {
   if (!msg || !msg.text || !msg.chat || !msg.business_connection_id) return;
-  // Ignore outgoing messages sent by the account owner themselves
+  // Ignore bot messages and messages sent by a business bot or the account owner themselves
+  if (msg.sender_business_bot) return;
+  if (msg.from && msg.from.is_bot) return;
   const ownerId = PropertiesService.getScriptProperties().getProperty('OWNER_TELEGRAM_ID');
   if (ownerId && msg.from && String(msg.from.id) === String(ownerId)) return;
-  if (msg.from && msg.from.is_bot) return;
+  // In Telegram Business 1:1 DMs, incoming customer messages have from.id === chat.id;
+  // outgoing messages from the account owner have from.id !== chat.id.
+  if (msg.from && msg.chat && String(msg.from.id) !== String(msg.chat.id)) return;
+  // Respect per-chat pause state
+  if (isChatDisabled_(msg.chat.id)) return;
 
   const result = handlePriceQuery_(msg.text);
   if (result.should_reply && result.reply) {
@@ -1178,6 +1402,7 @@ function handleTelegramBusinessMessage_(msg) {
 
 function handleTelegramStandardMessage_(msg) {
   if (!msg || !msg.text || !msg.chat) return;
+  if (msg.from && msg.from.is_bot) return;
   const chatId = msg.chat.id;
   const text = msg.text.trim();
 
@@ -1191,22 +1416,47 @@ function handleTelegramStandardMessage_(msg) {
   }
 
   if (text === '/sync') {
-    const adminId = PropertiesService.getScriptProperties().getProperty('ADMIN_CHAT_ID');
-    if (!adminId || String(chatId) === String(adminId)) {
-      sendTelegramMessage_(chatId, '🔄 Bazalar yangilanmoqda...');
-      const res = syncAllSources();
-      sendTelegramMessage_(chatId, '✅ Yangilandi! Jami mahsulotlar: ' + res.total);
+    if (!isAdminChat_(chatId)) {
+      sendTelegramMessage_(chatId, '⛔ Bu buyruq faqat admin uchun ruxsat etilgan.');
+      return;
     }
+    sendTelegramMessage_(chatId, '🔄 Bazalar yangilanmoqda...');
+    const res = syncAllSources();
+    sendTelegramMessage_(chatId, '✅ Yangilandi! Jami mahsulotlar: ' + res.total);
     return;
   }
 
   const ustamaMatch = text.match(/^\/ustama\s+(\d+(?:[.,]\d+)?)$/);
   if (ustamaMatch) {
-    const adminId = PropertiesService.getScriptProperties().getProperty('ADMIN_CHAT_ID');
-    if (!adminId || String(chatId) === String(adminId)) {
-      setSettingValue_('Ustama (%)', ustamaMatch[1]);
-      sendTelegramMessage_(chatId, '✅ Yangi ustama saqlandi: ' + ustamaMatch[1] + '%');
+    if (!isAdminChat_(chatId)) {
+      sendTelegramMessage_(chatId, '⛔ Bu buyruq faqat admin uchun ruxsat etilgan.');
+      return;
     }
+    const parsedPct = parseFloat(ustamaMatch[1].replace(',', '.'));
+    if (isNaN(parsedPct) || parsedPct < 0 || parsedPct > 300) {
+      sendTelegramMessage_(chatId, '⚠️ Ustama qiymati 0 dan 300 gacha bo\'lishi kerak.');
+      return;
+    }
+    setSettingValue_('Ustama (%)', String(parsedPct));
+    sendTelegramMessage_(chatId, '✅ Yangi ustama saqlandi: ' + parsedPct + '%');
+    return;
+  }
+
+  const chatToggleMatch = text.match(/^\/(chat_off|chat_on)\s+(-?\d+)$/);
+  if (chatToggleMatch) {
+    if (!isAdminChat_(chatId)) {
+      sendTelegramMessage_(chatId, '⛔ Bu buyruq faqat admin uchun ruxsat etilgan.');
+      return;
+    }
+    const disable = chatToggleMatch[1] === 'chat_off';
+    const targetId = chatToggleMatch[2];
+    setChatDisabled_(targetId, disable);
+    sendTelegramMessage_(
+      chatId,
+      disable
+        ? '⏸️ Chat ' + targetId + ' uchun avto-javob to\'xtatildi.'
+        : '✅ Chat ' + targetId + ' uchun avto-javob qayta yoqildi.'
+    );
     return;
   }
 
@@ -1372,7 +1622,10 @@ function sanitizeProductTitle_(title) {
 
 function stripSupplierArtifacts_(title) {
   return sanitizeProductTitle_(title)
+    .replace(/https?:\/\/t\.me\/\S+/gi, '')
+    .replace(/@?(?:delcomuz|agecomputer)\b/gi, '')
     .replace(/\b(delcom|age\s*computers?|fort\s*pro|fortpro|buzzshop)\b/gi, '')
+    .replace(/(?:янгиюль|карасу|чилонзар)/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 }

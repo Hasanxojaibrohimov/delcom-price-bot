@@ -21,7 +21,7 @@ ENV BUILD_COMMIT_SHA=${RAILWAY_GIT_COMMIT_SHA}
 ENV BUILD_GIT_BRANCH=${RAILWAY_GIT_BRANCH}
 ENV BUILD_DEPLOYMENT_ID=${RAILWAY_DEPLOYMENT_ID}
 
-COPY smart_cache.py exporters.py ai_router.py pc_builder.py catalog.py delcom_sync.py bot.py miniapp_db.py miniapp_routes.py ./
+COPY smart_cache.py exporters.py ai_router.py antigravity_agent.py pc_builder.py catalog.py delcom_sync.py bot.py miniapp_db.py miniapp_routes.py ./
 COPY specs_extractor.py card_renderer.py product_cards_db.py image_finder.py zero_token_search.py tg_bot_api.py ./
 COPY v6 ./v6
 COPY web ./web

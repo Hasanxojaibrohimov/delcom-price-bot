@@ -1,0 +1,193 @@
+name: AIDelcom PR Quality Gate & Tests
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: aidelcom-pr-quality-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code-quality:
+    name: Code Quality & Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Python syntax compilation check
+        run: |
+          python -m py_compile \
+            antigravity_agent.py \
+            ai_router.py \
+            bot.py \
+            catalog.py \
+            delcom_sync.py \
+            miniapp_routes.py \
+            tg_bot_api.py \
+            userbot/main.py \
+            v6/ai_switch.py \
+            v6/chat_controls.py \
+            v6/engine.py
+
+      - name: Ruff static quality check (critical errors & unused imports)
+        run: |
+          pip install --quiet ruff
+          ruff check --select E9,F63,F7,F82,F401 \
+            antigravity_agent.py \
+            userbot/main.py \
+            tests/test_userbot_and_workflow.py \
+            tests/test_antigravity_agent.py
+
+      - name: Apps Script syntax & manifest validation
+        run: |
+          node -e "
+            const fs = require('fs');
+            const vm = require('vm');
+            new vm.Script(fs.readFileSync('apps_script/Code.gs', 'utf8'), { filename: 'apps_script/Code.gs' });
+            const manifest = JSON.parse(fs.readFileSync('apps_script/appsscript.json', 'utf8'));
+            if (!manifest.timeZone || !Array.isArray(manifest.oauthScopes)) {
+              throw new Error('Invalid appsscript.json manifest');
+            }
+            console.log('Apps Script syntax & manifest valid (' + manifest.oauthScopes.length + ' OAuth scopes).');
+          "
+
+  apps-script-tests:
+    name: Apps Script Unit Tests (Node.js)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      summary: ${{ steps.run_js.outputs.summary }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run offline Apps Script test suite
+        id: run_js
+        run: |
+          set -o pipefail
+          node tests/test_apps_script_unit.js | tee apps_script_test.log
+          SUMMARY=$(grep -E "Apps Script Unit Suite Result:" apps_script_test.log || echo "Completed")
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+
+  python-tests:
+    name: Python Automated Tests (pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      summary: ${{ steps.run_py.outputs.summary }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt pytest
+
+      - name: Run automated test suites
+        id: run_py
+        env:
+          TG_API_ID: '12345'
+          TG_API_HASH: 'test'
+          TG_SESSION: ''
+          AUTO_REPLY_ENABLED: '1'
+        run: |
+          set -o pipefail
+          python -m pytest -q tests -k 'not test_excel_deliverables' | tee pytest_output.log
+          SUMMARY=$(tail -n 1 pytest_output.log | tr -d '\r')
+          echo "summary=${SUMMARY}" >> "$GITHUB_OUTPUT"
+
+  pr-comment-report:
+    name: Publish Results to PR Comment
+    if: always() && github.event_name == 'pull_request'
+    needs: [code-quality, apps-script-tests, python-tests]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Post or update PR quality report
+        uses: actions/github-script@v7
+        env:
+          QUALITY_RESULT: ${{ needs.code-quality.result }}
+          JS_RESULT: ${{ needs.apps-script-tests.result }}
+          JS_SUMMARY: ${{ needs.apps-script-tests.outputs.summary }}
+          PY_RESULT: ${{ needs.python-tests.result }}
+          PY_SUMMARY: ${{ needs.python-tests.outputs.summary }}
+        with:
+          script: |
+            const marker = '<!-- aidelcom-pr-quality-report -->';
+            const badge = (res) => {
+              if (res === 'success') return '✅ Passed';
+              if (res === 'failure') return '❌ Failed';
+              if (res === 'skipped') return '⏭️ Skipped';
+              return `⚠️ ${res}`;
+            };
+
+            const qRes = process.env.QUALITY_RESULT || 'unknown';
+            const jsRes = process.env.JS_RESULT || 'unknown';
+            const pyRes = process.env.PY_RESULT || 'unknown';
+            const jsSum = process.env.JS_SUMMARY || 'N/A';
+            const pySum = process.env.PY_SUMMARY || 'N/A';
+            const allOk = qRes === 'success' && jsRes === 'success' && pyRes === 'success';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const shortSha = (context.payload.pull_request?.head?.sha || context.sha).slice(0, 7);
+
+            const body = [
+              marker,
+              `## ${allOk ? '✅' : '❌'} AIDelcom CI — Kod Sifati va Test Natijalari`,
+              '',
+              `**Commit:** \`${shortSha}\` | **Workflow:** [Actions Run #${context.runNumber}](${runUrl})`,
+              '',
+              '| Tekshiruv (Check) | Holat | Natija / Tafsilot |',
+              '| --- | --- | --- |',
+              `| Code Quality (\`py_compile\`, \`ruff\`, \`Code.gs\`) | ${badge(qRes)} | Python & Apps Script static checks |`,
+              `| Apps Script Unit Tests (\`Node.js\`) | ${badge(jsRes)} | \`${jsSum}\` |`,
+              `| Python Regression & AI Agent Tests (\`pytest\`) | ${badge(pyRes)} | \`${pySum}\` |`,
+              '',
+              '_Avtomatik hisobot: har bir pushda yangilanadi._',
+            ].join('\n');
+
+            const prNumber = context.issue.number;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              per_page: 50,
+            });
+
+            const existing = comments.find((c) => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: prNumber,
+                body,
+              });
+            }
