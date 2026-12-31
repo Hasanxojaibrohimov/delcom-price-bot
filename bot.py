@@ -42,7 +42,7 @@ from telethon.sessions import StringSession
 from ai_router import SmartModelRouter
 from antigravity_agent import AntigravityPriceAgent
 from v6.ai_switch import local_only
-from card_renderer import stamp_price_on_existing_card
+from card_renderer import stamp_price_on_existing_card, render_live_product_card
 from catalog import (
     CatalogStore,
     Product,
@@ -540,40 +540,23 @@ async def send_telethon_product_card(
             _remember_saved_bot_msg(sent_txt)
         return False
 
-    if include_price_in_image:
-        live_uzs = zero_search.get_live_price_uzs(product)
-        priced_bytes = await asyncio.to_thread(stamp_price_on_existing_card, card_path, live_uzs)
+    fresh = cards_db.get_by_id(pid) or product
+    try:
+        priced_bytes = await asyncio.to_thread(
+            render_live_product_card, fresh, int(fresh.get("price_uzs") or 0)
+        )
         bio = io.BytesIO(priced_bytes)
-        bio.name = f"{pid}_priced.jpg"
+        bio.name = f"{pid}_live.jpg"
         sent_pr = await client.send_file(chat_id, bio, caption=caption, reply_to=reply_to)
         if remember_saved:
             _remember_saved_bot_msg(sent_pr)
         return True
-
-    cache_peer = str(product.get("telethon_cache_peer") or "").strip()
-    cache_mid = product.get("telethon_cache_msg_id")
-    if cache_peer and cache_mid:
-        try:
-            peer_arg: Any = int(cache_peer) if cache_peer.lstrip("-").isdigit() else cache_peer
-            cached_msg = await client.get_messages(peer_arg, ids=int(cache_mid))
-            if cached_msg and getattr(cached_msg, "media", None):
-                sent_c = await client.send_file(chat_id, cached_msg.media, caption=caption, reply_to=reply_to)
-                if remember_saved:
-                    _remember_saved_bot_msg(sent_c)
-                cards_db.record_file_id_hit(bytes_saved=int(product.get("card_size_bytes") or 75000))
-                return True
-        except Exception as exc:
-            logger.debug("Telethon media cache refresh needed for %s: %s", pid, exc)
-
-    sent = await client.send_file(chat_id, card_path, caption=caption, reply_to=reply_to)
-    if remember_saved:
-        _remember_saved_bot_msg(sent)
-    try:
-        packed = tg_utils.pack_bot_file_id(sent.media) if getattr(sent, "media", None) else ""
-        cards_db.save_telethon_cache(pid, packed or "", str(chat_id), int(sent.id))
     except Exception as exc:
-        logger.debug("Failed saving telethon file_id cache for %s: %s", pid, exc)
-    return True
+        logger.warning("Live card unavailable for %s: %s", pid, exc)
+        sent_txt = await client.send_message(chat_id, caption, reply_to=reply_to)
+        if remember_saved:
+            _remember_saved_bot_msg(sent_txt)
+        return False
 
 
 def _serialize_products(items: List[Product]) -> List[Dict[str, Any]]:
@@ -2948,7 +2931,16 @@ async def main() -> None:
 
         if zt.mode == "kit_album" and zt.album_products:
             last_bot_reply[chat_id] = time.time()
-            files_to_send = [p["card_path"] for p in zt.album_products if p.get("card_path") and os.path.exists(p["card_path"])][:10]
+            files_to_send = []
+            for p in zt.album_products[:10]:
+                fresh = cards_db.get_by_id(p["product_id"]) or p
+                try:
+                    data = await asyncio.to_thread(render_live_product_card, fresh, int(fresh.get("price_uzs") or 0))
+                    stream = io.BytesIO(data)
+                    stream.name = f"{p['product_id']}_live.jpg"
+                    files_to_send.append(stream)
+                except Exception as exc:
+                    logger.warning("Album card unavailable: %s", exc)
             if files_to_send:
                 try:
                     if is_saved_messages:
