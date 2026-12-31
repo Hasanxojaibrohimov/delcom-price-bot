@@ -519,27 +519,68 @@ def _is_heartfelt_blessing_message(text: str) -> bool:
     return len(_WISH_THEME_RE.findall(text)) >= 2
 
 
-def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
-    """
-    Detect standalone holiday greetings & heartfelt wishes (New Year, Eid, Juma, Navruz,
-    March 8, general) in Uzbek (Latin/Cyrillic), Russian, and English and return
-    (holiday_key, reply_text). Matches reply richness/length to short vs long poetic wishes.
-    Returns None if the message also asks for hardware prices/models so real inquiries are never hijacked.
-    """
-    text = str(raw_text or "").strip()
-    if not text or len(text) < 4 or len(text) > 4000 or text.startswith("."):
-        return None
+_HOLIDAY_NEW_YEAR_EMOJIS = ("🎄", "🎅", "🤶", "☃", "⛄", "🎆", "🎇", "🥂", "🍾")
+_HOLIDAY_EID_EMOJIS = ("🕌", "☪", "🕋")
+_HOLIDAY_PARTY_EMOJIS = ("🎉", "🎊", "🥳")
+_HOLIDAY_EXTRA_FESTIVE_EMOJIS = ("✨", "🎁", "❄", "🌟", "⭐", "🌸", "💐", "🌷", "🌙")
+_ALL_FESTIVE_EMOJIS = (
+    _HOLIDAY_NEW_YEAR_EMOJIS
+    + _HOLIDAY_EID_EMOJIS
+    + _HOLIDAY_PARTY_EMOJIS
+    + _HOLIDAY_EXTRA_FESTIVE_EMOJIS
+)
 
-    # Never intercept real hardware/price/PC build inquiries that also begin with a greeting
-    if PRICE_INTENT_RE.search(text) or HOLIDAY_HARDWARE_GUARD_RE.search(text):
-        return None
+_MEDIA_NEW_YEAR_RE = re.compile(
+    r"\b(new\s*year|yangi\s*yil|nov[yi]+(?:m|y|j)?\s*god\w*|s\s*novym|s\s*nastup\w*|"
+    r"xmas|christmas|santa|ded\s*moroz|qor\s*bobo|yolka|elka|rozhdestv\w*|"
+    r"новый\s*год|новым\s*годом|наступающим|рождеств\w*|дед\s*мороз|ёлка|елка|янги\s*йил)\b",
+    re.I,
+)
+_MEDIA_EID_RE = re.compile(
+    r"\b(hayit|ramazon|ramadan|qurbon|kurban|eid|uraza|ҳайит|рамазон|қурбон|курбан|ураза)\b",
+    re.I,
+)
+_MEDIA_JUMA_RE = re.compile(r"\b(juma|жума)\b", re.I)
+_MEDIA_NAVROZ_RE = re.compile(r"\b(navro['’`]?z|navruz|nowruz|наврўз|навруз)\b", re.I)
+_MEDIA_MARCH8_RE = re.compile(
+    r"\b(8\s*mart\w*|march\s*8|8\s*march|womens?\s*day|8\s*март\w*)\b",
+    re.I,
+)
+_MEDIA_GENERAL_RE = re.compile(
+    r"\b(bayram\w*|tabrik\w*|muborak|ayyom\w*|prazdnik\w*|pozdrav\w*|holiday\w*|greeting\w*|congrat\w*|"
+    r"байрам\w*|табрик\w*|муборак|праздник\w*|поздрав\w*)\b",
+    re.I,
+)
+_MEDIA_RU_HINT_RE = re.compile(
+    r"(nov[yi]+|nastup|moroz|yolka|elka|rozhdestv|prazdnik|pozdrav|mart[ae]|"
+    r"нов|наступ|праздник|поздрав|рождеств|март)",
+    re.I,
+)
+_MEDIA_EN_HINT_RE = re.compile(
+    r"\b(new\s*year|xmas|christmas|santa|eid|navruz|womens?\s*day|holiday\w*|greeting\w*|congrat\w*)\b",
+    re.I,
+)
 
-    lang = _detect_holiday_lang(text)
-    is_long = _is_long_heartfelt_wish(text)
 
-    if HOLIDAY_NEW_YEAR_RE.search(text):
+def _normalize_media_token(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\.(?:webp|tgs|webm|gif|mp4|mov|jpg|jpeg|png)$", "", s, flags=re.I)
+    s = re.sub(r"([a-zа-яё])([A-ZА-ЯЁ])", r"\1 \2", s)
+    s = re.sub(r"([a-zA-Zа-яА-ЯёЁ])(\d)", r"\1 \2", s)
+    s = re.sub(r"(\d)([a-zA-Zа-яА-ЯёЁ])", r"\1 \2", s)
+    s = re.sub(r"[_\-./]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _holiday_reply_for_key(key: str, lang: str = "uz", is_long: bool = False) -> str:
+    """Return the localized short or long reply for a canonical holiday key."""
+    if lang not in ("uz", "ru", "en"):
+        lang = "uz"
+    if key == "new_year":
         if is_long:
-            replies = {
+            return {
                 "uz": (
                     "Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎄✨\n\n"
                     "Sizni va barcha yaqinlaringizni ham Yangi yil bilan chin qalbimizdan tabriklaymiz! 🎉\n\n"
@@ -564,27 +605,24 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
                     "and great achievements in everything you do!\n\n"
                     "Warmest wishes for a bright and prosperous year ahead! ✨🤝"
                 ),
-            }
-        else:
-            replies = {
-                "uz": (
-                    "Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\n"
-                    "Yangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!"
-                ),
-                "ru": (
-                    "Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\n"
-                    "Желаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!"
-                ),
-                "en": (
-                    "Thank you! Wishing you a very Happy New Year! 🎉✨\n"
-                    "May the new year bring you health, happiness, and great success!"
-                ),
-            }
-        return ("new_year", replies[lang])
-
-    if HOLIDAY_EID_RE.search(text):
+            }[lang]
+        return {
+            "uz": (
+                "Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\n"
+                "Yangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\n"
+                "Желаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!"
+            ),
+            "en": (
+                "Thank you! Wishing you a very Happy New Year! 🎉✨\n"
+                "May the new year bring you health, happiness, and great success!"
+            ),
+        }[lang]
+    if key == "eid":
         if is_long:
-            replies = {
+            return {
                 "uz": (
                     "Samimiy tilak va ezgu duolaringiz uchun katta rahmat! 🌙✨\n\n"
                     "Sizni va barcha oila a’zolaringizni ham muborak Hayit ayyomi bilan chin qalbimizdan tabriklaymiz!\n\n"
@@ -606,42 +644,36 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
                     "Wishing you and your loved ones warmth, harmony, and every success!\n\n"
                     "Warmest Eid greetings! ✨🤝"
                 ),
-            }
-        else:
-            replies = {
-                "uz": (
-                    "Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\n"
-                    "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
-                ),
-                "ru": (
-                    "Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\n"
-                    "Желаем мира, добра, крепкого здоровья и благополучия Вашему дому!"
-                ),
-                "en": (
-                    "Thank you! Eid Mubarak to you and your loved ones! 🌙✨\n"
-                    "Wishing you peace, health, and prosperity!"
-                ),
-            }
-        return ("eid", replies[lang])
-
-    if HOLIDAY_JUMA_RE.search(text):
+            }[lang]
+        return {
+            "uz": (
+                "Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\n"
+                "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\n"
+                "Желаем мира, добра, крепкого здоровья и благополучия Вашему дому!"
+            ),
+            "en": (
+                "Thank you! Eid Mubarak to you and your loved ones! 🌙✨\n"
+                "Wishing you peace, health, and prosperity!"
+            ),
+        }[lang]
+    if key == "juma":
         if is_long:
             return (
-                "juma",
                 "Chiroyli tilak va duolaringiz uchun katta rahmat! 🌙✨\n\n"
                 "Sizga va yaqinlaringizga ham ulug‘ Juma ayyomi muborak bo‘lsin!\n\n"
                 "Ushbu muborak kunda xonadoningizga tinchlik, qalbingizga xotirjamlik, rizqingizga baraka "
-                "va barcha ezgu ishlaringizda rivoj tilaymiz. Juma ayyomingiz xayrli va barakali o‘tsin! ✨🤝",
+                "va barcha ezgu ishlaringizda rivoj tilaymiz. Juma ayyomingiz xayrli va barakali o‘tsin! ✨🤝"
             )
         return (
-            "juma",
             "Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\n"
-            "Kuningiz xayrli va barakali o‘tsin!",
+            "Kuningiz xayrli va barakali o‘tsin!"
         )
-
-    if HOLIDAY_NAVROZ_RE.search(text):
+    if key == "navroz":
         if is_long:
-            replies = {
+            return {
                 "uz": (
                     "Samimiy va go‘zal tilaklaringiz uchun katta rahmat! 🌸✨\n\n"
                     "Sizni va yaqinlaringizni ham yangilanish va yasharish bayrami — Navro‘z ayyomi bilan chin qalbimizdan tabriklaymiz!\n\n"
@@ -662,27 +694,24 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
                     "May this season of renewal bring you good health, peace, warmth, and prosperity "
                     "throughout the year ahead! 🌸🤝"
                 ),
-            }
-        else:
-            replies = {
-                "uz": (
-                    "Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\n"
-                    "Bahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!"
-                ),
-                "ru": (
-                    "Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\n"
-                    "Желаем весеннего настроения, крепкого здоровья и благополучия!"
-                ),
-                "en": (
-                    "Thank you! Happy Navruz! 🌸✨\n"
-                    "Wishing you joy, health, and a wonderful spring season!"
-                ),
-            }
-        return ("navroz", replies[lang])
-
-    if HOLIDAY_MARCH8_RE.search(text):
+            }[lang]
+        return {
+            "uz": (
+                "Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\n"
+                "Bahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\n"
+                "Желаем весеннего настроения, крепкого здоровья и благополучия!"
+            ),
+            "en": (
+                "Thank you! Happy Navruz! 🌸✨\n"
+                "Wishing you joy, health, and a wonderful spring season!"
+            ),
+        }[lang]
+    if key == "march_8":
         if is_long:
-            replies = {
+            return {
                 "uz": (
                     "Chiroyli va samimiy tabrikingiz uchun katta rahmat! 💐✨\n\n"
                     "Sizni va yaqinlaringizni ham 8-mart bayrami bilan chin qalbimizdan muborakbod etamiz!\n\n"
@@ -702,67 +731,203 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
                     "Wishing you a truly wonderful International Women's Day!\n\n"
                     "May every day bring you joy, good health, inspiration, warmth, and success! 💐✨"
                 ),
-            }
-        else:
-            replies = {
-                "uz": (
-                    "Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\n"
-                    "Bahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!"
-                ),
-                "ru": (
-                    "Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\n"
-                    "Желаем весеннего настроения, счастья, здоровья и улыбок!"
-                ),
-                "en": (
-                    "Thank you! Happy International Women's Day! 💐✨\n"
-                    "Wishing you joy, health, and happiness!"
-                ),
-            }
-        return ("march_8", replies[lang])
+            }[lang]
+        return {
+            "uz": (
+                "Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\n"
+                "Bahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\n"
+                "Желаем весеннего настроения, счастья, здоровья и улыбок!"
+            ),
+            "en": (
+                "Thank you! Happy International Women's Day! 💐✨\n"
+                "Wishing you joy, health, and happiness!"
+            ),
+        }[lang]
+    # holiday_general
+    if is_long:
+        return {
+            "uz": (
+                "Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎉✨\n\n"
+                "Sizni va barcha yaqinlaringizni ham ushbu quvonchli bayram bilan chin qalbimizdan tabriklaymiz!\n\n"
+                "Xonadoningizga tinchlik, totuvlik, fayz-baraka va cheksiz quvonch tilaymiz. "
+                "Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobi hamda "
+                "ishlaringizda ulkan omad va muvaffaqiyatlar doimo hamroh bo‘lsin!\n\n"
+                "Bayramingiz muborak bo‘lsin! ✨🤝"
+            ),
+            "ru": (
+                "Огромное спасибо за такие тёплые и искренние пожелания! 🎉✨\n\n"
+                "От всей души поздравляем Вас и Ваших близких с праздником!\n\n"
+                "Пусть в Вашем доме всегда царят мир, уют, достаток и радость. "
+                "Желаем крепкого здоровья, семейного счастья, благополучия, вдохновения и больших успехов во всех делах!\n\n"
+                "С праздником! Пусть каждый день приносит добрые новости и удачу! ✨🤝"
+            ),
+            "en": (
+                "Thank you so much for your kind and heartfelt wishes! 🎉✨\n\n"
+                "Sending our warmest holiday greetings to you and your loved ones!\n\n"
+                "Wishing you strong health, happiness, peace, and prosperity, along with great success "
+                "in every endeavor ahead! ✨🤝"
+            ),
+        }[lang]
+    return {
+        "uz": (
+            "Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\n"
+            "Mustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!"
+        ),
+        "ru": (
+            "Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\n"
+            "Желаем крепкого здоровья, счастья и успехов во всех делах!"
+        ),
+        "en": (
+            "Thank you! Warmest holiday wishes to you as well! 🎉✨\n"
+            "Wishing you health, happiness, and continued success!"
+        ),
+    }[lang]
+
+
+def _match_holiday_emoji_only(text: str, *, allow_single_party: bool = False) -> Optional[Tuple[str, str]]:
+    """Detect standalone holiday emoji messages or sticker emojis without false positives."""
+    cleaned = re.sub(r"[\s\ufe0f\u200d!?.]+", "", str(text or ""))
+    if not cleaned:
+        return None
+    # Must contain no letters or digits (pure emoji/punctuation)
+    if re.search(r"[0-9a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", cleaned):
+        return None
+
+    if any(em in cleaned for em in _HOLIDAY_NEW_YEAR_EMOJIS):
+        return ("new_year", _holiday_reply_for_key("new_year", "uz", is_long=False))
+    if any(em in cleaned for em in _HOLIDAY_EID_EMOJIS):
+        return ("eid", _holiday_reply_for_key("eid", "uz", is_long=False))
+    if "🌙" in cleaned and any(em in cleaned for em in ("✨", "⭐", "🌟")):
+        return ("eid", _holiday_reply_for_key("eid", "uz", is_long=False))
+
+    party_hits = sum(cleaned.count(em) for em in _HOLIDAY_PARTY_EMOJIS)
+    extra_hits = sum(cleaned.count(em) for em in _HOLIDAY_EXTRA_FESTIVE_EMOJIS)
+    if allow_single_party and party_hits >= 1:
+        return ("holiday_general", _holiday_reply_for_key("holiday_general", "uz", is_long=False))
+    if party_hits >= 1 and (party_hits + extra_hits) >= 2:
+        return ("holiday_general", _holiday_reply_for_key("holiday_general", "uz", is_long=False))
+    return None
+
+
+def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
+    """
+    Detect standalone holiday greetings & heartfelt wishes (New Year, Eid, Juma, Navruz,
+    March 8, general, or festive emoji-only messages) in Uzbek (Latin/Cyrillic), Russian,
+    and English and return (holiday_key, reply_text). Matches reply richness/length to short
+    vs long poetic wishes.
+    Returns None if the message also asks for hardware prices/models so real inquiries are never hijacked.
+    """
+    text = str(raw_text or "").strip()
+    if not text or len(text) > 4000 or text.startswith("."):
+        return None
+
+    # Allow short standalone holiday emoji-only messages (e.g. "🎄", "🎄🎉✨", "🎅🥂")
+    emoji_hit = _match_holiday_emoji_only(text, allow_single_party=False)
+    if emoji_hit is not None:
+        return emoji_hit
+
+    if len(text) < 4:
+        return None
+
+    # Never intercept real hardware/price/PC build inquiries that also begin with a greeting
+    if PRICE_INTENT_RE.search(text) or HOLIDAY_HARDWARE_GUARD_RE.search(text):
+        return None
+
+    lang = _detect_holiday_lang(text)
+    is_long = _is_long_heartfelt_wish(text)
+
+    if HOLIDAY_NEW_YEAR_RE.search(text):
+        return ("new_year", _holiday_reply_for_key("new_year", lang, is_long=is_long))
+
+    if HOLIDAY_EID_RE.search(text):
+        return ("eid", _holiday_reply_for_key("eid", lang, is_long=is_long))
+
+    if HOLIDAY_JUMA_RE.search(text):
+        return ("juma", _holiday_reply_for_key("juma", lang, is_long=is_long))
+
+    if HOLIDAY_NAVROZ_RE.search(text):
+        return ("navroz", _holiday_reply_for_key("navroz", lang, is_long=is_long))
+
+    if HOLIDAY_MARCH8_RE.search(text):
+        return ("march_8", _holiday_reply_for_key("march_8", lang, is_long=is_long))
 
     if HOLIDAY_GENERAL_RE.search(text) or _is_heartfelt_blessing_message(text):
-        if is_long:
-            replies = {
-                "uz": (
-                    "Chiroyli va samimiy tilaklaringiz uchun katta rahmat! 🎉✨\n\n"
-                    "Sizni va barcha yaqinlaringizni ham ushbu quvonchli bayram bilan chin qalbimizdan tabriklaymiz!\n\n"
-                    "Xonadoningizga tinchlik, totuvlik, fayz-baraka va cheksiz quvonch tilaymiz. "
-                    "Mustahkam sog‘lik, oilaviy baxt-saodat, barcha ezgu orzu-niyatlaringizning ro‘yobi hamda "
-                    "ishlaringizda ulkan omad va muvaffaqiyatlar doimo hamroh bo‘lsin!\n\n"
-                    "Bayramingiz muborak bo‘lsin! ✨🤝"
-                ),
-                "ru": (
-                    "Огромное спасибо за такие тёплые и искренние пожелания! 🎉✨\n\n"
-                    "От всей души поздравляем Вас и Ваших близких с праздником!\n\n"
-                    "Пусть в Вашем доме всегда царят мир, уют, достаток и радость. "
-                    "Желаем крепкого здоровья, семейного счастья, благополучия, вдохновения и больших успехов во всех делах!\n\n"
-                    "С праздником! Пусть каждый день приносит добрые новости и удачу! ✨🤝"
-                ),
-                "en": (
-                    "Thank you so much for your kind and heartfelt wishes! 🎉✨\n\n"
-                    "Sending our warmest holiday greetings to you and your loved ones!\n\n"
-                    "Wishing you strong health, happiness, peace, and prosperity, along with great success "
-                    "in every endeavor ahead! ✨🤝"
-                ),
-            }
-        else:
-            replies = {
-                "uz": (
-                    "Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\n"
-                    "Mustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!"
-                ),
-                "ru": (
-                    "Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\n"
-                    "Желаем крепкого здоровья, счастья и успехов во всех делах!"
-                ),
-                "en": (
-                    "Thank you! Warmest holiday wishes to you as well! 🎉✨\n"
-                    "Wishing you health, happiness, and continued success!"
-                ),
-            }
-        return ("holiday_general", replies[lang])
+        return ("holiday_general", _holiday_reply_for_key("holiday_general", lang, is_long=is_long))
 
     return None
+
+
+def match_holiday_sticker_or_media(
+    *,
+    emoji: str = "",
+    set_name: str = "",
+    filename: str = "",
+    caption: str = "",
+    ocr_text: str = "",
+) -> Optional[Tuple[str, str]]:
+    """
+    Detect holiday greetings sent via photos (caption or OCR text on greeting cards),
+    Telegram stickers (emoji, sticker pack set_name, or OCR text on static WEBP stickers),
+    or holiday GIFs/videos (caption or filename).
+    Strictly yields to hardware/price queries whenever caption or OCR contains hardware signals.
+    """
+    cap = str(caption or "").strip()
+    ocr = str(ocr_text or "").strip()
+
+    # Never hijack hardware/price inquiries in caption or image OCR
+    if cap and (PRICE_INTENT_RE.search(cap) or HOLIDAY_HARDWARE_GUARD_RE.search(cap)):
+        return None
+    if ocr and (PRICE_INTENT_RE.search(ocr) or HOLIDAY_HARDWARE_GUARD_RE.search(ocr)):
+        return None
+
+    # 1) Captioned holiday greeting (preserves short vs long heartfelt wish tone!)
+    if cap:
+        cap_hit = match_holiday_greeting(cap)
+        if cap_hit is not None:
+            return cap_hit
+
+    # 2) OCR text extracted from greeting postcard photo or text sticker
+    if ocr:
+        ocr_hit = match_holiday_greeting(ocr)
+        if ocr_hit is not None:
+            return ocr_hit
+
+    # 3) Sticker pack set_name or media filename (e.g. "NewYear2027", "S_Novym_Godom", "yangi_yil_tabrik.mp4")
+    # Note: Telegram enforces ASCII-only sticker set short names, so packs like "NewYear2027"
+    # are widely used by Uzbek customers and default to Uzbek unless Russian translit/Cyrillic is present.
+    meta_text = " ".join(
+        p for p in (_normalize_media_token(set_name), _normalize_media_token(filename)) if p
+    ).strip()
+    meta_lang = "uz"
+    if meta_text:
+        if _MEDIA_RU_HINT_RE.search(meta_text) and not _UZ_CYR_HINT_RE.search(meta_text):
+            meta_lang = "ru"
+
+        if _MEDIA_NEW_YEAR_RE.search(meta_text):
+            return ("new_year", _holiday_reply_for_key("new_year", meta_lang, is_long=False))
+        if _MEDIA_EID_RE.search(meta_text):
+            return ("eid", _holiday_reply_for_key("eid", meta_lang, is_long=False))
+        if _MEDIA_JUMA_RE.search(meta_text):
+            return ("juma", _holiday_reply_for_key("juma", meta_lang, is_long=False))
+        if _MEDIA_NAVROZ_RE.search(meta_text):
+            return ("navroz", _holiday_reply_for_key("navroz", meta_lang, is_long=False))
+        if _MEDIA_MARCH8_RE.search(meta_text):
+            return ("march_8", _holiday_reply_for_key("march_8", meta_lang, is_long=False))
+        if _MEDIA_GENERAL_RE.search(meta_text):
+            return ("holiday_general", _holiday_reply_for_key("holiday_general", meta_lang, is_long=False))
+
+    # 4) Telegram sticker emoji (e.g. 🎄, 🎅, 🎆, 🥂, 🎉, 🎊, 🥳, 🕌)
+    if emoji:
+        em_hit = _match_holiday_emoji_only(emoji, allow_single_party=True)
+        if em_hit is not None:
+            em_key, _ = em_hit
+            return (em_key, _holiday_reply_for_key(em_key, meta_lang, is_long=False))
+
+    return None
+
 
 
 def parse_number(val: object) -> float:

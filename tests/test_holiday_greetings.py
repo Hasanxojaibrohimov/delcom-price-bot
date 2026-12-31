@@ -2,15 +2,32 @@
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
-from catalog import CatalogStore, Product, match_holiday_greeting
+from PIL import Image
+
+from catalog import (
+    CatalogStore,
+    Product,
+    match_holiday_greeting,
+    match_holiday_sticker_or_media,
+)
 from product_cards_db import ProductCardsDB
 from tg_bot_api import TelegramBotAPIRunner
+from v6.engine import AIDelcomV6Engine
+from v6.smart_document import extract_holiday_ocr_text
 from zero_token_search import ZeroTokenSearchEngine
+
+
+def _make_image_bytes(fmt: str = "JPEG", mode: str = "RGB", color=(15, 25, 60)) -> bytes:
+    img = Image.new(mode, (240, 160), color=color)
+    buf = io.BytesIO()
+    img.save(buf, format=fmt)
+    return buf.getvalue()
 
 
 class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
@@ -147,6 +164,184 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         long_mixed_hw = long_uz + "\nMenga RTX 5060 va i5 12400F narxi kerak edi."
         self.assertIsNone(match_holiday_greeting(long_mixed_hw))
 
+    def test_emoji_sticker_and_media_metadata_matching(self) -> None:
+        # Standalone holiday emojis
+        self.assertEqual(match_holiday_greeting("🎄")[0], "new_year")
+        self.assertEqual(match_holiday_greeting("🎅🥂✨")[0], "new_year")
+        self.assertEqual(match_holiday_greeting("🕌")[0], "eid")
+        self.assertEqual(match_holiday_greeting("🎉🎊")[0], "holiday_general")
+        # Generic reaction emojis must NOT trigger false positives
+        for generic in ("👍", "❤️", "🔥", "😂", "🌙", "👌"):
+            self.assertIsNone(match_holiday_greeting(generic), f"False positive for: {generic}")
+
+        # Sticker pack & emoji cases
+        ny_uz = match_holiday_sticker_or_media(emoji="🎄", set_name="NewYear2027")
+        self.assertIsNotNone(ny_uz)
+        self.assertEqual(ny_uz[0], "new_year")
+        self.assertIn("Yangi yil bilan", ny_uz[1])
+
+        ny_ru = match_holiday_sticker_or_media(emoji="🎅", set_name="S_Novym_Godom_2027")
+        self.assertIsNotNone(ny_ru)
+        self.assertEqual(ny_ru[0], "new_year")
+        self.assertIn("с новым годом", ny_ru[1].lower())
+
+        eid_st = match_holiday_sticker_or_media(emoji="✨", set_name="RamazonHayitPack")
+        self.assertIsNotNone(eid_st)
+        self.assertEqual(eid_st[0], "eid")
+
+        gif_ny = match_holiday_sticker_or_media(filename="yangi_yil_tabrik_2027.mp4")
+        self.assertIsNotNone(gif_ny)
+        self.assertEqual(gif_ny[0], "new_year")
+
+        # Non-holiday sticker ignored
+        self.assertIsNone(match_holiday_sticker_or_media(emoji="👍", set_name="FunnyCats"))
+
+        # Hardware caption or OCR must NEVER match holiday
+        self.assertIsNone(
+            match_holiday_sticker_or_media(
+                caption="Yangi yilingiz bilan! RTX 5060 narxi qancha?",
+                filename="new_year_promo.jpg",
+            )
+        )
+        self.assertIsNone(
+            match_holiday_sticker_or_media(ocr_text="GIGABYTE H610M K DDR4 Motherboard")
+        )
+
+    def test_holiday_ocr_helper_handles_dark_jpg_and_transparent_webp(self) -> None:
+        dark_jpg = _make_image_bytes(fmt="JPEG", mode="RGB", color=(15, 25, 65))
+        webp_rgba = _make_image_bytes(fmt="WEBP", mode="RGBA", color=(0, 0, 0, 0))
+
+        with patch("pytesseract.image_to_string", return_value="С Новым 2027 годом!"):
+            txt_jpg = extract_holiday_ocr_text(dark_jpg, "postcard.jpg")
+            self.assertIn("С Новым 2027 годом!", txt_jpg)
+
+        with patch("pytesseract.image_to_string", return_value="Yangi yilingiz bilan!"):
+            txt_webp = extract_holiday_ocr_text(webp_rgba, "sticker.webp")
+            self.assertIn("Yangi yilingiz bilan!", txt_webp)
+
+    def test_v6_engine_process_document_bytes_handles_holiday_photos(self) -> None:
+        engine = AIDelcomV6Engine(self.store, data_dir=self.tmpdir.name)
+        card_jpg = _make_image_bytes(fmt="JPEG", mode="RGB", color=(15, 20, 50))
+
+        # 1) Captioned holiday photo -> immediate 0-token reply without calling Vision
+        with patch("v6.engine.extract_text_local", return_value={"ok": True, "ext": "jpg", "method": "local_ocr", "text": "", "lines": []}), patch(
+            "v6.engine.analyze_product_image_groq"
+        ) as mock_vis:
+            res_cap = engine.process_document_bytes(
+                "photo.jpg", card_jpg, session_id="dm:photo1", caption="Kirib kelayotgan Yangi yilingiz bilan! 🎄"
+            )
+        mock_vis.assert_not_called()
+        self.assertTrue(res_cap["ok"])
+        self.assertTrue(res_cap.get("is_holiday"))
+        self.assertIn("Yangi yil bilan", res_cap["reply"])
+
+        # 2) Captionless holiday postcard photo -> OCR reads text on image and replies in Russian
+        fake_card_ocr = {
+            "ok": True,
+            "ext": "jpg",
+            "method": "local_tesseract_ocr(eng+rus)",
+            "text": "С Новым 2027 годом!\nЖелаю здоровья, счастья и удачи!",
+            "lines": ["С Новым 2027 годом!", "Желаю здоровья, счастья и удачи!"],
+            "used_ai": False,
+        }
+        with patch("v6.engine.extract_text_local", return_value=fake_card_ocr), patch(
+            "v6.engine.analyze_product_image_groq"
+        ) as mock_vis2:
+            res_ocr = engine.process_document_bytes("photo.jpg", card_jpg, session_id="dm:photo2")
+        mock_vis2.assert_not_called()
+        self.assertTrue(res_ocr["ok"])
+        self.assertTrue(res_ocr.get("is_holiday"))
+        self.assertIn("с новым годом", res_ocr["reply"].lower())
+
+        # 3) Dark postcard where default OCR was empty -> fallback inverted holiday OCR catches it!
+        empty_ocr = {"ok": True, "ext": "jpg", "method": "local_ocr", "text": "", "lines": []}
+        with patch("v6.engine.extract_text_local", return_value=empty_ocr), patch(
+            "v6.engine.extract_holiday_ocr_text", return_value="Yangi yilingiz muborak bo'lsin!"
+        ), patch("v6.engine.analyze_product_image_groq") as mock_vis3:
+            res_dark = engine.process_document_bytes("photo.jpg", card_jpg, session_id="dm:photo3")
+        mock_vis3.assert_not_called()
+        self.assertTrue(res_dark["ok"])
+        self.assertTrue(res_dark.get("is_holiday"))
+        self.assertIn("Yangi yil bilan", res_dark["reply"])
+
+    async def test_bot_api_handles_holiday_stickers_and_captionless_photos(self) -> None:
+        runner = TelegramBotAPIRunner(
+            store=self.store,
+            storage=Mock(),
+            cards_db=self.cards_db,
+            search_engine=self.zero_search,
+        )
+        runner._api_call = AsyncMock()
+        runner._download_file_bytes = AsyncMock(return_value=_make_image_bytes(fmt="JPEG"))
+
+        # 1) Holiday sticker by emoji + set_name (no download needed!)
+        sticker_msg = {
+            "chat": {"id": 9901, "type": "private"},
+            "from": {"id": 9901, "is_bot": False},
+            "business_connection_id": "biz_st",
+            "sticker": {"emoji": "🎄", "set_name": "NewYear2027", "file_id": "st_1"},
+        }
+        await runner._handle_message(None, "tok", sticker_msg, is_business=True)
+        runner._download_file_bytes.assert_not_awaited()
+        runner._api_call.assert_awaited_once()
+        st_payload = runner._api_call.await_args.args[3]
+        self.assertEqual(st_payload["business_connection_id"], "biz_st")
+        self.assertIn("Yangi yil bilan", st_payload["text"])
+
+        # 2) Static WEBP sticker with neutral emoji "❤️" but holiday text drawn on sticker (via OCR!)
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        text_sticker_msg = {
+            "chat": {"id": 9902, "type": "private"},
+            "from": {"id": 9902, "is_bot": False},
+            "sticker": {
+                "emoji": "❤️",
+                "set_name": "CustomUzPack",
+                "file_id": "st_webp_1",
+                "is_animated": False,
+                "is_video": False,
+            },
+        }
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value="Yangi yilingiz bilan!"):
+            await runner._handle_message(None, "tok", text_sticker_msg, is_business=False)
+        runner._download_file_bytes.assert_awaited_once()
+        runner._api_call.assert_awaited_once()
+        self.assertIn("Yangi yil bilan", runner._api_call.await_args.args[3]["text"])
+
+        # 3) Captionless holiday photo postcard -> downloads & OCRs -> replies in Russian
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        photo_msg = {
+            "chat": {"id": 9903, "type": "private"},
+            "from": {"id": 9903, "is_bot": False},
+            "photo": [{"file_id": "ph_sm", "file_size": 12000}, {"file_id": "ph_lg", "file_size": 95000}],
+        }
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value="С Новым годом!"):
+            await runner._handle_message(None, "tok", photo_msg, is_business=False)
+        runner._download_file_bytes.assert_awaited_once()
+        runner._api_call.assert_awaited_once()
+        self.assertIn("с новым годом", runner._api_call.await_args.args[3]["text"].lower())
+
+        # 4) Generic non-holiday sticker stays silent
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        plain_sticker = {
+            "chat": {"id": 9904, "type": "private"},
+            "from": {"id": 9904, "is_bot": False},
+            "sticker": {"emoji": "👍", "set_name": "ThumbsPack", "file_id": "st_ok", "is_animated": True},
+        }
+        await runner._handle_message(None, "tok", plain_sticker, is_business=False)
+        runner._api_call.assert_not_awaited()
+
+        # 5) Paused chat ignores holiday stickers & photos completely
+        self.store.disable_chat(9901)
+        runner._api_call.reset_mock()
+        runner._download_file_bytes.reset_mock()
+        await runner._handle_message(None, "tok", sticker_msg, is_business=True)
+        runner._api_call.assert_not_awaited()
+        runner._download_file_bytes.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()
+
