@@ -1,4 +1,20 @@
 {
+  "mb_gigabyte_h610m_k_ddr4_lga1700": {
+    "product_id": "card_f022f64d295d",
+    "display_name": "MB Gigabyte H610M K DDR4 LGA1700",
+    "image_url": "https://static.gigabyte.com/StaticFile/Image/Global/2cf39d14830667440434d945f3a6a130/ProductRemoveBg/32713",
+    "image_source": "manufacturer",
+    "score": 1,
+    "notes": "GIGABYTE product gallery: https://www.gigabyte.com/Motherboard/H610M-K-DDR4-rev-10"
+  },
+  "mb_gigabyte_h610m_d3h_ddr4_lga1700": {
+    "product_id": "card_abcce7983710",
+    "display_name": "MB Gigabyte H610M D3H WIFI DDR4 LGA1700",
+    "image_url": "https://static.gigabyte.com/StaticFile/Image/Global/e0da7baae4762c67f5b6d0155ba79340/ProductRemoveBg/44565",
+    "image_source": "manufacturer",
+    "score": 1,
+    "notes": "GIGABYTE product gallery: https://www.gigabyte.com/Motherboard/H610M-D3H-WIFI-DDR4"
+  },
   "м_планка_для_плинтов150_парная_19_3u": {
     "product_id": "card_2e3966c15240",
     "display_name": "М Планка для плинтов150 парная 19\" 3U",

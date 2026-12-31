@@ -471,7 +471,11 @@ def extract_retail_specs(name: str, category: str, params: str = "", brand: str 
             add(f"{raw_specs['ram_type']} xotira qo'llovi", "Xotira turi", raw_specs["ram_type"])
         m_chip = re.search(r"\b([hbzax]\d{3}[a-z]?)\b", low)
         if m_chip:
-            add(f"Chipset: {m_chip.group(1).upper()}", "Chipset", m_chip.group(1).upper())
+            # H610M is the motherboard series, Intel H610 is its chipset.
+            chip = m_chip.group(1).upper()
+            if chip == "H610M":
+                chip = "H610"
+            add(f"Chipset: {chip}", "Chipset", chip)
         if "wifi" in low or "wi-fi" in low:
             add("Ichki Wi-Fi + Bluetooth", "Simsiz aloqa", "Wi-Fi / Bluetooth")
         if re.search(r"m-?atx|micro-?atx", low):

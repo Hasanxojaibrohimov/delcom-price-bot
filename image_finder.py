@@ -878,7 +878,9 @@ class CardQueueWorker:
             "last_error": self.last_error,
         }
 
-    async def hydrate_from_seed_manifest(self, session: aiohttp.ClientSession) -> int:
+    async def hydrate_from_seed_manifest(
+        self, session: aiohttp.ClientSession, *, manufacturer_only: bool = False
+    ) -> int:
         """
         Hydrate pre-verified cards from bundled verified_images_seed.json
         so cards exist quickly on fresh Railway volumes without repeating web searches.
@@ -894,11 +896,24 @@ class CardQueueWorker:
 
         hydrated = 0
         for ckey, entry in seed_map.items():
+            official = entry.get("image_source") == "manufacturer"
+            if manufacturer_only and not official:
+                continue
             prod = self.cards_db.get_by_canonical_key(ckey)
-            if not prod:
+            if not prod or prod.get("is_ready_verified") or prod.get("mismatch_warning"):
                 continue
-            if prod.get("is_ready_verified"):
+            if prod.get("image_verified") == "flagged_mismatch":
                 continue
+            # Canonical keys can drop attributes such as Wi-Fi. Check the full
+            # variant before attaching a manufacturer photo to a catalog row.
+            if official:
+                url = entry.get("image_url") or ""
+                if (prod["product_id"] != entry.get("product_id")
+                        or prod["display_name"].casefold() != entry["display_name"].casefold()
+                        or not url.startswith("https://")
+                        or not _domain_matches(_extract_domain(url), MANUFACTURER_DOMAINS)):
+                    logger.warning("Manufacturer photo identity mismatch product=%s", prod["product_id"])
+                    continue
             raw: Optional[bytes] = None
             tg_ch = entry.get("tg_channel") or ""
             tg_mid = entry.get("tg_msg_id")
@@ -913,9 +928,13 @@ class CardQueueWorker:
             if raw is None and img_url.startswith("http"):
                 raw = await download_image_bytes(session, img_url)
             if not raw:
+                if official:
+                    logger.warning("Manufacturer photo download unavailable product=%s", prod["product_id"])
                 continue
             analysis = await asyncio.to_thread(analyze_image_cleanliness, raw)
             if not analysis.get("ok"):
+                if official:
+                    logger.warning("Manufacturer photo rejected product=%s", prod["product_id"])
                 continue
             if (prod.get("category") or "").lower() == "monitor":
                 fv = await asyncio.to_thread(analyze_monitor_front_view, raw)
@@ -934,7 +953,7 @@ class CardQueueWorker:
                 card_path,
                 None,
             )
-            self.cards_db.save_verified_card(
+            result = self.cards_db.save_verified_card(
                 product_id=pid,
                 original_image_url=img_url,
                 image_source=entry.get("image_source") or "verified_seed",
@@ -948,6 +967,11 @@ class CardQueueWorker:
                 tg_source_channel=tg_ch,
                 tg_source_msg_id=int(tg_mid) if tg_mid else None,
             )
+            if not result.get("ok") or result.get("warning"):
+                logger.warning("Seed photo not ready product=%s", pid)
+                continue
+            if official:
+                logger.info("Verified manufacturer card ready product=%s bytes=%d", pid, len(card_bytes))
             hydrated += 1
             self.processed_session += 1
             self.verified_session += 1
@@ -960,21 +984,23 @@ class CardQueueWorker:
         self.running = True
         try:
             async with aiohttp.ClientSession() as session:
-                # 1. Index @delcomuz & @agecomputer photos first
+                # Restore verified cards, including previously missing rows,
+                # before waiting for the channel history scan.
+                await self.hydrate_from_seed_manifest(session, manufacturer_only=True)
                 await self._refresh_channel_photos(session)
-                # 2. Hydrate from verified seed manifest (fast, zero web search!)
                 await self.hydrate_from_seed_manifest(session)
 
                 while True:
+                    if self._wakeup.is_set():
+                        self._wakeup.clear()
+                        await self.hydrate_from_seed_manifest(session)
                     pending = self.cards_db.list_pending(limit=self.batch_size, include_missing=False)
                     if not pending:
-                        self._wakeup.clear()
                         try:
                             await asyncio.wait_for(self._wakeup.wait(), timeout=600)
                         except asyncio.TimeoutError:
+                            await self.hydrate_from_seed_manifest(session, manufacturer_only=True)
                             await self._refresh_channel_photos(session)
-                        else:
-                            await self.hydrate_from_seed_manifest(session)
                         continue
 
                     ch_photos = self.cards_db.get_channel_photos()
