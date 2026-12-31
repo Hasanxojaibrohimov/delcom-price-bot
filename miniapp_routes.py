@@ -725,14 +725,14 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     async def api_serve_priced_card(request: web.Request) -> web.StreamResponse:
         if ctx.cards_db is None:
             return web.Response(status=404, text="Cards DB unavailable")
-        from card_renderer import stamp_price_on_existing_card
+        from card_renderer import render_live_product_card
 
         pid = request.match_info["id"]
         rec = ctx.cards_db.get_by_id(pid)
         if not rec or not rec.get("is_ready_verified") or not os.path.exists(rec["card_path"]):
             return web.Response(status=404, text="Card not found")
         live_uzs = ctx.zero_search.get_live_price_uzs(rec) if ctx.zero_search else int(rec.get("price_uzs") or 0)
-        img_bytes = await asyncio.to_thread(stamp_price_on_existing_card, rec["card_path"], live_uzs)
+        img_bytes = await asyncio.to_thread(render_live_product_card, rec, live_uzs)
         return web.Response(body=img_bytes, content_type="image/jpeg", headers={"Cache-Control": "no-cache"})
 
     async def api_v1_card_search(request: web.Request) -> web.Response:

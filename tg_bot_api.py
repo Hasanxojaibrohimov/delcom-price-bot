@@ -1,5 +1,5 @@
 """
-AIDelcom V5 — Interactive Telegram Bot API Runner (Inline Buttons & Permanent File ID Cache).
+AIDelcom — Interactive Telegram Bot API Runner.
 
 Runs automatically alongside the Telethon userbot whenever TG_BOT_TOKEN is configured
 (via Railway env var OR saved inside Admin Panel Settings).
@@ -11,9 +11,8 @@ Features:
       * 🔄 Analoglari
       * 📤 Ulashish
   - Disambiguation inline buttons when multiple similar models match.
-  - Permanent Bot API file_id caching (zero re-upload bandwidth, zero card re-rendering, 0 AI tokens).
-  - On-demand live UZS priced card generation via Python Pillow.
-  - Media album delivery when customer requests photos of a PC kit.
+  - Cached verified portrait cards with current UZS price and stock.
+  - Separate product cards for PC kits.
   - Real order creation saved into MiniAppStorage + instant Admin Telegram notification.
 """
 
@@ -27,7 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import aiohttp
 
-from card_renderer import stamp_price_on_existing_card, render_live_product_card
+from card_renderer import render_live_product_card
 from catalog import CatalogStore, format_int
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
@@ -244,7 +243,7 @@ class TelegramBotAPIRunner:
     ) -> bool:
         pid = product["product_id"]
         kb = build_product_inline_keyboard(pid, product.get("display_name") or "")
-        has_card = bool(product.get("is_ready_verified")) and bool(product.get("card_path")) and os.path.exists(product["card_path"])
+        fresh = self.cards_db.get_by_id(pid)
 
         def _with_biz_payload(p: Dict[str, Any]) -> Dict[str, Any]:
             if business_connection_id:
@@ -256,7 +255,7 @@ class TelegramBotAPIRunner:
                 f.add_field("business_connection_id", business_connection_id)
             return f
 
-        if not has_card:
+        if not fresh or not fresh.get("is_ready_verified"):
             # Strict rule: NEVER send unverified/wrong image — send clean text-only reply with buttons!
             await self._api_call(
                 session,
@@ -266,21 +265,21 @@ class TelegramBotAPIRunner:
             )
             return True
 
-        fresh = self.cards_db.get_by_id(pid) or product
         try:
             priced_bytes = await asyncio.to_thread(
                 render_live_product_card, fresh, int(fresh.get("price_uzs") or 0)
             )
             form = _with_biz_form(aiohttp.FormData())
             form.add_field("chat_id", str(chat_id))
-            form.add_field("caption", caption)
+            form.add_field("caption", caption[:1000])
             form.add_field("reply_markup", json.dumps(kb))
             form.add_field("photo", priced_bytes, filename=f"{pid}_live.jpg", content_type="image/jpeg")
             res = await self._api_call(session, token, "sendPhoto", form=form)
             if res and res.get("ok"):
                 return True
-        except Exception:
-            pass
+            logger.warning("Telegram rejected photo product=%s code=%s", pid, (res or {}).get("error_code"))
+        except Exception as exc:
+            logger.warning("Photo delivery failed product=%s error=%s", pid, type(exc).__name__)
 
         # Fallback text if Telegram rejected photo
         await self._api_call(
@@ -301,14 +300,16 @@ class TelegramBotAPIRunner:
             return
 
         await self._api_call(session, token, "answerCallbackQuery", {"callback_query_id": cb_id})
-        if not self._is_chat_allowed(chat_id, int(user.get("id") or 0), msg.get("business_connection_id") or ""):
+        biz_id = msg.get("business_connection_id") or ""
+        if not self._is_chat_allowed(chat_id, int(user.get("id") or 0), biz_id):
             return
         if self.chat_controls:
-            await self.chat_controls.run(chat_id, self._reply_to_callback, session, token, chat_id, data)
+            await self.chat_controls.run(chat_id, self._reply_to_callback, session, token, chat_id, data, biz_id)
         else:
-            await self._reply_to_callback(session, token, chat_id, data)
+            await self._reply_to_callback(session, token, chat_id, data, biz_id)
 
-    async def _reply_to_callback(self, session: aiohttp.ClientSession, token: str, chat_id: int, data: str) -> None:
+    async def _reply_to_callback(self, session: aiohttp.ClientSession, token: str, chat_id: int, data: str,
+                                 biz_id: str = "") -> None:
         action, pid = data.split(":", 1)
         prod = self.cards_db.get_by_id(pid)
         if not prod:
@@ -319,7 +320,8 @@ class TelegramBotAPIRunner:
         if action == "pick":
             caption = format_product_caption(prod, live_price_uzs=live_uzs)
             self.search_engine.last_product[f"bot:{chat_id}"] = pid
-            await self.send_product_card(session, token, chat_id, prod, caption)
+            self.search_engine.pending_choices.pop(f"bot:{chat_id}", None)
+            await self.send_product_card(session, token, chat_id, prod, caption, business_connection_id=biz_id)
         elif action == "specs":
             await self._api_call(
                 session,

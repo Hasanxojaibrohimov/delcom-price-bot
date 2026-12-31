@@ -14,6 +14,7 @@ import hashlib
 import io
 import os
 from collections import deque
+from functools import lru_cache
 from typing import List, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
@@ -537,8 +538,6 @@ def stamp_price_on_existing_card(card_path: str, price_uzs: int) -> bytes:
 # V7 portrait presentation: reuse the verified base photo; no image search or AI.
 # The key includes base file version and all live fields, so old prices cannot
 # be returned after a catalog update. Cache only bounded in-process JPEG bytes.
-from functools import lru_cache as _lru_cache
-
 def _fit_card_text(draw, text, width, start=42, minimum=17, bold=True):
     text = str(text or "").strip()
     for size in range(start, minimum - 1, -1):
@@ -552,7 +551,10 @@ def _fit_card_text(draw, text, width, start=42, minimum=17, bold=True):
 
 
 def live_stock_label(product):
-    qty = str(product.get("stock_qty") or "").strip()
+    raw = product.get("stock_qty")
+    qty = str(raw).strip() if raw is not None else ""
+    if not qty:
+        return "Ombor holatini aniqlashtiring", False
     if not product.get("in_stock", True):
         return "Omborda yo'q", False
     if qty.isdigit():
@@ -567,32 +569,31 @@ def render_live_product_card(product, price_uzs):
     path = str(product.get("card_path") or "")
     stat = os.stat(path)
     status, confirmed = live_stock_label(product)
+    name = str(product.get("display_name") or product.get("model") or "")
+    model = str(product.get("model") or name)
+    if name == model and product.get("category_label"):
+        name = " ".join(filter(None, [product.get("brand"), product["category_label"].lower()]))
+        if product.get("category") == "mb":
+            model = model.removeprefix("MB ").removeprefix((product.get("brand") or "") + " ")
+            model = model.removesuffix(" LGA1700")
     return _render_live_card_cached(
         path, stat.st_mtime_ns, stat.st_size, str(product.get("card_sha256") or ""),
-        str(product.get("display_name") or product.get("model") or ""),
-        str(product.get("model") or product.get("display_name") or ""),
-        max(0, int(price_uzs or 0)), status, confirmed,
+        name, model, max(0, int(price_uzs or 0)), status, confirmed,
     )
 
 
-@_lru_cache(maxsize=96)
+@lru_cache(maxsize=96)
 def _render_live_card_cached(path, mtime_ns, size, sha, name, model, price, status, confirmed):
     with Image.open(path) as im:
-        base = im.convert("RGB")
-    if base.size != (CARD_SIZE, CARD_SIZE):
-        raise ValueError("unexpected verified base card size")
-    # Existing base renderer's product showcase is y=120..693.
-    photo = base.crop((56, 120, 1024, 693))
+        base = ImageOps.exif_transpose(im).convert("RGB")
+    # Legacy verified photos have no template. Keep their entire frame.
+    photo = base.crop((56, 120, 1024, 693)) if base.size == (CARD_SIZE, CARD_SIZE) else base
     canvas = Image.new("RGB", (1080, 1350), BG_WHITE)
     draw = ImageDraw.Draw(canvas)
-    # Preserve the existing DELCOM brand mark and wordmark from the verified card.
-    canvas.paste(base.crop((45, 30, 390, 101)), (40, 30))
+    _draw_delcom_header(draw, "")
     subtitle, f = _fit_card_text(draw, "Kompyuter va elektronika do'koni", 600, 27, 18, False)
     draw.text((425, 52), subtitle, font=f, fill=INK_SECONDARY)
-    photo.thumbnail((990, 750), Image.Resampling.LANCZOS)
-    # Upscale the showcase uniformly, without changing the product geometry.
-    scale = min(990 / photo.width, 750 / photo.height)
-    photo = photo.resize((round(photo.width * scale), round(photo.height * scale)), Image.Resampling.LANCZOS)
+    photo = ImageOps.contain(photo, (990, 750), method=Image.Resampling.LANCZOS)
     canvas.paste(photo, ((1080 - photo.width)//2, 120 + (750-photo.height)//2))
     draw.rounded_rectangle((48, 900, 56, 946), radius=4, fill=(37, 99, 235))
     draw.text((76, 900), "Mahsulot nomi", font=_load_font(30), fill=INK_SECONDARY)

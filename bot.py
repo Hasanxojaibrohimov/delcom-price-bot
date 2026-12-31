@@ -36,13 +36,13 @@ from typing import Any, Dict, List, Optional
 from aiohttp import web
 from dotenv import load_dotenv
 import json
-from telethon import TelegramClient, events, utils as tg_utils
+from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 
 from ai_router import SmartModelRouter
 from antigravity_agent import AntigravityPriceAgent
 from v6.ai_switch import local_only
-from card_renderer import stamp_price_on_existing_card, render_live_product_card
+from card_renderer import render_live_product_card
 from catalog import (
     CatalogStore,
     Product,
@@ -526,28 +526,26 @@ async def send_telethon_product_card(
     include_price_in_image: bool = False,
     remember_saved: bool = False,
 ) -> bool:
-    """Send verified 1080x1080 DELCOM card via Telethon media cache (0 re-upload, 0 AI tokens)."""
+    """Send a verified DELCOM portrait card using the current catalog price and stock."""
     pid = str(product["product_id"])
-    card_path = str(product.get("card_path") or "")
-    is_verified = bool(product.get("is_ready_verified")) and bool(card_path) and os.path.exists(card_path)
+    fresh = cards_db.get_by_id(pid)
 
     if remember_saved:
         _remember_saved_bot_text(caption)
 
-    if not is_verified:
+    if not fresh or not fresh.get("is_ready_verified"):
         sent_txt = await client.send_message(chat_id, caption, reply_to=reply_to)
         if remember_saved:
             _remember_saved_bot_msg(sent_txt)
         return False
 
-    fresh = cards_db.get_by_id(pid) or product
     try:
         priced_bytes = await asyncio.to_thread(
             render_live_product_card, fresh, int(fresh.get("price_uzs") or 0)
         )
         bio = io.BytesIO(priced_bytes)
         bio.name = f"{pid}_live.jpg"
-        sent_pr = await client.send_file(chat_id, bio, caption=caption, reply_to=reply_to)
+        sent_pr = await client.send_file(chat_id, bio, caption=caption[:1000], reply_to=reply_to)
         if remember_saved:
             _remember_saved_bot_msg(sent_pr)
         return True
@@ -2867,7 +2865,7 @@ async def main() -> None:
         if zt.mode in ("single_card", "priced_card") and zt.product:
             last_bot_reply[chat_id] = time.time()
             try:
-                await send_telethon_product_card(
+                sent_photo = await send_telethon_product_card(
                     client,
                     chat_id,
                     zt.product,
@@ -2896,7 +2894,7 @@ async def main() -> None:
                 chat_type,
                 chat_id,
                 zt.product["product_id"],
-                zt.has_verified_card,
+                sent_photo,
                 zt.latency_ms,
             )
             if not is_saved_messages and store.admin_notify_enabled and zt.admin_reply:
@@ -2933,7 +2931,9 @@ async def main() -> None:
             last_bot_reply[chat_id] = time.time()
             files_to_send = []
             for p in zt.album_products[:10]:
-                fresh = cards_db.get_by_id(p["product_id"]) or p
+                fresh = cards_db.get_by_id(p["product_id"])
+                if not fresh or not fresh.get("is_ready_verified"):
+                    continue
                 try:
                     data = await asyncio.to_thread(render_live_product_card, fresh, int(fresh.get("price_uzs") or 0))
                     stream = io.BytesIO(data)
