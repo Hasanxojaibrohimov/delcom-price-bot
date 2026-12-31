@@ -454,7 +454,9 @@ HOLIDAY_EID_RE = re.compile(
 )
 
 HOLIDAY_JUMA_RE = re.compile(
-    r"(\bjuma\s+(?:muborak|ayyom\w*\s+muborak|bilan)|\bжума\s+(?:муборак|айём\w*\s+муборак|билан))",
+    r"(\bjum['’`]?a\w*[\s,!-]+(?:mubor[ae]k|mubarak|ayyom\w*|kuni\s*(?:mubor[ae]k|bilan)?|bilan|tabrik\w*)|"
+    r"\bжума\w*[\s,!-]+(?:муборак|айём\w*|куни\s*(?:муборак|билан)?|билан|табрик\w*)|"
+    r"с\s+(?:благословенной\s+)?пятницей)",
     re.I,
 )
 
@@ -481,7 +483,7 @@ HOLIDAY_GENERAL_RE = re.compile(
 )
 
 _UZ_CYR_HINT_RE = re.compile(r"([ўқғҳ]|янги\s+йил|байрам|муборак|табрик|жума|ҳайит|наврўз|билан|тилайман|соғлик|бахт|барака)", re.I)
-_RU_HINT_RE = re.compile(r"(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|благополуч|счастья|здоровья|желаю|пусть)", re.I)
+_RU_HINT_RE = re.compile(r"(с\s+новым|с\s+наступающим|с\s+праздником|поздравля|с\s+8\s+марта|с\s+дн[её]м|с\s+рождеством|с\s+(?:благословенной\s+)?пятницей|благополуч|счастья|здоровья|желаю|пусть)", re.I)
 _EN_HINT_RE = re.compile(r"(happy\s+new\s+year|merry\s+christmas|happy\s+holidays|season'?s\s+greetings|happy\s+women'?s\s+day|happy\s+navruz|wishing\s+you)", re.I)
 
 _WISH_OPEN_RE = re.compile(
@@ -520,12 +522,13 @@ def _is_heartfelt_blessing_message(text: str) -> bool:
 
 
 _HOLIDAY_NEW_YEAR_EMOJIS = ("🎄", "🎅", "🤶", "☃", "⛄", "🎆", "🎇", "🥂", "🍾")
-_HOLIDAY_EID_EMOJIS = ("🕌", "☪", "🕋")
+# Shared by BOTH Juma and Hayit — never assume Hayit without explicit text or set_name!
+_HOLIDAY_ISLAMIC_EMOJIS = ("🕌", "☪", "🕋")
 _HOLIDAY_PARTY_EMOJIS = ("🎉", "🎊", "🥳")
 _HOLIDAY_EXTRA_FESTIVE_EMOJIS = ("✨", "🎁", "❄", "🌟", "⭐", "🌸", "💐", "🌷", "🌙")
 _ALL_FESTIVE_EMOJIS = (
     _HOLIDAY_NEW_YEAR_EMOJIS
-    + _HOLIDAY_EID_EMOJIS
+    + _HOLIDAY_ISLAMIC_EMOJIS
     + _HOLIDAY_PARTY_EMOJIS
     + _HOLIDAY_EXTRA_FESTIVE_EMOJIS
 )
@@ -540,7 +543,7 @@ _MEDIA_EID_RE = re.compile(
     r"\b(hayit|ramazon|ramadan|qurbon|kurban|eid|uraza|ҳайит|рамазон|қурбон|курбан|ураза)\b",
     re.I,
 )
-_MEDIA_JUMA_RE = re.compile(r"\b(juma|жума)\b", re.I)
+_MEDIA_JUMA_RE = re.compile(r"\b(jum['’`]?a\w*|jumma|жума\w*)\b", re.I)
 _MEDIA_NAVROZ_RE = re.compile(r"\b(navro['’`]?z|navruz|nowruz|наврўз|навруз)\b", re.I)
 _MEDIA_MARCH8_RE = re.compile(
     r"\b(8\s*mart\w*|march\s*8|8\s*march|womens?\s*day|8\s*март\w*)\b",
@@ -746,6 +749,19 @@ def _holiday_reply_for_key(key: str, lang: str = "uz", is_long: bool = False) ->
                 "Wishing you joy, health, and happiness!"
             ),
         }[lang]
+    if key == "muborak_general":
+        return {
+            "uz": (
+                "Rahmat! Sizga ham ushbu muborak ayyom xayrli va barakali bo‘lsin! 🌙✨\n"
+                "Xonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!"
+            ),
+            "ru": (
+                "Спасибо большое! Пусть этот благословенный день принесёт мир, добро и благополучие Вашему дому! 🌙✨"
+            ),
+            "en": (
+                "Thank you! Wishing you peace, blessings, health, and prosperity! 🌙✨"
+            ),
+        }[lang]
     # holiday_general
     if is_long:
         return {
@@ -798,10 +814,14 @@ def _match_holiday_emoji_only(text: str, *, allow_single_party: bool = False) ->
 
     if any(em in cleaned for em in _HOLIDAY_NEW_YEAR_EMOJIS):
         return ("new_year", _holiday_reply_for_key("new_year", "uz", is_long=False))
-    if any(em in cleaned for em in _HOLIDAY_EID_EMOJIS):
-        return ("eid", _holiday_reply_for_key("eid", "uz", is_long=False))
-    if "🌙" in cleaned and any(em in cleaned for em in ("✨", "⭐", "🌟")):
-        return ("eid", _holiday_reply_for_key("eid", "uz", is_long=False))
+    if any(em in cleaned for em in _HOLIDAY_ISLAMIC_EMOJIS) or (
+        "🌙" in cleaned and any(em in cleaned for em in ("✨", "⭐", "🌟"))
+    ):
+        # 🕌 / ☪️ / 🕋 / 🌙✨ are used for BOTH Juma and Hayit — NEVER falsely say "Hayit"!
+        # On Friday in Tashkent (UTC+5), reply with Juma; otherwise reply with a respectful neutral blessing.
+        if datetime.now(TASHKENT_TZ).weekday() == 4:
+            return ("juma", _holiday_reply_for_key("juma", "uz", is_long=False))
+        return ("muborak_general", _holiday_reply_for_key("muborak_general", "uz", is_long=False))
 
     party_hits = sum(cleaned.count(em) for em in _HOLIDAY_PARTY_EMOJIS)
     extra_hits = sum(cleaned.count(em) for em in _HOLIDAY_EXTRA_FESTIVE_EMOJIS)

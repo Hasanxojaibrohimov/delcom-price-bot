@@ -3754,27 +3754,34 @@ async def main() -> None:
                             sname = getattr(ss, "short_name", None)
                             if sname and not st_set:
                                 st_set = str(sname)
+                # 1) Check explicit metadata (caption, set_name, filename) WITHOUT ambiguous emoji first
                 hol_media = match_holiday_sticker_or_media(
-                    emoji=st_emoji,
                     set_name=st_set,
                     filename=fname,
                     caption=text,
                 )
-                if hol_media is None and st_is_static_img:
+                # 2) For Telegram stickers, read printed text on the sticker (OCR) BEFORE relying on emoji
+                # so a "Juma Ayyomi Muborak!" sticker with 🕌 emoji is never confused with Hayit!
+                st_ocr = ""
+                if hol_media is None and sticker_doc is not None:
                     try:
-                        raw_st = await event.download_media(bytes)
+                        raw_st = None
+                        if st_is_static_img:
+                            raw_st = await event.download_media(bytes)
+                        elif getattr(sticker_doc, "thumbs", None):
+                            raw_st = await event.download_media(bytes, thumb=-1)
                         if raw_st:
                             st_ocr = await asyncio.to_thread(extract_holiday_ocr_text, raw_st, fname or "sticker.webp")
-                            if st_ocr:
-                                hol_media = match_holiday_sticker_or_media(
-                                    emoji=st_emoji,
-                                    set_name=st_set,
-                                    filename=fname,
-                                    caption=text,
-                                    ocr_text=st_ocr,
-                                )
                     except Exception as exc:
                         logger.debug("Holiday sticker OCR skipped chat=%s: %s", chat_id, exc)
+                if hol_media is None:
+                    hol_media = match_holiday_sticker_or_media(
+                        emoji=st_emoji,
+                        set_name=st_set,
+                        filename=fname,
+                        caption=text,
+                        ocr_text=st_ocr,
+                    )
                 if hol_media is not None:
                     last_bot_reply[chat_id] = time.time()
                     await _safe_reply(event, hol_media[1], is_saved=False)
