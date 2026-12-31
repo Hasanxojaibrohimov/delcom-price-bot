@@ -532,3 +532,85 @@ def stamp_price_on_existing_card(card_path: str, price_uzs: int) -> bytes:
     buf = io.BytesIO()
     canvas.save(buf, format="JPEG", quality=88, optimize=True, progressive=True, subsampling=0)
     return buf.getvalue()
+
+
+# V7 portrait presentation: reuse the verified base photo; no image search or AI.
+# The key includes base file version and all live fields, so old prices cannot
+# be returned after a catalog update. Cache only bounded in-process JPEG bytes.
+from functools import lru_cache as _lru_cache
+
+def _fit_card_text(draw, text, width, start=42, minimum=17, bold=True):
+    text = str(text or "").strip()
+    for size in range(start, minimum - 1, -1):
+        font = _load_font(size, bold=bold)
+        if draw.textlength(text, font=font) <= width:
+            return text, font
+    font = _load_font(minimum, bold=bold)
+    while text and draw.textlength(text + "…", font=font) > width:
+        text = text[:-1]
+    return text + "…", font
+
+
+def live_stock_label(product):
+    qty = str(product.get("stock_qty") or "").strip()
+    if not product.get("in_stock", True):
+        return "Omborda yo'q", False
+    if qty.isdigit():
+        n = int(qty)
+        return (f"Omborda bor: {n} dona", True) if n > 0 else ("Omborda yo'q", False)
+    return "Ombor holatini aniqlashtiring", False
+
+
+def render_live_product_card(product, price_uzs):
+    if not product.get("is_ready_verified") or product.get("mismatch_warning"):
+        raise ValueError("verified product card required")
+    path = str(product.get("card_path") or "")
+    stat = os.stat(path)
+    status, confirmed = live_stock_label(product)
+    return _render_live_card_cached(
+        path, stat.st_mtime_ns, stat.st_size, str(product.get("card_sha256") or ""),
+        str(product.get("display_name") or product.get("model") or ""),
+        str(product.get("model") or product.get("display_name") or ""),
+        max(0, int(price_uzs or 0)), status, confirmed,
+    )
+
+
+@_lru_cache(maxsize=96)
+def _render_live_card_cached(path, mtime_ns, size, sha, name, model, price, status, confirmed):
+    with Image.open(path) as im:
+        base = im.convert("RGB")
+    if base.size != (CARD_SIZE, CARD_SIZE):
+        raise ValueError("unexpected verified base card size")
+    # Existing base renderer's product showcase is y=120..693.
+    photo = base.crop((56, 120, 1024, 693))
+    canvas = Image.new("RGB", (1080, 1350), BG_WHITE)
+    draw = ImageDraw.Draw(canvas)
+    # Preserve the existing DELCOM brand mark and wordmark from the verified card.
+    canvas.paste(base.crop((45, 30, 390, 101)), (40, 30))
+    subtitle, f = _fit_card_text(draw, "Kompyuter va elektronika do'koni", 600, 27, 18, False)
+    draw.text((425, 52), subtitle, font=f, fill=INK_SECONDARY)
+    photo.thumbnail((990, 750), Image.Resampling.LANCZOS)
+    # Upscale the showcase uniformly, without changing the product geometry.
+    scale = min(990 / photo.width, 750 / photo.height)
+    photo = photo.resize((round(photo.width * scale), round(photo.height * scale)), Image.Resampling.LANCZOS)
+    canvas.paste(photo, ((1080 - photo.width)//2, 120 + (750-photo.height)//2))
+    draw.rounded_rectangle((48, 900, 56, 946), radius=4, fill=(37, 99, 235))
+    draw.text((76, 900), "Mahsulot nomi", font=_load_font(30), fill=INK_SECONDARY)
+    text, font = _fit_card_text(draw, name, 980, 49, 20)
+    draw.text((48, 956), text, font=font, fill=INK_PRIMARY)
+    draw.text((48, 1045), "Model", font=_load_font(28), fill=INK_SECONDARY)
+    draw.text((568, 1045), "Narxi", font=_load_font(28), fill=INK_SECONDARY)
+    draw.rounded_rectangle((48, 1090, 548, 1175), radius=15, fill=(243,244,246))
+    draw.rounded_rectangle((568, 1090, 1032, 1175), radius=15, fill=(219,234,254))
+    t, f = _fit_card_text(draw, model, 462, 35, 16)
+    draw.text((67, 1111), t, font=f, fill=INK_PRIMARY)
+    t, f = _fit_card_text(draw, format_uzs_price(price) if price > 0 else "Narx aniqlashtiriladi", 424, 36, 18)
+    draw.text((587, 1111), t, font=f, fill=(30,64,175))
+    t, f = _fit_card_text(draw, status, 920, 32, 18)
+    w = min(984, int(draw.textlength(t,font=f)) + 44)
+    draw.rounded_rectangle((48, 1210, 48+w, 1290), radius=16,
+                           fill=(22,163,74) if confirmed else (226,232,240))
+    draw.text((70, 1230), t, font=f, fill=BG_WHITE if confirmed else INK_PRIMARY)
+    buf = io.BytesIO()
+    canvas.save(buf, format="JPEG", quality=90, optimize=True, progressive=True, subsampling=0)
+    return buf.getvalue()
