@@ -134,3 +134,14 @@ Mijozlarning xatoli yozilgan yoki tabiiy tildagi murakkab narx so'rovlarini (`ay
 - **Apps Script (offline Node.js testlari):** `node tests/test_apps_script_unit.js`
 - **Python (Userbot, Catalog, AI-Agent va regressiya):** `python -m pytest -q tests -k 'not test_excel_deliverables'`
 - **CI/CD:** `.github/workflows/pr-quality-gate.yml` har bir Pull Request da kod sifatini (`py_compile`, `ruff`, `Code.gs` sintaksis), Apps Script va Python testlarini ishga tushiradi hamda natijani PR izohida chop etadi.
+
+---
+
+## 🤖 AIDelcom 20-Agent Hub & GitHub AI-Agent Integratsiyasi (MCP / A2A)
+
+AIDelcom (`v6/agent_hub.py`) ichida 20 ta ixtisoslashgan agent ulangan va GitHub’dagi yetakchi AI-agent dasturlari (`n8n`, `Dify`, `Open WebUI`, `LangChain`, `AutoGPT`, `Hermes Agent`, `Claude Code`, `Cursor`, `Google Antigravity`) bilan ochiq protokollar orqali to‘g‘ridan-to‘g‘ri ishlaydi:
+
+- **MCP Server (JSON-RPC 2.0, 20 ta tool):** `POST /mcp` (`initialize`, `tools/list`, `tools/call`)
+- **A2A Agent Discovery Card:** `GET /.well-known/agent.json`
+- **REST Multi-Agent Hub:** `GET /api/v1/agents`, `POST /api/v1/agents/dispatch`, `POST /api/v1/agents/{agent_id}/run`
+- **Telegram Saved Messages buyrug‘i:** `.agents` — barcha 20 ta ulangan agent ro‘yxati va holatini ko‘rish.

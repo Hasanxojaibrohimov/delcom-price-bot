@@ -41,6 +41,7 @@ jobs:
             miniapp_routes.py \
             tg_bot_api.py \
             userbot/main.py \
+            v6/agent_hub.py \
             v6/ai_switch.py \
             v6/chat_controls.py \
             v6/engine.py
@@ -51,8 +52,10 @@ jobs:
           ruff check --select E9,F63,F7,F82,F401 \
             antigravity_agent.py \
             userbot/main.py \
+            v6/agent_hub.py \
             tests/test_userbot_and_workflow.py \
-            tests/test_antigravity_agent.py
+            tests/test_antigravity_agent.py \
+            tests/test_agent_hub_20.py
 
       - name: Apps Script syntax & manifest validation
         run: |
