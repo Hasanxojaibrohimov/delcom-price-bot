@@ -30,6 +30,8 @@ from catalog import (
     Product,
     extract_quantity,
     format_int,
+    match_holiday_greeting,
+    match_holiday_sticker_or_media,
     parse_component_line,
     strip_supplier_artifacts,
 )
@@ -45,6 +47,7 @@ from v6.smart_document import (
     analyze_product_image_groq,
     classify_hardware_category,
     extract_hardware_candidate_lines,
+    extract_holiday_ocr_text,
     extract_model_codes_from_text,
     extract_photo_signals_local,
     extract_text_local,
@@ -622,7 +625,23 @@ class AIDelcomV6Engine:
              d) Never quote wrong-category products or dump OCR box noise into Smart Tender.
         """
         ocr_lines = ext_res.get("lines") or []
+        ocr_full_text = str(ext_res.get("text") or "").strip()
         req_qty, _ = extract_quantity(caption) if caption else (1, "")
+
+        # 0) Holiday greeting photo with caption (0 AI tokens — never treat holiday card as hardware!)
+        if caption:
+            cap_hol = match_holiday_greeting(caption)
+            if cap_hol is not None:
+                h_key, h_reply = cap_hol
+                ms = (time.perf_counter() - t0) * 1000.0
+                self.zero_token.log_query("smart_document_holiday", used_ai=False, provider="holiday_caption", latency_ms=ms, session_id=session_id)
+                return {
+                    "ok": True,
+                    "is_holiday": True,
+                    "method": "holiday_caption",
+                    "reason": f"holiday_{h_key}",
+                    "reply": h_reply,
+                }
 
         # 1) Explicit multi-row quantity list from local OCR -> Smart Tender (0 AI tokens)
         qty_row_re = re.compile(r"^\s*\d{1,3}\s*[xх×]\s+(?=\S)|\b\d{1,3}\s*(?:шт|dona|pcs|ta)\.?\s*$", re.I)
@@ -647,6 +666,31 @@ class AIDelcomV6Engine:
             }
 
         local_sig = extract_photo_signals_local(ocr_lines, caption=caption)
+
+        # 1b) Holiday greeting postcard photo (OCR text on image, 0 AI tokens) — only when no hardware signals found
+        has_hw_signal = bool(
+            local_sig["is_station_midi"]
+            or local_sig["brand"]
+            or local_sig["category"]
+            or local_sig["clean_codes"]
+            or local_sig["repaired_codes"]
+        )
+        if not has_hw_signal:
+            card_ocr = ocr_full_text
+            if not card_ocr and raw_bytes:
+                card_ocr = self.ai_switch.run_local("local_document", extract_holiday_ocr_text, raw_bytes, filename)
+            hol_hit = match_holiday_sticker_or_media(caption=caption, ocr_text=card_ocr)
+            if hol_hit is not None:
+                h_key, h_reply = hol_hit
+                ms = (time.perf_counter() - t0) * 1000.0
+                self.zero_token.log_query("smart_document_holiday", used_ai=False, provider=ext_res.get("method", "local_ocr"), latency_ms=ms, session_id=session_id)
+                return {
+                    "ok": True,
+                    "is_holiday": True,
+                    "method": ext_res.get("method", "local_ocr"),
+                    "reason": f"holiday_{h_key}",
+                    "reply": h_reply,
+                }
 
         # 2) Clean Station Midi shortcut (0 AI tokens)
         if local_sig["is_station_midi"]:
@@ -715,6 +759,19 @@ class AIDelcomV6Engine:
                     }
 
                 if img_type == "not_hardware":
+                    vis_hol = match_holiday_sticker_or_media(
+                        caption=caption,
+                        ocr_text=str(vis.get("visible_text") or ""),
+                    )
+                    if vis_hol is not None:
+                        h_key, h_reply = vis_hol
+                        return {
+                            "ok": True,
+                            "is_holiday": True,
+                            "method": vis["provider"],
+                            "reason": f"holiday_{h_key}",
+                            "reply": h_reply,
+                        }
                     return {
                         "ok": True,
                         "method": vis["provider"],

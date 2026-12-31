@@ -1392,7 +1392,7 @@ function doPost(e) {
 }
 
 function handleTelegramBusinessMessage_(msg) {
-  if (!msg || !msg.text || !msg.chat || !msg.business_connection_id) return;
+  if (!msg || !msg.chat || !msg.business_connection_id) return;
   // Ignore bot messages and messages sent by a business bot or the account owner themselves
   if (msg.sender_business_bot) return;
   if (msg.from && msg.from.is_bot) return;
@@ -1404,17 +1404,34 @@ function handleTelegramBusinessMessage_(msg) {
   // Respect per-chat pause state
   if (isChatDisabled_(msg.chat.id)) return;
 
-  const result = handlePriceQuery_(msg.text);
-  if (result.should_reply && result.reply) {
-    sendTelegramMessage_(msg.chat.id, result.reply, msg.business_connection_id);
+  const incomingText = String(msg.text || msg.caption || '').trim();
+  if (incomingText) {
+    const result = handlePriceQuery_(incomingText);
+    if (result.should_reply && result.reply) {
+      sendTelegramMessage_(msg.chat.id, result.reply, msg.business_connection_id);
+      return;
+    }
+  }
+
+  const mediaHoliday = matchHolidayStickerOrMedia_(msg);
+  if (mediaHoliday && mediaHoliday.reply) {
+    sendTelegramMessage_(msg.chat.id, mediaHoliday.reply, msg.business_connection_id);
   }
 }
 
 function handleTelegramStandardMessage_(msg) {
-  if (!msg || !msg.text || !msg.chat) return;
+  if (!msg || !msg.chat) return;
   if (msg.from && msg.from.is_bot) return;
   const chatId = msg.chat.id;
-  const text = msg.text.trim();
+  const text = String(msg.text || msg.caption || '').trim();
+
+  if (!text) {
+    const mediaHoliday = matchHolidayStickerOrMedia_(msg);
+    if (mediaHoliday && mediaHoliday.reply) {
+      sendTelegramMessage_(chatId, mediaHoliday.reply);
+    }
+    return;
+  }
 
   if (text === '/start' || text === '/help') {
     sendTelegramMessage_(
@@ -1585,9 +1602,139 @@ function isPureChitchat_(text) {
   return /^(salom|assalom|assalomu alaykum|vaalaykum|alaykum|rahmat|raxmat|ok|okay|xo'p|xop|hop|mayli|ha|yo'q|yoq|qalesiz|qalaysiz|yaxshimisiz|tinchmisiz|привет|здравствуйте|спасибо|ок|да|нет|хорошо|понятно|ладно|hi|hello|thanks|thx)$/.test(t);
 }
 
+function matchHolidayEmojiOnly_(rawText, allowSingleParty) {
+  const cleaned = String(rawText || '').replace(/[\s\ufe0f\u200d!?.]+/g, '');
+  if (!cleaned) return null;
+  if (/[0-9a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]/.test(cleaned)) return null;
+
+  const nyEmojis = ['🎄', '🎅', '🤶', '☃', '⛄', '🎆', '🎇', '🥂', '🍾'];
+  if (nyEmojis.some((em) => cleaned.indexOf(em) !== -1)) {
+    return {
+      key: 'new_year',
+      reply: 'Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\nYangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!',
+    };
+  }
+  const eidEmojis = ['🕌', '☪', '🕋'];
+  if (eidEmojis.some((em) => cleaned.indexOf(em) !== -1) || (cleaned.indexOf('🌙') !== -1 && (cleaned.indexOf('✨') !== -1 || cleaned.indexOf('⭐') !== -1 || cleaned.indexOf('🌟') !== -1))) {
+    return {
+      key: 'eid',
+      reply: 'Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
+    };
+  }
+  const partyEmojis = ['🎉', '🎊', '🥳'];
+  const extraEmojis = ['✨', '🎁', '❄', '🌟', '⭐', '🌸', '💐', '🌷', '🌙'];
+  let partyHits = 0;
+  let extraHits = 0;
+  partyEmojis.forEach((em) => { partyHits += cleaned.split(em).length - 1; });
+  extraEmojis.forEach((em) => { extraHits += cleaned.split(em).length - 1; });
+  if ((allowSingleParty && partyHits >= 1) || (partyHits >= 1 && (partyHits + extraHits) >= 2)) {
+    return {
+      key: 'holiday_general',
+      reply: 'Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\nMustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!',
+    };
+  }
+  return null;
+}
+
+function matchHolidayStickerOrMedia_(msg) {
+  if (!msg || typeof msg !== 'object') return null;
+  const caption = String(msg.caption || '').trim();
+  if (caption) {
+    if (/(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|sborka|konfig|цена|сколько|стоит|прайс|есть\s*ли|наличи|price|cost|buy|stock)/i.test(caption)) {
+      return null;
+    }
+    if (/(\b(?:rtx|gtx|rx|ssd|hdd|nvme|ddr[345]|ram|cpu|gpu|psu|ups|ryzen|intel|core|asus|msi|gigabyte|zotac|deepcool|kingston|logitech|a4tech|edifier|tp-?link|mikrotik|macbook|iphone|printer|monitor|noutbuk|kompyuter|klaviatura|mishka|videokarta|protsessor|router|pc|laptop)\b|\bi[3579][-\s]?\d{4,5}[a-z]*\b)/i.test(caption)) {
+      return null;
+    }
+    const capHit = matchHolidayGreeting_(caption);
+    if (capHit) return capHit;
+  }
+
+  const sticker = msg.sticker && typeof msg.sticker === 'object' ? msg.sticker : null;
+  const anim = msg.animation && typeof msg.animation === 'object' ? msg.animation : null;
+  const video = msg.video && typeof msg.video === 'object' ? msg.video : null;
+  const doc = msg.document && typeof msg.document === 'object' ? msg.document : null;
+
+  const setName = sticker && sticker.set_name ? String(sticker.set_name) : '';
+  const fileName = String(
+    (anim && anim.file_name) || (video && video.file_name) || (doc && doc.file_name) || ''
+  );
+  const emoji = sticker && sticker.emoji ? String(sticker.emoji) : '';
+
+  const norm = (setName + ' ' + fileName)
+    .replace(/\.(?:webp|tgs|webm|gif|mp4|mov|jpg|jpeg|png)$/i, '')
+    .replace(/([a-zа-яё])([A-ZА-ЯЁ])/g, '$1 $2')
+    .replace(/([a-zA-Zа-яА-ЯёЁ])(\d)/g, '$1 $2')
+    .replace(/(\d)([a-zA-Zа-яА-ЯёЁ])/g, '$1 $2')
+    .replace(/[_\-./]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const isRu = /(nov[yi]+|nastup|moroz|yolka|elka|rozhdestv|prazdnik|pozdrav|mart[ae]|нов|наступ|праздник|поздрав|рождеств|март)/i.test(norm);
+
+  if (norm) {
+    if (/\b(new\s*year|yangi\s*yil|nov[yi]+(?:m|y|j)?\s*god\w*|s\s*novym|s\s*nastup\w*|xmas|christmas|santa|ded\s*moroz|qor\s*bobo|yolka|elka|rozhdestv\w*)\b/i.test(norm)) {
+      return {
+        key: 'new_year',
+        reply: isRu
+          ? 'Спасибо большое! От всей души поздравляем Вас с Новым годом! 🎉✨\nЖелаем крепкого здоровья, счастья, благополучия и больших успехов в новом году!'
+          : 'Rahmat! Sizni ham Yangi yil bilan chin dildan tabriklaymiz! 🎉✨\nYangi yilda mustahkam sog‘lik, oilaviy baxt, fayz-baraka va ishlaringizda ulkan muvaffaqiyatlar tilaymiz!',
+      };
+    }
+    if (/\b(hayit|ramazon|ramadan|qurbon|kurban|eid|uraza)\b/i.test(norm)) {
+      return {
+        key: 'eid',
+        reply: isRu
+          ? 'Спасибо большое! Поздравляем Вас со светлым праздником! 🌙✨\nЖелаем мира, добра, крепкого здоровья и благополучия Вашему дому!'
+          : 'Rahmat! Sizni ham muborak Hayit ayyomi bilan chin dildan tabriklaymiz! 🌙✨\nXonadoningizga tinchlik, fayz-baraka va mustahkam sog‘lik tilaymiz!',
+      };
+    }
+    if (/\bjuma\b/i.test(norm)) {
+      return {
+        key: 'juma',
+        reply: 'Rahmat! Sizga ham Juma ayyomi muborak bo‘lsin! 🌙✨\nKuningiz xayrli va barakali o‘tsin!',
+      };
+    }
+    if (/\b(navro['’`]?z|navruz|nowruz)\b/i.test(norm)) {
+      return {
+        key: 'navroz',
+        reply: isRu
+          ? 'Спасибо большое! Поздравляем Вас с праздником Навруз! 🌸✨\nЖелаем весеннего настроения, крепкого здоровья и благополучия!'
+          : 'Rahmat! Sizni ham Navro‘z ayyomi bilan chin dildan tabriklaymiz! 🌸✨\nBahoriy kayfiyat, mustahkam sog‘lik va fayz-baraka tilaymiz!',
+      };
+    }
+    if (/\b(8\s*mart\w*|march\s*8|8\s*march|womens?\s*day)\b/i.test(norm)) {
+      return {
+        key: 'march_8',
+        reply: isRu
+          ? 'Спасибо большое! Поздравляем с праздником 8 Марта! 💐✨\nЖелаем весеннего настроения, счастья, здоровья и улыбок!'
+          : 'Rahmat! Sizni ham 8-mart bayrami bilan chin dildan tabriklaymiz! 💐✨\nBahoriy go‘zallik, baxt-saodat va mustahkam sog‘lik tilaymiz!',
+      };
+    }
+    if (/\b(bayram\w*|tabrik\w*|muborak|ayyom\w*|prazdnik\w*|pozdrav\w*|holiday\w*|greeting\w*|congrat\w*)\b/i.test(norm)) {
+      return {
+        key: 'holiday_general',
+        reply: isRu
+          ? 'Спасибо большое! От всей души поздравляем Вас с праздником! 🎉✨\nЖелаем крепкого здоровья, счастья и успехов во всех делах!'
+          : 'Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\nMustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!',
+      };
+    }
+  }
+
+  if (emoji) {
+    return matchHolidayEmojiOnly_(emoji, true);
+  }
+  return null;
+}
+
 function matchHolidayGreeting_(rawText) {
   const text = String(rawText || '').trim();
-  if (!text || text.length < 4 || text.length > 4000 || text.charAt(0) === '.') return null;
+  if (!text || text.length > 4000 || text.charAt(0) === '.') return null;
+
+  const emojiHit = matchHolidayEmojiOnly_(text, false);
+  if (emojiHit) return emojiHit;
+
+  if (text.length < 4) return null;
 
   // Never hijack hardware/price queries that start with a holiday greeting
   if (/(narx|necha|qancha|pul|bormi|bor\s*mi|kerak|olmoqchi|sborka|konfig|цена|сколько|стоит|прайс|есть\s*ли|наличи|price|cost|buy|stock)/i.test(text)) {

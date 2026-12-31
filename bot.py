@@ -55,6 +55,8 @@ from catalog import (
     format_freshness_lines,
     format_int,
     format_profit_report,
+    match_holiday_greeting,
+    match_holiday_sticker_or_media,
     merge_delcom_products,
     normalize_key,
     parse_age_xlsx,
@@ -66,6 +68,7 @@ from catalog import (
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
+from v6.smart_document import extract_holiday_ocr_text
 from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
 from exporters import generate_excel_bytes, generate_pdf_bytes
 from image_finder import CardQueueWorker, index_telegram_photos_via_telethon
@@ -3655,14 +3658,73 @@ async def main() -> None:
                 v6_engine.healing.log_event("ERROR", "smart_voice", str(exc))
                 return
 
-        # === AIDelcom V6: Smart Document & Product Photo (JPG/PNG/PDF/DOCX/XLS/XLSX/CSV/TXT) ===
+        # === AIDelcom V6: Smart Document, Product Photo & Holiday Media (Photo/Sticker/GIF) ===
         elif (event.document or event.photo) and not text.startswith("."):
             is_photo = bool(event.photo)
             fname = (event.file.name if event.file and event.file.name else ("photo.jpg" if is_photo else "file.bin"))
             doc_ext = fname.rsplit(".", 1)[-1].lower().strip() if "." in fname else ""
+            sticker_doc = getattr(event, "sticker", None)
             is_non_doc_media = bool(
-                not is_photo and (getattr(event, "sticker", None) or getattr(event, "gif", None) or getattr(event, "video", None))
+                not is_photo and (sticker_doc or getattr(event, "gif", None) or getattr(event, "video", None))
             )
+
+            # Fast path 1: captioned holiday photo (skip download & hardware lookup completely)
+            if is_photo and text:
+                cap_hol = match_holiday_greeting(text)
+                if cap_hol is not None:
+                    last_bot_reply[chat_id] = time.time()
+                    await _safe_reply(event, cap_hol[1], is_saved=False)
+                    _record_tg_reply("dm", True)
+                    return
+
+            # Fast path 2: holiday stickers (emoji, set_name, or static WEBP OCR) & holiday GIF/video greetings
+            if is_non_doc_media:
+                st_emoji = ""
+                st_set = ""
+                st_is_static_img = False
+                if sticker_doc is not None:
+                    st_mime = str(getattr(sticker_doc, "mime_type", "") or "").lower()
+                    st_size = int(getattr(sticker_doc, "size", 0) or 0)
+                    st_is_static_img = (
+                        (st_mime in {"image/webp", "image/png", "image/jpeg"} or doc_ext in {"webp", "png", "jpg", "jpeg"})
+                        and st_size <= 1_500_000
+                    )
+                    for attr in getattr(sticker_doc, "attributes", None) or []:
+                        alt = getattr(attr, "alt", None)
+                        if alt and not st_emoji:
+                            st_emoji = str(alt)
+                        ss = getattr(attr, "stickerset", None)
+                        if ss is not None:
+                            sname = getattr(ss, "short_name", None)
+                            if sname and not st_set:
+                                st_set = str(sname)
+                hol_media = match_holiday_sticker_or_media(
+                    emoji=st_emoji,
+                    set_name=st_set,
+                    filename=fname,
+                    caption=text,
+                )
+                if hol_media is None and st_is_static_img:
+                    try:
+                        raw_st = await event.download_media(bytes)
+                        if raw_st:
+                            st_ocr = await asyncio.to_thread(extract_holiday_ocr_text, raw_st, fname or "sticker.webp")
+                            if st_ocr:
+                                hol_media = match_holiday_sticker_or_media(
+                                    emoji=st_emoji,
+                                    set_name=st_set,
+                                    filename=fname,
+                                    caption=text,
+                                    ocr_text=st_ocr,
+                                )
+                    except Exception as exc:
+                        logger.debug("Holiday sticker OCR skipped chat=%s: %s", chat_id, exc)
+                if hol_media is not None:
+                    last_bot_reply[chat_id] = time.time()
+                    await _safe_reply(event, hol_media[1], is_saved=False)
+                    _record_tg_reply("dm", True)
+                    return
+
             should_process_media = is_photo or (doc_ext in {"jpg", "jpeg", "png", "pdf", "docx", "xls", "xlsx", "csv", "txt"}) or (not text and not is_non_doc_media)
             if should_process_media:
                 try:

@@ -27,10 +27,11 @@ from typing import Any, Callable, Dict, List, Optional
 import aiohttp
 
 from card_renderer import render_live_product_card
-from catalog import CatalogStore, format_int
+from catalog import CatalogStore, format_int, match_holiday_sticker_or_media
 from miniapp_db import MiniAppStorage
 from product_cards_db import ProductCardsDB
 from v6.chat_controls import PersonalChatControls, is_chat_command
+from v6.smart_document import extract_holiday_ocr_text
 from zero_token_search import (
     ZeroTokenSearchEngine,
     format_analogs_message,
@@ -198,6 +199,87 @@ class TelegramBotAPIRunner:
             ext = ("." + fname.rsplit(".", 1)[-1].lower()) if "." in fname else ""
             if mime.startswith("audio/") or ext in (".ogg", ".oga", ".opus", ".mp3", ".wav", ".m4a", ".webm"):
                 return str(doc["file_id"]), (fname or "voice.ogg")
+        return None
+
+    async def _detect_media_holiday_reply(
+        self,
+        session: aiohttp.ClientSession,
+        token: str,
+        msg: Dict[str, Any],
+    ) -> Optional[tuple[str, str]]:
+        """
+        Inspect captionless Telegram stickers, holiday greeting photos (via local OCR),
+        and GIF/video greetings (via filename) for Bot API & Telegram Business messages.
+        """
+        # 1) Telegram sticker (emoji, set_name, or static WEBP / thumbnail OCR)
+        sticker = msg.get("sticker")
+        if isinstance(sticker, dict):
+            st_emoji = str(sticker.get("emoji") or "")
+            st_set = str(sticker.get("set_name") or "")
+            hit = match_holiday_sticker_or_media(emoji=st_emoji, set_name=st_set)
+            if hit is not None:
+                return hit
+            # For static WEBP stickers (or thumbnails of animated/video stickers), try local OCR
+            is_static = not bool(sticker.get("is_animated")) and not bool(sticker.get("is_video"))
+            file_id = str(sticker.get("file_id") or "") if is_static else ""
+            if not file_id:
+                thumb = sticker.get("thumbnail") or sticker.get("thumb")
+                if isinstance(thumb, dict):
+                    file_id = str(thumb.get("file_id") or "")
+            if file_id:
+                raw = await self._download_file_bytes(session, token, file_id, max_bytes=2 * 1024 * 1024)
+                if raw:
+                    ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "sticker.webp")
+                    if ocr_txt:
+                        return match_holiday_sticker_or_media(
+                            emoji=st_emoji,
+                            set_name=st_set,
+                            ocr_text=ocr_txt,
+                        )
+            return None
+
+        # 2) GIF / Animation or Video greeting (by filename)
+        for media_key in ("animation", "video"):
+            media = msg.get(media_key)
+            if isinstance(media, dict):
+                fname = str(media.get("file_name") or "")
+                if fname:
+                    hit = match_holiday_sticker_or_media(filename=fname)
+                    if hit is not None:
+                        return hit
+
+        # 3) Captionless photo (greeting postcard image -> local OCR, 0 AI tokens)
+        photos = msg.get("photo")
+        if isinstance(photos, list) and photos:
+            # Prefer largest photo under 3 MB (or last available)
+            chosen = photos[-1]
+            for item in reversed(photos):
+                if isinstance(item, dict) and int(item.get("file_size") or 0) <= 3 * 1024 * 1024:
+                    chosen = item
+                    break
+            file_id = str(chosen.get("file_id") or "") if isinstance(chosen, dict) else ""
+            if file_id:
+                raw = await self._download_file_bytes(session, token, file_id, max_bytes=4 * 1024 * 1024)
+                if raw:
+                    ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "photo.jpg")
+                    if ocr_txt:
+                        return match_holiday_sticker_or_media(ocr_text=ocr_txt)
+
+        # 4) Image sent as uncompressed document (e.g. PNG/JPG/WEBP greeting card)
+        doc = msg.get("document")
+        if isinstance(doc, dict) and doc.get("file_id"):
+            mime = str(doc.get("mime_type") or "").lower()
+            fname = str(doc.get("file_name") or "")
+            hit = match_holiday_sticker_or_media(filename=fname)
+            if hit is not None:
+                return hit
+            if mime.startswith("image/"):
+                raw = await self._download_file_bytes(session, token, str(doc["file_id"]), max_bytes=4 * 1024 * 1024)
+                if raw:
+                    ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, fname or "photo.jpg")
+                    if ocr_txt:
+                        return match_holiday_sticker_or_media(filename=fname, ocr_text=ocr_txt)
+
         return None
 
     def _update_business_connection(self, conn: Dict[str, Any]) -> None:
@@ -441,6 +523,15 @@ class TelegramBotAPIRunner:
             )
 
         if not text:
+            hol_media = await self._detect_media_holiday_reply(session, token, msg)
+            if hol_media is not None:
+                _, hol_reply = hol_media
+                await self._api_call(
+                    session,
+                    token,
+                    "sendMessage",
+                    _reply_payload({"text": hol_reply}),
+                )
             return
         # Never allow voice/stranger messages to execute admin dot-commands
         if text.startswith(".") or (is_business and is_chat_command(text)) or text.lower() == "/stop":

@@ -547,6 +547,38 @@ runTest('Holiday greetings: replies warmly in UZ/RU/EN without hijacking hardwar
   assert.ok(longRes.reply.includes('samimiy tilaklaringiz'));
 });
 
+runTest('Holiday media: Apps Script webhook replies to captioned photos, stickers, and emojis', () => {
+  const { sandbox, sentMessages } = createHarness();
+  sandbox.handleTelegramBusinessMessage_({
+    business_connection_id: 'biz_hol',
+    chat: { id: 7001, type: 'private' },
+    from: { id: 7001, is_bot: false },
+    photo: [{ file_id: 'p1' }],
+    caption: 'Yangi yilingiz bilan! 🎄',
+  });
+  sandbox.handleTelegramBusinessMessage_({
+    business_connection_id: 'biz_hol',
+    chat: { id: 7001, type: 'private' },
+    from: { id: 7001, is_bot: false },
+    sticker: { emoji: '🎄', set_name: 'S_Novym_Godom_2027' },
+  });
+  sandbox.handleTelegramStandardMessage_({
+    chat: { id: 7002, type: 'private' },
+    from: { id: 7002, is_bot: false },
+    sticker: { emoji: '👍', set_name: 'PlainThumbs' },
+  });
+  sandbox.handleTelegramStandardMessage_({
+    chat: { id: 7003, type: 'private' },
+    from: { id: 7003, is_bot: false },
+    text: '🎄🎉',
+  });
+
+  assert.strictEqual(sentMessages.length, 3);
+  assert.ok(sentMessages[0].text.includes('Yangi yil bilan'));
+  assert.ok(sentMessages[1].text.toLowerCase().includes('с новым годом'));
+  assert.ok(sentMessages[2].text.includes('Yangi yil bilan'));
+});
+
 console.log(`\nApps Script Unit Suite Result: ${passed} passed, ${failed} failed.`);
 if (failed > 0) {
   process.exit(1);

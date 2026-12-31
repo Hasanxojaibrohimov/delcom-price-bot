@@ -229,6 +229,69 @@ def extract_text_local(filename: str, raw_bytes: bytes) -> Dict[str, Any]:
     }
 
 
+def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg") -> str:
+    """
+    Lightweight local OCR helper for greeting card photos (JPG/PNG) and static Telegram
+    stickers (WEBP). Handles transparent WEBP backgrounds and inverted dark-background
+    holiday cards (e.g. gold/white text on dark blue/red New Year backgrounds) with 0 AI tokens.
+    """
+    if not raw_bytes or len(raw_bytes) > MAX_DOC_SIZE_BYTES:
+        return ""
+    try:
+        from PIL import Image, ImageOps, ImageStat  # type: ignore
+        import pytesseract  # type: ignore
+
+        with Image.open(io.BytesIO(raw_bytes)) as src:
+            if src.width * src.height > 16_000_000:
+                return ""
+            img = ImageOps.exif_transpose(src)
+            # Composite transparent stickers (RGBA/LA/P) onto a clean white background
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                bg = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                img = Image.alpha_composite(bg, rgba).convert("RGB")
+            gray = img.convert("L")
+
+        gray.thumbnail((1800, 1800))
+        if max(gray.size) < 900:
+            scale = min(2.5, 1200 / max(1, max(gray.size)))
+            gray = gray.resize(
+                tuple(max(1, round(d * scale)) for d in gray.size),
+                Image.Resampling.LANCZOS,
+            )
+
+        norm = ImageOps.autocontrast(gray)
+
+        def _ocr_pass(im: Any) -> str:
+            try:
+                return pytesseract.image_to_string(im, lang="rus+eng", config="--psm 6", timeout=10) or ""
+            except Exception:
+                try:
+                    return pytesseract.image_to_string(im, lang="eng", config="--psm 6", timeout=10) or ""
+                except Exception:
+                    return ""
+
+        mean_luma = float(ImageStat.Stat(gray).mean[0]) if gray.size[0] and gray.size[1] else 128.0
+        # Dark holiday cards often have light/gold text on dark blue/red backgrounds -> invert first
+        candidates = [ImageOps.autocontrast(ImageOps.invert(gray)), norm] if mean_luma < 120 else [norm, ImageOps.autocontrast(ImageOps.invert(gray))]
+
+        best_text = ""
+        for idx, cand in enumerate(candidates):
+            txt = sanitize_document_text(_ocr_pass(cand))
+            if len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", txt)) > len(
+                re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)
+            ):
+                best_text = txt
+            # First pass already yielded solid readable text -> avoid second OCR pass
+            if idx == 0 and len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)) >= 12:
+                break
+        return best_text
+    except Exception as exc:
+        logger.debug("Holiday OCR skipped (%s): %s", filename, exc)
+        return ""
+
+
+
 def extract_hardware_candidate_lines(lines: List[str]) -> List[str]:
     """Filter out headers/totals/footers from extracted document lines to isolate product lines."""
     skip_re = re.compile(
