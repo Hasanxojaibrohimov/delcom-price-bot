@@ -401,6 +401,13 @@ class TestAIDelcomV6Core(unittest.TestCase):
 
 
 class TestDELCOMProHTTPAPI(AioHTTPTestCase):
+    async def get_client(self, server):
+        from unittest.mock import patch
+        self.enterContext(patch.dict("os.environ", ADMIN_PIN="fixture-admin"))
+        client = await super().get_client(server)
+        client.session.headers["X-Admin-Pin"] = "fixture-admin"
+        return client
+
     async def get_application(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.store = CatalogStore(state_path=os.path.join(self.tmpdir.name, "state.json"))

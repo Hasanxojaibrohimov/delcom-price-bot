@@ -110,15 +110,13 @@ class MiniAppContext:
 
         settings = self.storage.get_settings()
         pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
-        if not pin:
-            return True
         hdr_pin = (request.headers.get("X-Admin-Pin") or "").strip()
-        if hdr_pin and hmac.compare_digest(hdr_pin, pin):
+        if pin and hdr_pin and hmac.compare_digest(hdr_pin.encode(), pin.encode()):
             return True
         if self.bot_api_key:
             auth = request.headers.get("Authorization", "")
             key = request.headers.get("X-API-Key", "")
-            if hmac.compare_digest(auth, f"Bearer {self.bot_api_key}") or hmac.compare_digest(key, self.bot_api_key):
+            if hmac.compare_digest(auth.encode(), f"Bearer {self.bot_api_key}".encode()) or hmac.compare_digest(key.encode(), self.bot_api_key.encode()):
                 return True
         return False
 
@@ -466,12 +464,10 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
     # Admin API
     # -----------------------------------------------------------------------
     async def api_admin_auth_status(request: web.Request) -> web.Response:
-        settings = ctx.storage.get_settings()
-        pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
         return web.json_response(
             {
                 "ok": True,
-                "pin_required": bool(pin),
+                "pin_required": True,
                 "authorized": ctx.check_admin_auth(request),
             }
         )
@@ -481,7 +477,8 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
         settings = ctx.storage.get_settings()
         pin = (settings.get("admin_pin") or os.environ.get("ADMIN_PIN") or "").strip()
         entered = str(body.get("pin") or "").strip()
-        if not pin or entered == pin:
+        import hmac
+        if pin and hmac.compare_digest(entered.encode(), pin.encode()):
             return web.json_response({"ok": True})
         return web.json_response({"ok": False, "error": "PIN noto'g'ri"}, status=401)
 

@@ -334,6 +334,13 @@ class TestV5CoreOptimization(unittest.TestCase):
 
 
 class TestV5HTTPAndMonitoringAPI(AioHTTPTestCase):
+    async def get_client(self, server):
+        from unittest.mock import patch
+        self.enterContext(patch.dict("os.environ", ADMIN_PIN="fixture-admin"))
+        client = await super().get_client(server)
+        client.session.headers["X-Admin-Pin"] = "fixture-admin"
+        return client
+
     async def get_application(self):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.old_store = bot_mod.store
