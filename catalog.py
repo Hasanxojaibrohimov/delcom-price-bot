@@ -2510,8 +2510,9 @@ class CatalogStore:
         self.delcom_catalog_max_days: int = int(os.environ.get("DELCOM_CATALOG_MAX_DAYS", "185"))
         self.min_score: float = 0.55
         self.max_results: int = 5
-        # Stateful per-chat / per-session memory (stores PCBuildResult or custom config items)
-        self.chat_sessions: Dict[str, object] = {}
+        # Stateful per-chat / per-session memory (bounded LRU to keep 24/7 RAM flat)
+        from v6.memory_optimizer import BoundedLRUDict
+        self.chat_sessions: Dict[str, object] = BoundedLRUDict(maxsize=400)
         # V5 Smart Cache & Telemetry Store (SQLite)
         if cache_store is not None:
             self.cache_store = cache_store

@@ -72,6 +72,14 @@ def estimate_tokens(text: str) -> int:
 
 
 def estimate_model_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    m = str(model or "").strip().lower()
+    if (
+        not m
+        or m.endswith(":free")
+        or m == "openrouter/free"
+        or m.startswith(("local_", "zero_token", "ollama/", "@cf/", "openai/gpt-oss-"))
+    ):
+        return 0.0
     in_rate, out_rate = MODEL_PRICING_PER_1M.get(model, (0.20, 0.80))
     return round((input_tokens * in_rate + output_tokens * out_rate) / 1_000_000.0, 6)
 
@@ -684,6 +692,13 @@ class APIGuard:
             return True, "ok"
         now = time.time()
         with self._lock:
+            if len(self._user_hits) > 1000:
+                stale_keys = [
+                    uid for uid, hits in self._user_hits.items()
+                    if not hits or (now - hits[-1]) > 120.0
+                ]
+                for uid in stale_keys:
+                    self._user_hits.pop(uid, None)
             dq = self._user_hits[str(user_id)]
             while dq and now - dq[0] > 60.0:
                 dq.popleft()

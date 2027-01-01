@@ -17,7 +17,7 @@ from datetime import datetime
 from v6 import daily_sales
 from typing import Any, Dict, List, Optional
 
-from catalog import CatalogStore, Product, format_int, normalize_key, strip_supplier_artifacts
+from catalog import CatalogStore, format_int, normalize_key, strip_supplier_artifacts
 from miniapp_db import classify_product
 from v6.db import V6Database, utc_now_iso
 

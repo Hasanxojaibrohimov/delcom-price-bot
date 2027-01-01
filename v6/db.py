@@ -21,7 +21,7 @@ import json
 import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 TASHKENT_TZ = timezone(timedelta(hours=5))
 

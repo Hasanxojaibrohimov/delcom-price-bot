@@ -19,7 +19,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
-from catalog import CatalogStore, Product, format_int, strip_supplier_artifacts
+from catalog import CatalogStore, format_int, strip_supplier_artifacts
 from v6.db import V6Database
 
 CATEGORY_DETECTORS = [

@@ -30,13 +30,28 @@ import base64
 import os
 import time
 from datetime import datetime
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Dict, Optional
 
 from aiohttp import web
 
 from catalog import extract_iso_date, extract_xlsx_date, parse_age_xlsx, parse_fortpro_csv
 from miniapp_routes import MiniAppContext
 from v6.engine import AIDelcomV6Engine
+
+
+def _safe_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+async def _safe_json(req: web.Request) -> Optional[Dict[str, Any]]:
+    try:
+        body = await req.json()
+        return body if isinstance(body, dict) else None
+    except Exception:
+        return None
 
 
 def register_v6_routes(
@@ -67,13 +82,15 @@ def register_v6_routes(
     async def api_price_monitor(req: web.Request) -> web.Response:
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        limit = int(req.query.get("limit") or 40)
+        limit = max(1, min(200, _safe_int(req.query.get("limit"), 40) or 40))
         return web.json_response({"ok": True, **v6.price_monitor.get_monitor_dashboard(limit=limit)})
 
     async def api_upload_pricelist(req: web.Request) -> web.Response:
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        body = await req.json()
+        body = await _safe_json(req)
+        if body is None:
+            return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
         supplier = str(body.get("supplier") or "R23").strip()
         filename = str(body.get("filename") or "pricelist.xlsx").strip()
         b64 = str(body.get("content_b64") or "").strip()
@@ -283,10 +300,15 @@ def register_v6_routes(
     async def api_tender_analyze(req: web.Request) -> web.Response:
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        body = await req.json()
+        body = await _safe_json(req)
+        if body is None:
+            return web.json_response({"ok": False, "error": "JSON formati noto'g'ri"}, status=400)
         title = str(body.get("title") or "Tender texnik topshirig'i").strip()
         if body.get("content_b64") and body.get("filename"):
-            raw = base64.b64decode(body["content_b64"])
+            try:
+                raw = base64.b64decode(body["content_b64"])
+            except Exception:
+                return web.json_response({"ok": False, "error": "Base64 noto'g'ri"}, status=400)
             doc_res = v6.process_document_bytes(str(body["filename"]), raw)
             if not doc_res.get("ok"):
                 return web.json_response(doc_res, status=400)
@@ -300,7 +322,10 @@ def register_v6_routes(
     async def api_tender_detail(req: web.Request) -> web.Response:
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        t = v6.tender.get_tender(int(req.match_info["id"]))
+        tid = _safe_int(req.match_info.get("id"))
+        if tid is None:
+            return web.json_response({"ok": False, "error": "Tender ID noto'g'ri"}, status=400)
+        t = v6.tender.get_tender(tid)
         if not t:
             return web.json_response({"ok": False, "error": "Tender topilmadi"}, status=404)
         return web.json_response({"ok": True, "tender": t})
@@ -308,7 +333,9 @@ def register_v6_routes(
     async def api_tender_export(req: web.Request) -> web.StreamResponse:
         if not _auth(req):
             return web.json_response({"ok": False, "error": "Unauthorized"}, status=401)
-        tid = int(req.match_info["id"])
+        tid = _safe_int(req.match_info.get("id"))
+        if tid is None:
+            return web.json_response({"ok": False, "error": "Tender ID noto'g'ri"}, status=400)
         fmt = req.match_info["fmt"].lower()
         t = v6.tender.get_tender(tid)
         if not t:

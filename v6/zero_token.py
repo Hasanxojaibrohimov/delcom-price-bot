@@ -12,10 +12,10 @@ Goal (Section 15):
 
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 import re
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -97,23 +97,35 @@ TYPO_MAP: Dict[str, str] = {
 PREFERRED_CASE_COOLER_BRANDS_RE = re.compile(r"\b(fp\s*max|pccooler|pc\s*cooler)\b", re.I)
 
 
+_TYPO_VOCAB: Tuple[str, ...] = tuple(
+    dict.fromkeys(
+        list(TYPO_MAP.keys())
+        + list(HARDWARE_SYNONYMS.keys())
+        + [b.lower() for b in KNOWN_BRANDS]
+    )
+)
+
+
+@lru_cache(maxsize=512)
+def _fix_single_hardware_word(clean: str) -> Optional[str]:
+    if clean in TYPO_MAP:
+        return TYPO_MAP[clean]
+    if HAS_RAPIDFUZZ and len(clean) >= 5 and not re.search(r"\d", clean):
+        best = process.extractOne(clean, _TYPO_VOCAB, scorer=fuzz.ratio, score_cutoff=84)
+        if best:
+            matched_word = best[0]
+            return TYPO_MAP.get(matched_word, matched_word)
+    return None
+
+
 def fix_hardware_typos(text: str) -> str:
     """Fast local typo correction for Uzbek/Russian/English hardware queries (0 tokens)."""
     words = text.split()
     fixed: List[str] = []
-    vocab = list(TYPO_MAP.keys()) + list(HARDWARE_SYNONYMS.keys()) + [b.lower() for b in KNOWN_BRANDS]
     for w in words:
         clean = re.sub(r"[^a-z0-9а-яё'-]", "", w.lower())
-        if clean in TYPO_MAP:
-            fixed.append(TYPO_MAP[clean])
-            continue
-        if HAS_RAPIDFUZZ and len(clean) >= 5 and not re.search(r"\d", clean):
-            best = process.extractOne(clean, vocab, scorer=fuzz.ratio, score_cutoff=84)
-            if best:
-                matched_word = best[0]
-                fixed.append(TYPO_MAP.get(matched_word, matched_word))
-                continue
-        fixed.append(w)
+        corr = _fix_single_hardware_word(clean) if clean else None
+        fixed.append(corr if corr is not None else w)
     return " ".join(fixed)
 
 
@@ -199,7 +211,7 @@ class ZeroTokenEngine:
         Prioritizes DELCOM (and FP MAX / PCCooler for case/cooler).
         Uses ZERO AI tokens.
         """
-        from catalog import is_router_product, resolve_canonical_query_alias
+        from catalog import resolve_canonical_query_alias
 
         self._rebuild_index_if_needed()
         if not self._indexed_products:

@@ -31,7 +31,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from catalog import (
     CatalogStore,
     Product,
-    extract_quantity,
     format_int,
     parse_component_line,
     strip_supplier_artifacts,

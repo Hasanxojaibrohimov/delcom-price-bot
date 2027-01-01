@@ -29,7 +29,6 @@ import random
 import re
 import subprocess
 import time
-from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -43,6 +42,8 @@ from ai_router import SmartModelRouter
 from antigravity_agent import AntigravityPriceAgent
 from v6.agent_hub import AIDelcomAgentHub, GITHUB_AGENT_ECOSYSTEM
 from v6.ai_switch import local_only
+from v6.memory_optimizer import BoundedLRUDict, ThreadSafeTTLMap, get_ram_snapshot
+from v6.omnigent_orchestrator import OmnigentMetaHarness
 from card_renderer import render_live_product_card
 from catalog import (
     CatalogStore,
@@ -54,7 +55,6 @@ from catalog import (
     extract_xlsx_date,
     format_freshness_lines,
     format_int,
-    format_profit_report,
     match_holiday_greeting,
     match_holiday_sticker_or_media,
     merge_delcom_products,
@@ -131,7 +131,6 @@ from v6 import __product_name__, __version__
 from v6.admin_routes import register_v6_routes
 from v6.chat_controls import PersonalChatControls, is_chat_command
 from v6.engine import AIDelcomV6Engine
-from v6.price_monitor import parse_r23_price_file
 from v6.smart_memory import DISCOUNT_ASK_RE, serialize_build, serialize_custom_list
 
 BOOT_TIME_UTC = datetime.now(timezone.utc)
@@ -248,9 +247,15 @@ agent_hub = AIDelcomAgentHub(
     antigravity_agent=antigravity_agent,
     public_base_url=(os.environ.get("PUBLIC_BASE_URL") or "https://delcom-ai-agent-production.up.railway.app").rstrip("/"),
 )
+omnigent_harness = OmnigentMetaHarness(
+    agent_hub=agent_hub,
+    ai_router=ai_router,
+    external_registry=agent_hub.external_hub,
+)
+agent_hub.omnigent = omnigent_harness
 _catalog_sync_lock = asyncio.Lock()
-last_owner_reply: Dict[int, float] = {}
-last_bot_reply: Dict[int, float] = {}
+last_owner_reply = ThreadSafeTTLMap(maxsize=2000, ttl_seconds=7200.0)
+last_bot_reply = ThreadSafeTTLMap(maxsize=2000, ttl_seconds=7200.0)
 tg_connected = False
 tg_user_name = ""
 active_miniapp_ctx = None
@@ -1289,7 +1294,7 @@ async def daily_delcom_1900_loop() -> None:
             logger.error("Daily 19:00 Delcom sync error: %s", exc)
 
 
-_CACHED_SESSION_OBJECTS: Dict[str, Any] = {}
+_CACHED_SESSION_OBJECTS: Dict[str, Any] = BoundedLRUDict(maxsize=200)
 
 
 def _sync_v6_after_query(
@@ -1550,8 +1555,6 @@ async def process_smart_query(
         result = dict(result)
         result["coalesced"] = True
     if cache_ckey and sid and sid in st.chat_sessions:
-        if len(_CACHED_SESSION_OBJECTS) >= 200:
-            _CACHED_SESSION_OBJECTS.clear()
         _CACHED_SESSION_OBJECTS[cache_ckey] = st.chat_sessions[sid]
     if use_v6_hooks and isinstance(result, dict):
         _sync_v6_after_query(text, result, sid=sid, record_demand=True)
@@ -1931,13 +1934,28 @@ def check_api_auth(request: web.Request) -> bool:
 miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
 
 
+_PRIVATE_NO_CORS_PREFIXES = (
+    "/api/admin/",
+    "/api/v6/admin/",
+    "/api/profit",
+    "/api/settings",
+    "/api/fortpro",
+    "/api/r23",
+    "/api/compare",
+    "/api/sync",
+    "/api/sync-delcom",
+    "/api/search",
+    "/api/v1/monitoring",
+)
+
+
 @web.middleware
 async def cors_middleware(request: web.Request, handler) -> web.StreamResponse:
     if request.method == "OPTIONS":
         resp: web.StreamResponse = web.Response(status=204)
     else:
         resp = await handler(request)
-    if request.path == "/health" or request.path.startswith(("/api/admin/", "/api/v6/admin/")):
+    if request.path == "/health" or request.path.startswith(_PRIVATE_NO_CORS_PREFIXES):
         resp.headers["Cache-Control"] = "private, no-store"
         return resp
     resp.headers["Access-Control-Allow-Origin"] = "*"
@@ -2187,6 +2205,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                 "ai_switch": ai_router.switch_status(),
                 "antigravity_agent": antigravity_agent.status(),
                 "agents_hub": agent_hub.summary(),
+                "omnigent": omnigent_harness.status(),
+                "ram": get_ram_snapshot(),
                 "counts": store.counts(),
                 "v5_cards": cards_db.get_stats(),
                 "freshness": store.freshness_report(),
@@ -2259,10 +2279,15 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         )
 
     async def api_v1_quote(request: web.Request) -> web.Response:
-        body = await request.json()
-        text = str(body.get("text", "")).strip()
-        sid = str(body.get("session_id") or "").strip()
-        uid = str(body.get("user_id") or sid or request.remote or "web")
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
+        text = str(body.get("text", "")).strip()[:2000]
+        sid = str(body.get("session_id") or "").strip()[:120]
+        uid = str(body.get("user_id") or sid or request.remote or "web")[:120]
         record_profit = bool(body.get("record_profit", True))
         reply_on_no_match = bool(body.get("reply_on_no_match", True))
 
@@ -2742,6 +2767,33 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         res = await agent_hub.handle_mcp_jsonrpc(payload, include_admin=check_api_auth(request))
         return web.json_response(res)
 
+    async def api_v1_orchestrate_status(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **omnigent_harness.status()})
+
+    async def api_v1_orchestrate(request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"ok": False, "error": "JSON object expected"}, status=400)
+        text = str(body.get("text") or body.get("query") or "").strip()[:1500]
+        if not text:
+            return web.json_response({"ok": False, "error": "Missing 'text' field"}, status=400)
+        mode = str(body.get("mode") or "auto").strip()
+        crew_id = str(body.get("crew_id") or "").strip() or None
+        ext_id = str(body.get("external_agent_id") or "").strip() or None
+        sid = str(body.get("session_id") or "").strip()[:120]
+        res = await omnigent_harness.orchestrate(
+            text,
+            mode=mode,
+            crew_id=crew_id,
+            external_agent_id=ext_id,
+            session_id=sid,
+            include_admin=check_api_auth(request),
+        )
+        return web.json_response(res, status=200 if res.get("ok") else 400)
+
     app.router.add_get("/readyz", ready)
     app.router.add_get("/health", health)
     app.router.add_get("/openapi.json", openapi_json)
@@ -2751,6 +2803,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app.router.add_post("/api/v1/agents/external/probe", api_v1_external_agents_probe)
     app.router.add_post("/api/v1/agents/dispatch", api_v1_agents_dispatch)
     app.router.add_post("/api/v1/agents/{agent_id}/run", api_v1_agent_run)
+    app.router.add_get("/api/v1/orchestrate/status", api_v1_orchestrate_status)
+    app.router.add_post("/api/v1/orchestrate", api_v1_orchestrate)
     app.router.add_post("/mcp", api_mcp_endpoint)
     app.router.add_get("/api/v1/products", api_v1_products)
     app.router.add_post("/api/v1/quote", api_v1_quote)
