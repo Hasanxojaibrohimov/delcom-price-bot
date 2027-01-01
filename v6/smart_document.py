@@ -32,7 +32,7 @@ from datetime import datetime
 import hashlib
 import threading
 
-from catalog import TASHKENT_TZ
+from catalog import HOLIDAY_HARDWARE_GUARD_RE, PRICE_INTENT_RE, TASHKENT_TZ, match_holiday_sticker_or_media
 from v6.ai_switch import local_only
 
 logger = logging.getLogger("aidelcom-v6.smart_document")
@@ -338,12 +338,19 @@ def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg", *, i
             # Read sparse text first and keep the usual block mode for the fallback.
             psm = 11 if is_sticker and idx == 0 else 6
             txt = sanitize_document_text(_ocr_pass(cand, psm))
+            if is_sticker:
+                # Decorative lettering can produce a long but garbled sparse read.
+                # Prefer a complete greeting from either pass, even if it is shorter.
+                if PRICE_INTENT_RE.search(txt) or HOLIDAY_HARDWARE_GUARD_RE.search(txt):
+                    return txt
+                if match_holiday_sticker_or_media(is_sticker=True, ocr_text=txt):
+                    return txt
             if len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", txt)) > len(
                 re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)
             ):
                 best_text = txt
             # First pass already yielded solid readable text -> avoid second OCR pass
-            if idx == 0 and len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)) >= 12:
+            if not is_sticker and idx == 0 and len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)) >= 12:
                 break
         return best_text
     except Exception as exc:

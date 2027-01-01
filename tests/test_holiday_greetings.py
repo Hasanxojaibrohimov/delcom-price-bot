@@ -313,6 +313,26 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read.call_args.kwargs["config"], "--psm 11")
             self.assertIn("Yangi yilingiz bilan!", txt_webp)
 
+    def test_sticker_retries_long_but_unrecognized_sparse_text(self) -> None:
+        image = _make_image_bytes(fmt="WEBP")
+        # The sparse pass can confuse Cyrillic letters with Latin lookalikes.
+        sparse = "РОББИМ\nACPACHH!\nSTICKER ART"
+        block = "РОББИМ\nСИЗНИ\nАСРАСИН!"
+        with patch("pytesseract.image_to_string", side_effect=[sparse, block]) as read:
+            words = extract_holiday_ocr_text(image, is_sticker=True)
+        self.assertEqual([c.kwargs["config"] for c in read.call_args_list], ["--psm 11", "--psm 6"])
+        self.assertEqual(words, block)
+        key, reply = match_holiday_sticker_or_media(is_sticker=True, ocr_text=words)
+        self.assertEqual(key, "blessing")
+        self.assertNotRegex(reply.lower(), "hayit|8-mart|bayram")
+
+    def test_sticker_does_not_retry_clear_greetings_or_sales_queries(self) -> None:
+        image = _make_image_bytes(fmt="WEBP")
+        for text in ("КУНИНГИЗ ХАЙРЛИ ВА ФАЙЗЛИ ЎТСИН!", "Ҳайит муборак!", "RTX 5060 narxi qancha?"):
+            with self.subTest(text=text), patch("pytesseract.image_to_string", return_value=text) as read:
+                self.assertEqual(extract_holiday_ocr_text(image, is_sticker=True), text)
+                read.assert_called_once()
+
     def test_v6_engine_process_document_bytes_handles_holiday_photos(self) -> None:
         engine = AIDelcomV6Engine(self.store, data_dir=self.tmpdir.name)
         card_jpg = _make_image_bytes(fmt="JPEG", mode="RGB", color=(15, 20, 50))
