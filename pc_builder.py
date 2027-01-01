@@ -372,8 +372,8 @@ def classify_inventory(store: "CatalogStore") -> Dict[str, List[ClassifiedPart]]
             pools["ram"].append(make("ram", ram_type=ram_type, capacity_gb=cap, tier=tier, perf=perf))
             continue
 
-        # 4) SSD (internal only; exclude USB/external drives like Samsung T9)
-        if re.match(r"^ssd\b", low) and not re.search(r"(карман|бокс|box|кабель|переходник|адаптер|корпус|\busb\b|external|portable)", low):
+        # 4) SSD (internal only; exclude USB/external drives like Samsung T9 and enclosures/heatsinks)
+        if re.search(r"\bssd\b", low) and not re.search(r"(карман|бокс|box|кабель|переходник|адаптер|корпус|\busb\b|external|portable|радиатор|heatsink|cooler|кулер)", low):
             cap = 0
             m_tb = re.search(r"\b([124])\s*tb\b", low)
             m_gb = re.search(r"\b(128|240|256|480|500|512|1000|1024|2000|2048|4000)\s*gb\b", low)

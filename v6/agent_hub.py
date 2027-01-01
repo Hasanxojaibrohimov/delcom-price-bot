@@ -656,13 +656,22 @@ class AIDelcomAgentHub:
         # 20. System Guardian & 20-Provider V7 Switch Agent
         async def _system_guardian(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
             switch_info = self.ai_router.switch_status() if self.ai_router is not None else {}
-            providers_total = len(switch_info.get("provider_registry") or {})
+            registry = switch_info.get("provider_registry") or {}
+            providers_total = len(registry)
+            guard = getattr(self.ai_router, "guard", None) if self.ai_router is not None else None
+            free_limits = guard.status_summary() if guard is not None else {}
+            paid_disabled = [
+                name for name, info in registry.items()
+                if isinstance(info, dict) and info.get("policy") == "paid_disabled"
+            ]
             return {
                 "ok": True,
                 "agents_connected": len(self.agents),
                 "catalog_products": self.store.counts().get("total", 0),
                 "v7_external_providers_catalog": providers_total,
                 "local_only": bool((switch_info.get("checks") or {}).get("local_only", True)),
+                "paid_providers_disabled": len(paid_disabled),
+                "free_limits": free_limits,
                 "antigravity_sdk": self.antigravity_agent.status(),
                 "mcp_endpoint": f"{self.public_base_url}/mcp" if self.public_base_url else "/mcp",
             }

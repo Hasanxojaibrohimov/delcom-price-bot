@@ -590,6 +590,14 @@ def extract_specs(name: str, category: str, params: str = "") -> Dict[str, Any]:
 
     elif category == "case":
         specs["includes_psu"] = bool(re.search(r"\+\s*\d{3}w|с\s+блок\w*\s+питан|with\s+psu|\d{3}w\s+psu|\b450w\b", low))
+        is_matx_only = bool(re.search(r"\b(m-?atx|micro-?atx|mini-?tower|mini-?itx)\b", low)) and not bool(
+            re.search(r"(?<![a-z-])atx\b|mid-?tower|full-?tower", low)
+        )
+        specs["supports_atx"] = not is_matx_only
+
+    if category == "mb":
+        is_matx_mb = bool(re.search(r"\b(m-?atx|micro-?atx|[hbz]\d{3}m\b|a\d{3}m\b)", low))
+        specs["form_factor"] = "mATX" if is_matx_mb else "ATX"
 
     return specs
 
@@ -684,6 +692,16 @@ def check_build_compatibility(parts: Dict[str, Optional[Dict[str, Any]]]) -> Dic
             "severity": "warning",
             "uz": "Bu protsessorda ichki grafika yo'q — videokarta tanlash tavsiya etiladi",
             "ru": "У этого процессора нет встроенной графики — нужно добавить видеокарту",
+        })
+
+    # 4b. ATX Motherboard vs M-ATX-only Case
+    case = parts.get("case")
+    case_s = (case or {}).get("specs") or {}
+    if mb and case and mb_s.get("form_factor") == "ATX" and case_s.get("supports_atx") is False:
+        issues.append({
+            "severity": "error",
+            "uz": "ATX ona plata faqat M-ATX korpusga sig'maydi",
+            "ru": "Материнская плата ATX не поместится в корпус M-ATX",
         })
 
     # 5. Estimate 1080p FPS

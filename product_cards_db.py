@@ -178,10 +178,12 @@ class ProductCardsDB:
           - Identical products across Delcom / Age / FortPro / R23 merge into ONE card
             and use the latest dated price among available offers.
         """
-        from catalog import is_delcom_priority_case_cooler, is_in_stock
+        from catalog import TASHKENT_TZ, is_delcom_priority_case_cooler, is_in_stock
 
         now = _utc_now()
+        now_tz = datetime.now(TASHKENT_TZ)
         grouped: Dict[str, Dict[str, Any]] = {}
+        unconfirmed_stock_words = {"aniqlashtiriladi", "под заказ", "уточняйте", "noma'lum", "unknown"}
 
         for p in store.all_products():
             if p.price <= 0:
@@ -189,21 +191,36 @@ class ProductCardsDB:
             sig = _card_signature(p)
             sell_usd, sell_uzs = store.compute_unit_prices(p.price, p.currency, product=p)
             delcom_cc_prio = is_delcom_priority_case_cooler(p)
-            in_stock = is_in_stock(p.stock)
+            dt = store._parse_date(p.date)
+            is_fresh = True
+            if dt is not None:
+                max_days = (
+                    max(store.stale_max_days, store.delcom_catalog_max_days)
+                    if p.source.lower() == "delcom"
+                    else store.stale_max_days
+                )
+                if (now_tz - dt).days > max_days:
+                    is_fresh = False
             stock_qty = str(p.stock or "").strip()
+            stock_low = stock_qty.lower()
+            is_unconfirmed_only = stock_low in unconfirmed_stock_words
+            in_stock = is_fresh and is_in_stock(p.stock) and not is_unconfirmed_only
+            stock_confirmed = in_stock and stock_qty.isdigit() and int(stock_qty) > 0
             stock_status = self._format_stock_status(stock_qty, in_stock)
 
-            price_time = _price_time(p.date)
+            price_time = _price_time(p.date) if is_fresh else ""
             existing = grouped.get(sig.canonical_key)
             if existing is None:
                 grouped[sig.canonical_key] = {
                     "sig": sig,
                     "price_time": price_time,
+                    "is_fresh": is_fresh,
+                    "stock_confirmed": stock_confirmed,
                     "delcom_cc_prio": delcom_cc_prio,
                     "price_uzs": sell_uzs,
                     "price_usd": sell_usd,
                     "stock_status": stock_status,
-                    "stock_qty": stock_qty,
+                    "stock_qty": stock_qty if in_stock else "0",
                     "in_stock": in_stock,
                     "supplier": p.source,
                     "suppliers": [p.source],
@@ -216,19 +233,27 @@ class ProductCardsDB:
                 if in_stock and not existing["in_stock"]:
                     better = True
                 elif in_stock == existing["in_stock"]:
-                    if price_time != existing["price_time"]:
-                        better = price_time > existing["price_time"]
-                    elif delcom_cc_prio and not existing["delcom_cc_prio"]:
+                    if is_fresh and not existing["is_fresh"]:
                         better = True
-                    elif delcom_cc_prio == existing["delcom_cc_prio"] and sell_uzs < existing["best_uzs"]:
-                        better = True
+                    elif is_fresh == existing["is_fresh"]:
+                        if price_time != existing["price_time"]:
+                            better = price_time > existing["price_time"]
+                        elif delcom_cc_prio and not existing["delcom_cc_prio"]:
+                            better = True
+                        elif delcom_cc_prio == existing["delcom_cc_prio"]:
+                            if sell_uzs < existing["best_uzs"]:
+                                better = True
+                            elif sell_uzs == existing["best_uzs"] and stock_confirmed and not existing["stock_confirmed"]:
+                                better = True
                 if better:
                     existing["price_time"] = price_time
+                    existing["is_fresh"] = is_fresh
+                    existing["stock_confirmed"] = stock_confirmed
                     existing["delcom_cc_prio"] = delcom_cc_prio
                     existing["price_uzs"] = sell_uzs
                     existing["price_usd"] = sell_usd
                     existing["stock_status"] = stock_status
-                    existing["stock_qty"] = stock_qty
+                    existing["stock_qty"] = stock_qty if in_stock else "0"
                     existing["in_stock"] = in_stock
                     existing["supplier"] = p.source
                     existing["best_uzs"] = sell_uzs

@@ -527,19 +527,22 @@ def _catalog_reply_cards(reply, count):
     if len(titles) != count or len(set(titles)) != count:
         return []
     wanted = set(titles)
-    products = {}
+    cards_by_title: Dict[str, Dict[str, Any]] = {}
     for item in store.fresh_products():
         title = strip_supplier_artifacts(item.name).strip()
-        if title in wanted:
-            if title in products:
-                return []
-            products[title] = item
-    if len(products) != count:
+        if title not in wanted:
+            continue
+        card = cards_db.get_for_product(item)
+        if not card or not card.get("in_stock"):
+            continue
+        prev = cards_by_title.get(title)
+        if prev is not None and prev.get("product_id") != card.get("product_id"):
+            return []
+        if prev is None or (card.get("is_ready_verified") and not prev.get("is_ready_verified")):
+            cards_by_title[title] = card
+    if len(cards_by_title) != count:
         return []
-    cards = [cards_db.get_for_product(products[t]) for t in titles]
-    if any(not c or not c.get("in_stock") for c in cards):
-        return []
-    return cards
+    return [cards_by_title[t] for t in titles]
 
 
 async def send_telethon_product_card(
