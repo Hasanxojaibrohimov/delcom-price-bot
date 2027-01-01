@@ -19,12 +19,12 @@ def decode(encoded):
 
 
 _DARIAN_ACCESSORY_RE = re.compile(
-    r"\b(кронштейн|bracket|mount|holder|стойка|подставка|кабель|cable|adapter|переходник|шнур|салфетк|чистящ)\b",
+    r"\b(кронштейн|kronshteyn|bracket|mount|holder|стойка|подставка|кабель|cable|adapter|переходник|шнур|салфетк|чистящ)\b",
     re.I,
 )
 _DARIAN_ACCESSORY_PREFIX_RE = re.compile(
     r"^\s*(кронштейн|kronshteyn|bracket|mount|holder|стойка|подставка|кабель|cable|adapter|переходник|шнур|салфетк|чистящ)\b"
-    r"|\b(для\s+монитор\w*|for\s+monitor\w*|monitor\s+(?:bracket|mount|stand|arm|holder|cable))\b",
+    r"|\b(для\s+монитор\w*|for\s+monitor\w*|monitor\s+(?:bracket|arm|holder|cable))\b",
     re.I,
 )
 _DARIAN_NON_MONITOR_RE = re.compile(
@@ -48,35 +48,47 @@ _DARIAN_NON_MONITOR_PREFIX_RE = re.compile(
     re.I,
 )
 _DARIAN_MONITOR_HINT_RE = re.compile(r"\b(monitor|монитор)\b", re.I)
-_DARIAN_DIAGONAL_RE = re.compile(r"(?:^|[\s(/])(1[89]|2[0-9]|3[0-9]|4[0-9])(?:\.\d)?\s*(?:[\"”″]|дюйм|inch|\b)", re.I)
+_DARIAN_DIAGONAL_RE = re.compile(r"(?:^|[\s(/\-])(1[89]|2[0-9]|3[0-9]|4[0-9])(?:\.\d)?\s*(?:[\"”″']|дюйм|inch)", re.I)
 _DARIAN_PANEL_SPEC_RE = re.compile(
-    r"\b(ips|va|tn|oled|qd-?oled|qled|mini-?led|\d{2,3}\s*hz|\d{2,3}\s*гц|fhd|full\s*hd|qhd|wqhd|uhd|4k|2k|curved|frameless|ultrawide|vesa|displayport|hdmi|vga)\b",
+    r"\b(ips|va|tn|oled|qd-?oled|qled|mini-?led|led|lcd|tft|wled|\d{2,3}\s*hz|\d{2,3}\s*гц|"
+    r"fhd|full\s*hd|qhd|wqhd|uhd|4k|2k|1920\s*[xх]\s*1080|2560\s*[xх]\s*1440|3840\s*[xх]\s*2160|"
+    r"curved|frameless|ultrawide|vesa|displayport|hdmi|vga|pivot|odyssey|ultragear|proart|ultrasharp|thinkvision|viewfinity|optix)\b",
     re.I,
 )
 
 
-def _is_darian_monitor_record(name: str, brand: str = "", model: str = "") -> bool:
-    """Return True only when a Darian E153 row represents an actual monitor (never accessories or other goods)."""
+def _darian_reject_reason(name: str, brand: str = "", model: str = "") -> str:
+    """Return empty string if record is a valid monitor, or a safe keyword reason if rejected."""
     name_s = str(name or "").strip()
     text = f"{name_s} {brand} {model}".strip()
     if not text:
-        return False
-    # Always reject explicit accessories (brackets, cables, stands, mounts "for monitor") and non-monitor prefixes
-    if _DARIAN_ACCESSORY_PREFIX_RE.search(name_s):
-        return False
-    if _DARIAN_NON_MONITOR_PREFIX_RE.search(name_s):
-        return False
-    # Genuine monitors with explicit monitor label or diagonal + display specs may mention features like VESA mount,
-    # KVM switch, built-in webcam, HDMI cable, or adjustable stand without being rejected.
+        return "empty"
+    m = _DARIAN_ACCESSORY_PREFIX_RE.search(name_s)
+    if m:
+        return f"acc_prefix:{m.group(0).strip().lower()[:24]}"
+    m = _DARIAN_NON_MONITOR_PREFIX_RE.search(name_s)
+    if m:
+        return f"nonmon_prefix:{m.group(0).strip().lower()[:24]}"
+    if re.search(r"\b(телевизор|smart\s*tv)\b", name_s, re.I) and not _DARIAN_MONITOR_HINT_RE.search(name_s):
+        return "nonmon:tv"
     looks_like_monitor = bool(
         _DARIAN_MONITOR_HINT_RE.search(name_s)
-        or (_DARIAN_DIAGONAL_RE.search(name_s) and _DARIAN_PANEL_SPEC_RE.search(name_s))
+        or _DARIAN_DIAGONAL_RE.search(name_s)
+        or _DARIAN_PANEL_SPEC_RE.search(name_s)
     )
-    if _DARIAN_ACCESSORY_RE.search(text) and not looks_like_monitor:
-        return False
-    if _DARIAN_NON_MONITOR_RE.search(text) and not looks_like_monitor:
-        return False
-    return True
+    if not looks_like_monitor:
+        m = _DARIAN_ACCESSORY_RE.search(text)
+        if m:
+            return f"acc:{m.group(0).strip().lower()[:24]}"
+        m = _DARIAN_NON_MONITOR_RE.search(text)
+        if m:
+            return f"nonmon:{m.group(0).strip().lower()[:24]}"
+    return ""
+
+
+def _is_darian_monitor_record(name: str, brand: str = "", model: str = "") -> bool:
+    """Return True only when a Darian E153 row represents an actual monitor (never accessories or other goods)."""
+    return not _darian_reject_reason(name, brand, model)
 
 
 def load_darian(store, timestamp):
@@ -100,15 +112,16 @@ def load_darian(store, timestamp):
                 and store.by_source["darian"][0].stock == status):
             return
         products, seen = [], set()
-        skipped_non_monitors = 0
+        skipped_reasons = []
         for row in data["items"]:
             if not isinstance(row, (list, tuple)) or len(row) < 5:
                 raise ValueError("invalid monitor record")
             sku, name, brand, model, usd = row[:5]
             if not isinstance(sku, str) or not isinstance(name, str) or not isinstance(brand, str) or not isinstance(model, str):
                 raise ValueError("invalid monitor record")
-            if not _is_darian_monitor_record(name, brand, model):
-                skipped_non_monitors += 1
+            reason = _darian_reject_reason(name, brand, model)
+            if reason:
+                skipped_reasons.append(reason)
                 continue
             if (not sku.startswith("E153-") or sku in seen or not name.strip() or not model.strip()
                     or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd <= 0):
@@ -118,12 +131,13 @@ def load_darian(store, timestamp):
                                     status,
                                     "Darian E153", "Opt", dt.isoformat(), ""))
         if len(products) != 74:
-            raise ValueError(f"incomplete monitor feed: loaded={len(products)} skipped={skipped_non_monitors}")
+            tags = ",".join(skipped_reasons[:8])
+            raise ValueError(f"incomplete monitor feed: loaded={len(products)} skipped={len(skipped_reasons)} tags=[{tags}]")
         store.set_source_products("darian", products, timestamp)
         log.info("Darian E153 loaded %d monitors (skipped_non_monitors=%d), price date %s, stock confirmation %s",
-                 len(products), skipped_non_monitors, dt, confirmed)
+                 len(products), len(skipped_reasons), dt, confirmed)
     except (ValueError, KeyError, OSError, TypeError, EOFError) as exc:
-        log.error("Darian feed rejected: %s (%s)", type(exc).__name__, str(exc)[:120])
+        log.error("Darian feed rejected: %s (%s)", type(exc).__name__, str(exc)[:160])
 
 
 @lru_cache(maxsize=1)
