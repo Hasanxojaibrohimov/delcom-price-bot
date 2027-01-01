@@ -286,7 +286,7 @@ def extract_text_local(filename: str, raw_bytes: bytes) -> Dict[str, Any]:
     }
 
 
-def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg") -> str:
+def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg", *, is_sticker: bool = False) -> str:
     """
     Lightweight local OCR helper for greeting card photos (JPG/PNG) and static Telegram
     stickers (WEBP). Handles transparent WEBP backgrounds and inverted dark-background
@@ -319,12 +319,12 @@ def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg") -> s
 
         norm = ImageOps.autocontrast(gray)
 
-        def _ocr_pass(im: Any) -> str:
+        def _ocr_pass(im: Any, psm: int) -> str:
             try:
-                return pytesseract.image_to_string(im, lang="rus+eng", config="--psm 6", timeout=10) or ""
+                return pytesseract.image_to_string(im, lang="rus+eng", config=f"--psm {psm}", timeout=10) or ""
             except Exception:
                 try:
-                    return pytesseract.image_to_string(im, lang="eng", config="--psm 6", timeout=10) or ""
+                    return pytesseract.image_to_string(im, lang="eng", config=f"--psm {psm}", timeout=10) or ""
                 except Exception:
                     return ""
 
@@ -334,7 +334,10 @@ def extract_holiday_ocr_text(raw_bytes: bytes, filename: str = "photo.jpg") -> s
 
         best_text = ""
         for idx, cand in enumerate(candidates):
-            txt = sanitize_document_text(_ocr_pass(cand))
+            # Sticker lettering often sits in separate banners around an illustration.
+            # Read sparse text first and keep the usual block mode for the fallback.
+            psm = 11 if is_sticker and idx == 0 else 6
+            txt = sanitize_document_text(_ocr_pass(cand, psm))
             if len(re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", txt)) > len(
                 re.findall(r"[a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]", best_text)
             ):

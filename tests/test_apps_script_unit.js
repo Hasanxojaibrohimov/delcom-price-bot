@@ -547,7 +547,7 @@ runTest('Holiday greetings: replies warmly in UZ/RU/EN without hijacking hardwar
   assert.ok(longRes.reply.includes('samimiy tilaklaringiz'));
 });
 
-runTest('Holiday media: Apps Script webhook replies to captioned photos, stickers, and emojis', () => {
+runTest('Holiday media: reply to captions and plain emojis, ignore sticker metadata', () => {
   const { sandbox, sentMessages } = createHarness();
   sandbox.handleTelegramBusinessMessage_({
     business_connection_id: 'biz_hol',
@@ -573,10 +573,22 @@ runTest('Holiday media: Apps Script webhook replies to captioned photos, sticker
     text: '🎄🎉',
   });
 
-  assert.strictEqual(sentMessages.length, 3);
+  assert.strictEqual(sentMessages.length, 2);
   assert.ok(sentMessages[0].text.includes('Yangi yil bilan'));
-  assert.ok(sentMessages[1].text.toLowerCase().includes('с новым годом'));
-  assert.ok(sentMessages[2].text.includes('Yangi yil bilan'));
+  assert.ok(sentMessages[1].text.includes('Yangi yil bilan'));
+});
+
+runTest('Sticker packs cannot trigger Hayit or March 8 in standard or Business chats', () => {
+  const { sandbox, sentMessages } = createHarness();
+  for (const sticker of [{ emoji: '🙏', set_name: 'RamazonHayitPack' },
+                         { emoji: '🌷', set_name: '8MartPack' }]) {
+    const msg = { chat: { id: 7001, type: 'private' }, from: { id: 7001 }, sticker };
+    sandbox.handleTelegramStandardMessage_(msg);
+    sandbox.handleTelegramBusinessMessage_({ ...msg, business_connection_id: 'biz_hol' });
+  }
+  assert.strictEqual(sentMessages.length, 0);
+  assert.strictEqual(sandbox.matchHolidayStickerOrMedia_({ document: { file_name: '8mart.webp' } }), null);
+  assert.strictEqual(sandbox.matchHolidayStickerOrMedia_({ video: { file_name: 'yangi_yil.mp4' } }).key, 'new_year');
 });
 
 console.log(`\nApps Script Unit Suite Result: ${passed} passed, ${failed} failed.`);

@@ -278,17 +278,9 @@ class TelegramBotAPIRunner:
         Inspect captionless Telegram stickers, holiday greeting photos (via local OCR),
         and GIF/video greetings (via filename) for Bot API & Telegram Business messages.
         """
-        # 1) Telegram sticker (explicit set_name first, then static WEBP / thumbnail OCR, then emoji fallback)
+        # 1) Read the specific sticker, never infer a holiday from a shared pack or emoji.
         sticker = msg.get("sticker")
         if isinstance(sticker, dict):
-            st_emoji = str(sticker.get("emoji") or "")
-            st_set = str(sticker.get("set_name") or "")
-            # Check explicit pack name first (no download needed for clear packs like NewYear2027 / JumaPack)
-            hit = match_holiday_sticker_or_media(set_name=st_set)
-            if hit is not None:
-                return hit
-            # Read text printed on static WEBP sticker (or animated/video thumbnail) BEFORE relying on emoji
-            # so a "Juma Ayyomi Muborak!" sticker with 🕌 emoji is never confused with Hayit!
             is_static = not bool(sticker.get("is_animated")) and not bool(sticker.get("is_video"))
             file_id = str(sticker.get("file_id") or "") if is_static else ""
             if not file_id:
@@ -299,10 +291,10 @@ class TelegramBotAPIRunner:
             if file_id:
                 raw = await self._download_file_bytes(session, token, file_id, max_bytes=2 * 1024 * 1024)
                 if raw:
-                    ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "sticker.webp")
+                    ocr_txt = await asyncio.to_thread(extract_holiday_ocr_text, raw, "sticker.webp", is_sticker=True)
             return match_holiday_sticker_or_media(
-                emoji=st_emoji,
-                set_name=st_set,
+                is_sticker=True,
+                caption=str(msg.get("caption") or ""),
                 ocr_text=ocr_txt,
             )
 
@@ -693,7 +685,11 @@ class TelegramBotAPIRunner:
                 text[:100],
             )
 
-        if not text:
+        # Never allow voice/stranger messages to execute admin dot-commands.
+        if text.startswith(".") or (is_business and is_chat_command(text)) or text.lower() == "/stop":
+            return
+
+        if not text or isinstance(msg.get("sticker"), dict):
             hol_media = await self._detect_media_holiday_reply(session, token, msg)
             if hol_media is not None:
                 _, hol_reply = hol_media
@@ -721,9 +717,6 @@ class TelegramBotAPIRunner:
                         f"ℹ️ Sabab: Rasmda mahsulot yoki bayram tabrigi aniqlanmadi{gv_line}\n"
                         "👉 O‘zingiz ko‘rib javob berishingiz mumkin."
                     )
-            return
-        # Never allow voice/stranger messages to execute admin dot-commands
-        if text.startswith(".") or (is_business and is_chat_command(text)) or text.lower() == "/stop":
             return
 
         if text.startswith("/start") and not is_business:

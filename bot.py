@@ -68,12 +68,10 @@ from catalog import (
     parse_telegram_price_post,
     strip_supplier_artifacts,
 )
-from v6.google_vision_search import analyze_image_google_vision, get_google_vision_status
+from v6.google_vision_search import get_google_vision_status
 from v6.smart_document import (
-    analyze_product_image_groq,
     extract_holiday_ocr_text,
     get_photo_vision_status,
-    is_photo_vision_override_active,
     set_photo_vision_api_key,
 )
 from delcom_sync import run_incremental_delcom_sync, seconds_until_next_1900_tashkent
@@ -3807,11 +3805,9 @@ async def main() -> None:
                     _record_tg_reply("dm", True)
                     return
 
-            # Fast path 2: holiday stickers (emoji, set_name, or static WEBP OCR) & holiday GIF/video greetings
+            # Stickers are not product photos. Only their visible words can establish
+            # an occasion, never a pack name, filename, emoji or vision classification.
             if is_non_doc_media:
-                st_emoji = ""
-                st_set = ""
-                st_is_static_img = False
                 if sticker_doc is not None:
                     st_mime = str(getattr(sticker_doc, "mime_type", "") or "").lower()
                     st_size = int(getattr(sticker_doc, "size", 0) or 0)
@@ -3819,63 +3815,22 @@ async def main() -> None:
                         (st_mime in {"image/webp", "image/png", "image/jpeg"} or doc_ext in {"webp", "png", "jpg", "jpeg"})
                         and st_size <= 1_500_000
                     )
-                    for attr in getattr(sticker_doc, "attributes", None) or []:
-                        alt = getattr(attr, "alt", None)
-                        if alt and not st_emoji:
-                            st_emoji = str(alt)
-                        ss = getattr(attr, "stickerset", None)
-                        if ss is not None:
-                            sname = getattr(ss, "short_name", None)
-                            if sname and not st_set:
-                                st_set = str(sname)
-                # 1) Check explicit metadata (caption, set_name, filename) WITHOUT ambiguous emoji first
-                hol_media = match_holiday_sticker_or_media(
-                    set_name=st_set,
-                    filename=fname,
-                    caption=text,
-                )
-                # 2) For Telegram stickers, read printed text on the sticker (OCR) BEFORE relying on emoji
-                # so a "Juma Ayyomi Muborak!" sticker with 🕌 emoji is never confused with Hayit!
-                st_ocr = ""
-                raw_st: Optional[bytes] = None
-                if hol_media is None and sticker_doc is not None:
+                    st_ocr = ""
+                    raw_st = None
                     try:
                         if st_is_static_img:
                             raw_st = await event.download_media(bytes)
                         elif getattr(sticker_doc, "thumbs", None):
                             raw_st = await event.download_media(bytes, thumb=-1)
                         if raw_st:
-                            st_ocr = await asyncio.to_thread(extract_holiday_ocr_text, raw_st, fname or "sticker.webp")
+                            st_ocr = await asyncio.to_thread(extract_holiday_ocr_text, raw_st, fname, is_sticker=True)
                     except Exception as exc:
                         logger.debug("Holiday sticker OCR skipped chat=%s: %s", chat_id, exc)
-                if hol_media is None:
-                    hol_media = match_holiday_sticker_or_media(
-                        emoji=st_emoji,
-                        set_name=st_set,
-                        filename=fname,
-                        caption=text,
-                        ocr_text=st_ocr,
-                    )
-                if hol_media is None and sticker_doc is not None and raw_st:
-                    try:
-                        gv_st = await asyncio.to_thread(analyze_image_google_vision, raw_st, caption=text)
-                        if gv_st and gv_st.get("ok") and gv_st.get("kind") == "holiday" and gv_st.get("reply"):
-                            hol_media = (str(gv_st.get("holiday_key") or "holiday"), str(gv_st["reply"]))
-                    except Exception as exc:
-                        logger.debug("Google Vision sticker check skipped chat=%s: %s", chat_id, exc)
-                if hol_media is None and sticker_doc is not None and raw_st and is_photo_vision_override_active():
-                    try:
-                        vis_st = await asyncio.to_thread(analyze_product_image_groq, raw_st, caption=text)
-                        if vis_st and vis_st.get("ok") and vis_st.get("image_type") == "holiday_greeting":
-                            vt = str(vis_st.get("visible_text") or "").strip()
-                            hol_media = match_holiday_sticker_or_media(caption=text, ocr_text=vt)
-                            if hol_media is None:
-                                hk = str(vis_st.get("holiday_type") or "new_year").strip() or "new_year"
-                                hl = str(vis_st.get("language") or "uz").strip() or "uz"
-                                from catalog import _holiday_reply_for_key
-                                hol_media = (hk, _holiday_reply_for_key(hk, hl, is_long=False))
-                    except Exception as exc:
-                        logger.debug("Groq Vision sticker check skipped chat=%s: %s", chat_id, exc)
+                    hol_media = match_holiday_sticker_or_media(is_sticker=True, caption=text, ocr_text=st_ocr)
+                    if hol_media is None:
+                        return
+                else:
+                    hol_media = match_holiday_sticker_or_media(filename=fname, caption=text)
                 if hol_media is not None:
                     last_bot_reply[chat_id] = time.time()
                     await _safe_reply(event, hol_media[1], is_saved=False)
