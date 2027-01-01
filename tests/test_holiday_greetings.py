@@ -198,24 +198,12 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hayit ayyomi", hayit_sticker[1])
         self.assertNotIn("Juma", hayit_sticker[1])
 
-        # Sticker pack & emoji cases
-        ny_uz = match_holiday_sticker_or_media(emoji="🎄", set_name="NewYear2027")
-        self.assertIsNotNone(ny_uz)
-        self.assertEqual(ny_uz[0], "new_year")
-        self.assertIn("Yangi yil bilan", ny_uz[1])
-
-        ny_ru = match_holiday_sticker_or_media(emoji="🎅", set_name="S_Novym_Godom_2027")
-        self.assertIsNotNone(ny_ru)
-        self.assertEqual(ny_ru[0], "new_year")
-        self.assertIn("с новым годом", ny_ru[1].lower())
-
-        eid_st = match_holiday_sticker_or_media(emoji="🕌", set_name="RamazonHayitPack")
-        self.assertIsNotNone(eid_st)
-        self.assertEqual(eid_st[0], "eid")
-
-        juma_pack = match_holiday_sticker_or_media(emoji="🕌", set_name="JumaTabrikPack")
-        self.assertIsNotNone(juma_pack)
-        self.assertEqual(juma_pack[0], "juma")
+        # Packs contain reactions and everyday wishes too. Metadata alone is insufficient.
+        for emoji, pack in (("🎄", "NewYear2027"), ("🎅", "S_Novym_Godom_2027"),
+                            ("🕌", "RamazonHayitPack"), ("🕌", "JumaTabrikPack"),
+                            ("🙏", "HayitTabrik"), ("🌷", "8MartPack")):
+            with self.subTest(pack=pack):
+                self.assertIsNone(match_holiday_sticker_or_media(emoji=emoji, set_name=pack))
 
         gif_ny = match_holiday_sticker_or_media(filename="yangi_yil_tabrik_2027.mp4")
         self.assertIsNotNone(gif_ny)
@@ -235,16 +223,94 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
             match_holiday_sticker_or_media(ocr_text="GIGABYTE H610M K DDR4 Motherboard")
         )
 
+    def test_sticker_wishes_take_priority_over_misleading_tags(self) -> None:
+        for words, expected in (
+            ("РОББИМ СИЗНИ АСРАСИН!", "blessing"),
+            ("РОББИМ\n\nАСРАСИН!", "blessing"),
+            ("Robbim sizni asrasin!", "blessing"),
+            ("КУНИНГИЗ ХАЙРЛИ ВА ФАЙЗЛИ ЎТСИН!", "day_wish"),
+            ("КУНИНГИЗ\nХАПРПИ БА ФАЙЗПИ\nСИН!", "day_wish"),
+            ("Kuningiz xayrli va fayzli o‘tsin!", "day_wish"),
+        ):
+            with self.subTest(words=words):
+                key, reply = match_holiday_sticker_or_media(
+                    set_name="RamazonHayitPack", emoji="🌷", filename="8mart.webp", ocr_text=words,
+                )
+                self.assertEqual(key, expected)
+                self.assertNotRegex(reply.lower(), r"hayit|8-mart|bayram|tabrik|juma|yangi yil")
+
+    def test_unreadable_or_unrelated_stickers_stay_silent(self) -> None:
+        for words in ("", "🌷", "🎄", "РАҲМАТ!", "РАХМАТИ", "🙏", "Ramazon muborak!", "18-mart bilan!",
+                      "Sizga sog‘lik va baxt tilayman", "8-mart bilan! RTX 5060 narxi qancha?"):
+            with self.subTest(words=words):
+                self.assertIsNone(match_holiday_sticker_or_media(
+                    is_sticker=True, filename="hayit.webp", ocr_text=words,
+                ))
+
+    def test_sticker_holidays_require_visible_greetings(self) -> None:
+        for words, key in (("8-mart bayramingiz bilan!", "march_8"), ("Ҳайит муборак!", "eid"),
+                           ("Juma muborak!", "juma"), ("С Новым годом!", "new_year"),
+                           ("Navro'z muborak!", "navroz")):
+            with self.subTest(words=words):
+                hit = match_holiday_sticker_or_media(emoji="🌷", set_name="OtherPack", ocr_text=words)
+                self.assertEqual(hit[0], key)
+
+    async def test_business_sticker_checks_words_before_pack_name(self) -> None:
+        runner = TelegramBotAPIRunner(store=self.store, storage=Mock(), cards_db=self.cards_db,
+                                      search_engine=self.zero_search)
+        runner._api_call = AsyncMock()
+        runner._download_file_bytes = AsyncMock(return_value=b"sticker")
+        for words, pack, emoji, expected in (
+            ("РОББИМ\nСИЗНИ АСРАСИН!", "HayitPack", "🙏", "Robbim sizni ham asrasin"),
+            ("КУНИНГИЗ\nХАЙРЛИ ВА ФАЙЗЛИ ЎТСИН!", "8MartPack", "🌷", "kuningiz xayrli"),
+            ("", "8MartPack", "🌷", None),
+            ("РАҲМАТ!", "RamazonHayitPack", "🙏", None),
+        ):
+            with self.subTest(words=words):
+                runner._api_call.reset_mock()
+                msg = {"chat": {"id": 9907, "type": "private"}, "from": {"id": 9907},
+                       "business_connection_id": "biz_st",
+                       "sticker": {"file_id": "id", "set_name": pack, "emoji": emoji}}
+                with patch("tg_bot_api.extract_holiday_ocr_text", return_value=words) as ocr:
+                    await runner._handle_message(None, "tok", msg, is_business=True)
+                ocr.assert_called_once_with(b"sticker", "sticker.webp", is_sticker=True)
+                if expected:
+                    runner._api_call.assert_awaited_once()
+                    reply = runner._api_call.await_args.args[3]["text"]
+                    self.assertIn(expected, reply)
+                    self.assertNotRegex(reply.lower(), "hayit|8-mart|bayram")
+                else:
+                    runner._api_call.assert_not_awaited()
+
+    async def test_video_sticker_uses_only_thumbnail_text(self) -> None:
+        runner = TelegramBotAPIRunner(store=self.store, storage=Mock(), cards_db=self.cards_db,
+                                      search_engine=self.zero_search)
+        runner._api_call = AsyncMock()
+        runner._download_file_bytes = AsyncMock(return_value=b"preview")
+        msg = {
+            "chat": {"id": 9908, "type": "private"},
+            "from": {"id": 9908},
+            "sticker": {"is_video": True, "file_id": "video", "emoji": "🌷", "set_name": "8MartPack",
+                        "thumbnail": {"file_id": "thumb"}},
+        }
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value="") as ocr:
+            await runner._handle_message(None, "tok", msg)
+        self.assertEqual(runner._download_file_bytes.await_args.args[2], "thumb")
+        ocr.assert_called_once_with(b"preview", "sticker.webp", is_sticker=True)
+        runner._api_call.assert_not_awaited()
+
     def test_holiday_ocr_helper_handles_dark_jpg_and_transparent_webp(self) -> None:
         dark_jpg = _make_image_bytes(fmt="JPEG", mode="RGB", color=(15, 25, 65))
         webp_rgba = _make_image_bytes(fmt="WEBP", mode="RGBA", color=(0, 0, 0, 0))
 
-        with patch("pytesseract.image_to_string", return_value="С Новым 2027 годом!"):
+        with patch("pytesseract.image_to_string", return_value="С Новым 2027 годом!") as read:
             txt_jpg = extract_holiday_ocr_text(dark_jpg, "postcard.jpg")
+            self.assertEqual(read.call_args.kwargs["config"], "--psm 6")
             self.assertIn("С Новым 2027 годом!", txt_jpg)
 
-        with patch("pytesseract.image_to_string", return_value="Yangi yilingiz bilan!"):
-            txt_webp = extract_holiday_ocr_text(webp_rgba, "sticker.webp")
+        with patch("pytesseract.image_to_string", return_value="Yangi yilingiz bilan!") as read:
+            txt_webp = extract_holiday_ocr_text(webp_rgba, "sticker.webp", is_sticker=True)
+            self.assertEqual(read.call_args.kwargs["config"], "--psm 11")
             self.assertIn("Yangi yilingiz bilan!", txt_webp)
 
     def test_v6_engine_process_document_bytes_handles_holiday_photos(self) -> None:
@@ -302,15 +368,16 @@ class TestHolidayGreetings(unittest.IsolatedAsyncioTestCase):
         runner._api_call = AsyncMock()
         runner._download_file_bytes = AsyncMock(return_value=_make_image_bytes(fmt="JPEG"))
 
-        # 1) Holiday sticker by emoji + set_name (no download needed!)
+        # 1) Even a seasonal pack requires visible words on this particular sticker.
         sticker_msg = {
             "chat": {"id": 9901, "type": "private"},
             "from": {"id": 9901, "is_bot": False},
             "business_connection_id": "biz_st",
             "sticker": {"emoji": "🎄", "set_name": "NewYear2027", "file_id": "st_1"},
         }
-        await runner._handle_message(None, "tok", sticker_msg, is_business=True)
-        runner._download_file_bytes.assert_not_awaited()
+        with patch("tg_bot_api.extract_holiday_ocr_text", return_value="Yangi yil bilan!"):
+            await runner._handle_message(None, "tok", sticker_msg, is_business=True)
+        runner._download_file_bytes.assert_awaited_once()
         runner._api_call.assert_awaited_once()
         st_payload = runner._api_call.await_args.args[3]
         self.assertEqual(st_payload["business_connection_id"], "biz_st")

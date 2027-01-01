@@ -537,7 +537,7 @@ def _is_heartfelt_blessing_message(text: str) -> bool:
 
 
 _HOLIDAY_NEW_YEAR_EMOJIS = ("🎄", "🎅", "🤶", "☃", "⛄", "🎆", "🎇", "🥂", "🍾")
-# Shared by BOTH Juma and Hayit — never assume Hayit without explicit text or set_name!
+# A mosque alone cannot distinguish Juma from Hayit.
 _HOLIDAY_ISLAMIC_EMOJIS = ("🕌", "☪", "🕋")
 _HOLIDAY_PARTY_EMOJIS = ("🎉", "🎊", "🥳")
 _HOLIDAY_EXTRA_FESTIVE_EMOJIS = ("✨", "🎁", "❄", "🌟", "⭐", "🌸", "💐", "🌷", "🌙")
@@ -818,8 +818,8 @@ def _holiday_reply_for_key(key: str, lang: str = "uz", is_long: bool = False) ->
     }[lang]
 
 
-def _match_holiday_emoji_only(text: str, *, allow_single_party: bool = False) -> Optional[Tuple[str, str]]:
-    """Detect standalone holiday emoji messages or sticker emojis without false positives."""
+def _match_holiday_emoji_only(text: str) -> Optional[Tuple[str, str]]:
+    """Detect standalone emoji messages. Sticker metadata does not use this path."""
     cleaned = re.sub(r"[\s\ufe0f\u200d!?.]+", "", str(text or ""))
     if not cleaned:
         return None
@@ -840,8 +840,6 @@ def _match_holiday_emoji_only(text: str, *, allow_single_party: bool = False) ->
 
     party_hits = sum(cleaned.count(em) for em in _HOLIDAY_PARTY_EMOJIS)
     extra_hits = sum(cleaned.count(em) for em in _HOLIDAY_EXTRA_FESTIVE_EMOJIS)
-    if allow_single_party and party_hits >= 1:
-        return ("holiday_general", _holiday_reply_for_key("holiday_general", "uz", is_long=False))
     if party_hits >= 1 and (party_hits + extra_hits) >= 2:
         return ("holiday_general", _holiday_reply_for_key("holiday_general", "uz", is_long=False))
     return None
@@ -860,7 +858,7 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
         return None
 
     # Allow short standalone holiday emoji-only messages (e.g. "🎄", "🎄🎉✨", "🎅🥂")
-    emoji_hit = _match_holiday_emoji_only(text, allow_single_party=False)
+    emoji_hit = _match_holiday_emoji_only(text)
     if emoji_hit is not None:
         return emoji_hit
 
@@ -895,6 +893,38 @@ def match_holiday_greeting(raw_text: str) -> Optional[Tuple[str, str]]:
     return None
 
 
+# Allow small OCR gaps between the words on separate lines of a decorated sticker.
+_STICKER_BLESSING_RE = re.compile(
+    r"\b(?:robbim|alloh|роббим|алло[ҳх])\b.{0,40}\b(?:asrasin|асрасин)\b", re.I | re.S,
+)
+_STICKER_DAY_RE = re.compile(
+    r"\b(?:kuningiz|кунингиз)\b.{0,40}\b(?:[xh]ayrli|fayz\w*|[хҳ]айрли|файз\w*)\b", re.I | re.S,
+)
+
+
+def _match_sticker_text(text: str) -> Optional[Tuple[str, str]]:
+    """A sticker needs readable words. Never guess its occasion from artwork or tags."""
+    if not text or len(text) > 4000 or not re.search(r"[a-zа-яёўқғҳ]", text, re.I):
+        return None
+    hit = match_holiday_greeting(text)
+    if hit:
+        key, _ = hit
+        # Ramadan greetings alone do not establish Eid. Nor is a blessing a holiday.
+        if key == "eid" and not re.search(
+            r"\b(?:hayit\w*|ҳайит\w*|eid|(?:курбан|ураза)[-\s]*байрам\w*)\b", text, re.I,
+        ):
+            return None
+        if key == "march_8" and not re.search(r"\b8\s*[-\s]?\s*(?:mart|март)|women'?s\s+day", text, re.I):
+            return None
+        if key != "holiday_general" or HOLIDAY_GENERAL_RE.search(text):
+            return hit
+    if _STICKER_BLESSING_RE.search(text):
+        return ("blessing", "Omin, rahmat! Robbim sizni ham asrasin! 🤲")
+    if _STICKER_DAY_RE.search(text):
+        return ("day_wish", "Rahmat! Sizning ham kuningiz xayrli va fayzli o‘tsin! 😊")
+    return None
+
+
 def match_holiday_sticker_or_media(
     *,
     emoji: str = "",
@@ -902,13 +932,9 @@ def match_holiday_sticker_or_media(
     filename: str = "",
     caption: str = "",
     ocr_text: str = "",
+    is_sticker: bool = False,
 ) -> Optional[Tuple[str, str]]:
-    """
-    Detect holiday greetings sent via photos (caption or OCR text on greeting cards),
-    Telegram stickers (emoji, sticker pack set_name, or OCR text on static WEBP stickers),
-    or holiday GIFs/videos (caption or filename).
-    Strictly yields to hardware/price queries whenever caption or OCR contains hardware signals.
-    """
+    """Match sticker text, photo greetings and GIF/video greetings, yielding to sales queries."""
     cap = str(caption or "").strip()
     ocr = str(ocr_text or "").strip()
 
@@ -917,6 +943,11 @@ def match_holiday_sticker_or_media(
         return None
     if ocr and (PRICE_INTENT_RE.search(ocr) or HOLIDAY_HARDWARE_GUARD_RE.search(ocr)):
         return None
+
+    # A mixed sticker pack may contain greetings, thanks, prayers and ordinary reactions.
+    # Older callers supply only emoji/set_name, so treat those as sticker flags too.
+    if is_sticker or emoji or set_name or str(filename or "").lower().endswith((".webp", ".tgs")):
+        return _match_sticker_text(cap) or _match_sticker_text(ocr)
 
     # 1) Captioned holiday greeting (preserves short vs long heartfelt wish tone!)
     if cap:
@@ -930,12 +961,8 @@ def match_holiday_sticker_or_media(
         if ocr_hit is not None:
             return ocr_hit
 
-    # 3) Sticker pack set_name or media filename (e.g. "NewYear2027", "S_Novym_Godom", "yangi_yil_tabrik.mp4")
-    # Note: Telegram enforces ASCII-only sticker set short names, so packs like "NewYear2027"
-    # are widely used by Uzbek customers and default to Uzbek unless Russian translit/Cyrillic is present.
-    meta_text = " ".join(
-        p for p in (_normalize_media_token(set_name), _normalize_media_token(filename)) if p
-    ).strip()
+    # 3) Non-sticker media filenames (e.g. "yangi_yil_tabrik.mp4").
+    meta_text = _normalize_media_token(filename)
     meta_lang = "uz"
     if meta_text:
         if _MEDIA_RU_HINT_RE.search(meta_text) and not _UZ_CYR_HINT_RE.search(meta_text):
@@ -953,13 +980,6 @@ def match_holiday_sticker_or_media(
             return ("march_8", _holiday_reply_for_key("march_8", meta_lang, is_long=False))
         if _MEDIA_GENERAL_RE.search(meta_text):
             return ("holiday_general", _holiday_reply_for_key("holiday_general", meta_lang, is_long=False))
-
-    # 4) Telegram sticker emoji (e.g. 🎄, 🎅, 🎆, 🥂, 🎉, 🎊, 🥳, 🕌)
-    if emoji:
-        em_hit = _match_holiday_emoji_only(emoji, allow_single_party=True)
-        if em_hit is not None:
-            em_key, _ = em_hit
-            return (em_key, _holiday_reply_for_key(em_key, meta_lang, is_long=False))
 
     return None
 

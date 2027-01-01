@@ -1602,7 +1602,7 @@ function isPureChitchat_(text) {
   return /^(salom|assalom|assalomu alaykum|vaalaykum|alaykum|rahmat|raxmat|ok|okay|xo'p|xop|hop|mayli|ha|yo'q|yoq|qalesiz|qalaysiz|yaxshimisiz|tinchmisiz|привет|здравствуйте|спасибо|ок|да|нет|хорошо|понятно|ладно|hi|hello|thanks|thx)$/.test(t);
 }
 
-function matchHolidayEmojiOnly_(rawText, allowSingleParty) {
+function matchHolidayEmojiOnly_(rawText) {
   const cleaned = String(rawText || '').replace(/[\s\ufe0f\u200d!?.]+/g, '');
   if (!cleaned) return null;
   if (/[0-9a-zA-Zа-яА-ЯёЁўқғҳЎҚҒҲ]/.test(cleaned)) return null;
@@ -1635,7 +1635,7 @@ function matchHolidayEmojiOnly_(rawText, allowSingleParty) {
   let extraHits = 0;
   partyEmojis.forEach((em) => { partyHits += cleaned.split(em).length - 1; });
   extraEmojis.forEach((em) => { extraHits += cleaned.split(em).length - 1; });
-  if ((allowSingleParty && partyHits >= 1) || (partyHits >= 1 && (partyHits + extraHits) >= 2)) {
+  if (partyHits >= 1 && (partyHits + extraHits) >= 2) {
     return {
       key: 'holiday_general',
       reply: 'Rahmat! Sizni ham bayramingiz bilan chin dildan tabriklaymiz! 🎉✨\nMustahkam sog‘lik, baxt-saodat va ishlaringizda ulkan omad tilaymiz!',
@@ -1658,18 +1658,18 @@ function matchHolidayStickerOrMedia_(msg) {
     if (capHit) return capHit;
   }
 
-  const sticker = msg.sticker && typeof msg.sticker === 'object' ? msg.sticker : null;
+  // This webhook has no sticker OCR. A pack name or emoji cannot identify the greeting.
+  if (msg.sticker) return null;
   const anim = msg.animation && typeof msg.animation === 'object' ? msg.animation : null;
   const video = msg.video && typeof msg.video === 'object' ? msg.video : null;
   const doc = msg.document && typeof msg.document === 'object' ? msg.document : null;
 
-  const setName = sticker && sticker.set_name ? String(sticker.set_name) : '';
   const fileName = String(
     (anim && anim.file_name) || (video && video.file_name) || (doc && doc.file_name) || ''
   );
-  const emoji = sticker && sticker.emoji ? String(sticker.emoji) : '';
+  if (/\.(webp|tgs)$/i.test(fileName)) return null;
 
-  const norm = (setName + ' ' + fileName)
+  const norm = fileName
     .replace(/\.(?:webp|tgs|webm|gif|mp4|mov|jpg|jpeg|png)$/i, '')
     .replace(/([a-zа-яё])([A-ZА-ЯЁ])/g, '$1 $2')
     .replace(/([a-zA-Zа-яА-ЯёЁ])(\d)/g, '$1 $2')
@@ -1729,9 +1729,6 @@ function matchHolidayStickerOrMedia_(msg) {
     }
   }
 
-  if (emoji) {
-    return matchHolidayEmojiOnly_(emoji, true);
-  }
   return null;
 }
 
@@ -1739,7 +1736,7 @@ function matchHolidayGreeting_(rawText) {
   const text = String(rawText || '').trim();
   if (!text || text.length > 4000 || text.charAt(0) === '.') return null;
 
-  const emojiHit = matchHolidayEmojiOnly_(text, false);
+  const emojiHit = matchHolidayEmojiOnly_(text);
   if (emojiHit) return emojiHit;
 
   if (text.length < 4) return null;
