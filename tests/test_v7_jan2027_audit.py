@@ -35,7 +35,7 @@ from miniapp_routes import MiniAppContext, register_miniapp_routes
 from pc_builder import build_pc_for_budget, format_customer_build
 from product_cards_db import ProductCardsDB
 from smart_cache import APIGuard, SmartCacheStore
-from tg_bot_api import TelegramBotAPIRunner, build_start_keyboard
+from tg_bot_api import TelegramBotAPIRunner
 from v6.agent_hub import AIDelcomAgentHub
 from v6.free_model_pool import select_free_models
 from v6.supplier_snapshots import load_darian

@@ -582,7 +582,7 @@ def render_live_product_card(product, price_uzs):
     )
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=48)
 def _render_live_card_cached(path, mtime_ns, size, sha, name, model, price, status, confirmed):
     with Image.open(path) as im:
         base = ImageOps.exif_transpose(im).convert("RGB")
