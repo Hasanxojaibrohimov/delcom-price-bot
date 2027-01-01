@@ -21,16 +21,16 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from catalog import CatalogStore, Product, format_int, normalize_key, strip_supplier_artifacts
+from catalog import CatalogStore, Product, format_int, strip_supplier_artifacts
 from pc_builder import (
     PCBuildResult,
     classify_inventory,
-    modify_existing_build,
     required_psu_watts,
     verify_compatibility,
     _assemble_result,
 )
 from v6.db import V6Database, utc_now_iso
+from v6.memory_optimizer import BoundedLRUDict
 
 
 # Follow-up regexes covering all Section 2 scenarios locally (0 AI tokens)
@@ -119,9 +119,9 @@ class SmartMemoryManager:
 
     def __init__(self, db: V6Database) -> None:
         self.db = db
-        # In-memory live object cache keyed by isolated session_id
-        self._live_builds: Dict[str, PCBuildResult] = {}
-        self._live_multipliers: Dict[str, int] = {}
+        # Bounded LRU in-memory live object cache keyed by isolated session_id (full state persisted in SQLite)
+        self._live_builds: Dict[str, PCBuildResult] = BoundedLRUDict(maxsize=256)
+        self._live_multipliers: Dict[str, int] = BoundedLRUDict(maxsize=256)
 
     def save_session(
         self,

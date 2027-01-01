@@ -65,6 +65,18 @@ class AgentSpec:
     public_safe: bool = True
 
 
+def _safe_bounded_int(val: Any, default: int, lo: int, hi: int) -> int:
+    try:
+        num = int(val)
+    except (TypeError, ValueError):
+        num = default
+    return max(lo, min(num, hi))
+
+
+def _trim_arg(val: Any, max_chars: int = 1200) -> str:
+    return str(val or "").strip()[:max_chars]
+
+
 def _strip_recursive(obj: Any) -> Any:
     """Recursively sanitize strings in public agent outputs against supplier leaks."""
     if isinstance(obj, str):
@@ -94,6 +106,7 @@ class AIDelcomAgentHub:
         self.antigravity_agent = antigravity_agent or AntigravityPriceAgent.from_env(store=store)
         self.public_base_url = public_base_url.rstrip("/")
         self.external_hub = external_hub or ExternalAgentHub()
+        self.omnigent: Any = None
         self._stats: Dict[str, Dict[str, Any]] = {}
         self.agents: Dict[str, AgentSpec] = {}
         self._handlers: Dict[str, Callable[[Dict[str, Any], str, bool], Awaitable[Dict[str, Any]]]] = {}
@@ -127,8 +140,8 @@ class AIDelcomAgentHub:
 
         # 1. Price Lookup Agent
         async def _price_lookup(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            q = str(args.get("query") or args.get("text") or "").strip()
-            limit = max(1, min(int(args.get("limit") or 5), 10))
+            q = _trim_arg(args.get("query") or args.get("text"), 300)
+            limit = _safe_bounded_int(args.get("limit"), 5, 1, 10)
             items = self.store.search_public(q, limit=limit)
             return {
                 "ok": True,
@@ -152,8 +165,8 @@ class AIDelcomAgentHub:
 
         # 2. Typo Fixer & Fuzzy Rescue Agent
         async def _typo_fixer(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            raw = str(args.get("query") or args.get("text") or "").strip()
-            limit = max(1, min(int(args.get("limit") or 5), 10))
+            raw = _trim_arg(args.get("query") or args.get("text"), 300)
+            limit = _safe_bounded_int(args.get("limit"), 5, 1, 10)
             fixed = fix_hardware_typos(raw)
             hits_out = []
             if self.v6 is not None:
@@ -179,10 +192,15 @@ class AIDelcomAgentHub:
 
         # 3. PC Builder Agent
         async def _pc_builder(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            text = str(args.get("text") or "").strip()
-            if not text and args.get("budget_usd"):
-                role = str(args.get("role") or "gaming")
-                text = f"{args['budget_usd']}$ ga {role} kompyuter yig'ib ber"
+            text = _trim_arg(args.get("text"), 500)
+            if not text and args.get("budget_usd") is not None:
+                role = _trim_arg(args.get("role") or "gaming", 32)
+                try:
+                    b_val = float(args["budget_usd"])
+                    if 100 <= b_val <= 20000:
+                        text = f"{int(round(b_val))}$ ga {role} kompyuter yig'ib ber"
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "invalid_budget_usd"}
             res = self.store.handle_query(text, include_admin=False, session_id=sid or None, record_profit=False)
             return {
                 "ok": True,
@@ -251,8 +269,8 @@ class AIDelcomAgentHub:
 
         # 5. Technical Analog Finder Agent
         async def _analog_finder(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            q = str(args.get("query") or args.get("text") or "").strip()
-            limit = max(1, min(int(args.get("limit") or 5), 10))
+            q = _trim_arg(args.get("query") or args.get("text"), 300)
+            limit = _safe_bounded_int(args.get("limit"), 5, 1, 10)
             info = self.store.find_technical_analogs(q, limit=limit)
             cands = [
                 {
@@ -278,9 +296,9 @@ class AIDelcomAgentHub:
 
         # 6. Price Comparator Agent
         async def _price_comparator(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            text = str(args.get("text") or args.get("query") or "").strip()
+            text = _trim_arg(args.get("text") or args.get("query"), 400)
             if not text and isinstance(args.get("items"), list):
-                text = " vs ".join(str(x) for x in args["items"][:4])
+                text = " vs ".join(_trim_arg(x, 80) for x in args["items"][:4])
             if "vs" not in text.lower() and "solishtir" not in text.lower():
                 text = f"{text} solishtir"
             res = self.store.handle_query(text, include_admin=False, record_profit=False)
@@ -311,10 +329,10 @@ class AIDelcomAgentHub:
 
         # 7. Stock Verifier Agent
         async def _stock_verifier(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
-            q = str(args.get("query") or args.get("text") or "").strip()
+            q = _trim_arg(args.get("query") or args.get("text"), 300)
             qty_arg = args.get("qty")
             parsed_qty, stripped = extract_quantity(q)
-            qty = max(1, int(qty_arg if qty_arg is not None else parsed_qty))
+            qty = _safe_bounded_int(qty_arg if qty_arg is not None else parsed_qty, 1, 1, 10000)
             if self.v6 is not None:
                 _, cat_hint, _, body = parse_component_line(stripped)
                 hits = self.v6.zero_token.fuzzy_search(body or q, limit=1, category_hint=cat_hint)
@@ -671,6 +689,8 @@ class AIDelcomAgentHub:
                 name for name, info in registry.items()
                 if isinstance(info, dict) and info.get("policy") == "paid_disabled"
             ]
+            from v6.memory_optimizer import get_ram_snapshot
+
             sep = self.separated_agent_report()
             return {
                 "ok": True,
@@ -678,6 +698,9 @@ class AIDelcomAgentHub:
                 "internal_agents_active": sep["internal_agents"]["active_local_count"],
                 "external_agents_registered": sep["external_agents"]["adapters_registered"],
                 "external_agents_connected_verified": sep["external_agents"]["connected_verified_count"],
+                "paid_tier_forbidden": True,
+                "omnigent_attached": self.omnigent is not None,
+                "ram": get_ram_snapshot(),
                 "external_paid_blocked": sep["external_agents"]["blocked_paid_count"],
                 "catalog_products": self.store.counts().get("total", 0),
                 "v7_external_providers_catalog": providers_total,

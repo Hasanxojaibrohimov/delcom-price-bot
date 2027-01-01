@@ -42,7 +42,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from v6.ai_switch import AISwitch, local_only
-from smart_cache import APIGuard, estimate_model_cost, estimate_tokens
+from v6.memory_optimizer import compact_prompt_text, prune_expired_monotonic
+from smart_cache import APIGuard, estimate_tokens
 
 logger = logging.getLogger("delcom-ai-router")
 
@@ -237,30 +238,41 @@ class SmartModelRouter:
         except Exception:
             pass
 
-    async def _call_free_litellm(self, model, api_key, **kwargs):
+    async def _call_free_litellm(self, model, api_key, provider="openrouter", api_base="https://openrouter.ai/api/v1", **kwargs):
         if local_only():
             return None
         from v6.free_model_pool import free_litellm_model
-        target = free_litellm_model("openrouter", model)
+        target = free_litellm_model(provider, model)
         if not target:
             return None
         try:
             import litellm
-            response = await litellm.acompletion(
-                model=target, api_key=api_key,
-                api_base="https://openrouter.ai/api/v1",
-                messages=[{"role":"system","content":kwargs["system_prompt"]},
-                          {"role":"user","content":kwargs["user_text"]}],
-                max_tokens=kwargs["max_tokens"], temperature=0,
-                timeout=5, num_retries=0,
+            call_kwargs = dict(
+                model=target,
+                api_key=api_key,
+                messages=[
+                    {"role": "system", "content": compact_prompt_text(kwargs["system_prompt"], max_chars=420)},
+                    {"role": "user", "content": compact_prompt_text(kwargs["user_text"], max_chars=1000)},
+                ],
+                max_tokens=min(int(kwargs["max_tokens"]), 360),
+                temperature=0,
+                timeout=5,
+                num_retries=0,
             )
+            if api_base:
+                call_kwargs["api_base"] = api_base
+            response = await litellm.acompletion(**call_kwargs)
             content = response.choices[0].message.content
             usage = response.usage
-            return self._parse_llm_json(content, provider_name=kwargs["provider_name"],
-                model=model, level=kwargs["level"],
-                in_tok=int(getattr(usage,"prompt_tokens",0) or 0),
-                out_tok=int(getattr(usage,"completion_tokens",0) or 0),
-                is_analog=kwargs["is_analog"])
+            return self._parse_llm_json(
+                content,
+                provider_name=kwargs["provider_name"],
+                model=model,
+                level=kwargs["level"],
+                in_tok=int(getattr(usage, "prompt_tokens", 0) or 0),
+                out_tok=int(getattr(usage, "completion_tokens", 0) or 0),
+                is_analog=kwargs["is_analog"],
+            )
         except Exception:
             return None
 
@@ -710,7 +722,7 @@ class SmartModelRouter:
         if not candidates or not self.has_ai_provider():
             return None
         if self.guard is not None:
-            allowed, reason = self.guard.allow_ai_call(user_id=user_id, estimated_cost_usd=0.003)
+            allowed, reason = self.guard.allow_ai_call(user_id=user_id, estimated_cost_usd=0.0)
             if not allowed:
                 return RoutedIntent(
                     intent="analog",
@@ -748,7 +760,7 @@ class SmartModelRouter:
             trimmed = [
                 {
                     "id": idx + 1,
-                    "n": str(c.get("name", ""))[:56],
+                    "n": str(c.get("name", ""))[:52],
                 }
                 for idx, c in enumerate(candidates[:10])
             ]
@@ -759,8 +771,8 @@ class SmartModelRouter:
                 "PC hardware analog picker. Pick up to 3 closest technical analogs from Cands by socket/VRAM/tier. "
                 'Return minified JSON ONLY: {"ids":[1,2],"note":"short uz reason"}'
             )
-            user_msg = f"Target:{text[:180]}{compact_cands}"
-            return sys_prompt, user_msg, 160
+            user_msg = f"Target:{compact_prompt_text(text, max_chars=180)}{compact_cands}"
+            return sys_prompt, user_msg, 140
 
         if level == 2:
             sys_prompt = (
@@ -769,8 +781,8 @@ class SmartModelRouter:
                 '"b":num|null,"r":"gaming"|"office"|"design"|"render"|"universal",'
                 '"items":["cpu ...","ram ..."],"ids":[1,2],"note":"short uz"}'
             )
-            user_msg = f"Q:{text[:900]}{compact_cands}"
-            return sys_prompt, user_msg, 360
+            user_msg = f"Q:{compact_prompt_text(text, max_chars=820)}{compact_cands}"
+            return sys_prompt, user_msg, 320
 
         # Level 1: Cheap/fast intent + typo/mixed-language item extractor
         sys_prompt = (
@@ -779,8 +791,8 @@ class SmartModelRouter:
             '"b":num|null,"r":"gaming"|"office"|"design"|"render"|"universal",'
             '"m":bool,"k":bool,"ms":bool,"items":["part1","part2"]}'
         )
-        user_msg = f"Q:{text[:500]}{compact_cands}"
-        return sys_prompt, user_msg, 180
+        user_msg = f"Q:{compact_prompt_text(text, max_chars=460)}{compact_cands}"
+        return sys_prompt, user_msg, 160
 
     async def _call_tier_llm(
         self,
@@ -796,6 +808,8 @@ class SmartModelRouter:
         # Never forward obvious contact details or credentials to hosted NLU.
         if re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?:\+998|\b998)[\s()-]*\d|\b(?:sk-|gsk_|AIza)[A-Za-z0-9_-]{12,}", text):
             return None
+        if len(self._cooldown) > 64:
+            prune_expired_monotonic(self._cooldown, max_entries=256)
         sys_prompt, user_msg, max_tokens = self._build_compact_prompt(
             level=level,
             text=text,

@@ -25,7 +25,6 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from catalog import (
-    SUPPLIER_PRIORITY,
     CatalogStore,
     Product,
     extract_brand,
