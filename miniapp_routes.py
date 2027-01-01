@@ -18,7 +18,17 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 import aiohttp
 from aiohttp import web
 
-from catalog import CatalogStore, format_int
+from catalog import (
+    CatalogStore,
+    format_int,
+    is_router_product,
+    normalize_hardware_query,
+    resolve_canonical_query_alias,
+)
+try:
+    from rapidfuzz import fuzz as _rf_fuzz
+except Exception:
+    _rf_fuzz = None
 from miniapp_db import (
     ALL_BUILDER_SLOTS,
     CATEGORIES,
@@ -320,11 +330,57 @@ def register_miniapp_routes(app: web.Application, ctx: MiniAppContext) -> None:
             filtered = [i for i in filtered if i.get("in_stock")]
 
         if q:
-            tokens = [t for t in re.split(r"\s+", q) if t]
-            def _match(it: Dict[str, Any]) -> bool:
-                hay = f"{it['name']} {it['brand']} {it.get('description', '')}".lower()
-                return all(t in hay for t in tokens)
-            filtered = [i for i in filtered if _match(i)]
+            alias_info = resolve_canonical_query_alias(q)
+            q_norm = str(alias_info.get("canonical_query") or normalize_hardware_query(q)).strip()
+            q_is_router = alias_info.get("category") == "router"
+            raw_tokens = [t for t in re.split(r"\s+", q_norm) if t]
+            # Drop generic "wifi"/"router" tokens when filtering already-verified router products so
+            # queries like "wifi router" or "vayfay roter" match all routers even if title lacks "wi-fi".
+            filter_tokens = [
+                t for t in raw_tokens
+                if not (q_is_router and t in ("wifi", "router"))
+            ]
+
+            def _item_hay(it: Dict[str, Any]) -> str:
+                base = f"{it['name']} {it['brand']} {it.get('description', '')}"
+                hay = normalize_hardware_query(base)
+                if is_router_product(base):
+                    hay = f"{hay} router wifi"
+                return hay
+
+            pool = [i for i in filtered if is_router_product(f"{i['name']} {i.get('description', '')}")] if q_is_router else filtered
+
+            def _strict_match(it: Dict[str, Any]) -> bool:
+                hay = _item_hay(it)
+                toks_to_check = filter_tokens if q_is_router else raw_tokens
+                if not toks_to_check:
+                    return True
+                return all(
+                    (t in hay) or (re.sub(r"[^a-z0-9]", "", t) and re.sub(r"[^a-z0-9]", "", t) in re.sub(r"[^a-z0-9]", "", hay))
+                    for t in toks_to_check
+                )
+
+            strict_hits = [i for i in pool if _strict_match(i)]
+            if strict_hits:
+                filtered = strict_hits
+            elif _rf_fuzz is not None and raw_tokens:
+                # Zero-token RapidFuzz typo rescue (e.g. "arher ax73", "mikrotek hap", "logitec g102")
+                q_digits = [re.sub(r"[^0-9]", "", t) for t in raw_tokens if re.search(r"\d", t)]
+                fuzzy_scored = []
+                for it in pool:
+                    hay = _item_hay(it)
+                    if q_digits and not any(d in hay for d in q_digits if d):
+                        continue
+                    sc = max(
+                        _rf_fuzz.token_set_ratio(q_norm, hay),
+                        _rf_fuzz.partial_ratio(q_norm, hay) * 0.92,
+                    )
+                    if sc >= 72.0:
+                        fuzzy_scored.append((sc, it))
+                fuzzy_scored.sort(key=lambda x: (-x[0], not x[1].get("in_stock", True), x[1]["price_uzs"]))
+                filtered = [it for _, it in fuzzy_scored]
+            else:
+                filtered = []
 
         if sort_by == "price_asc":
             filtered = sorted(filtered, key=lambda x: (not x["in_stock"], x["price_uzs"]))

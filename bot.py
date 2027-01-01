@@ -527,19 +527,22 @@ def _catalog_reply_cards(reply, count):
     if len(titles) != count or len(set(titles)) != count:
         return []
     wanted = set(titles)
-    products = {}
+    cards_by_title: Dict[str, Dict[str, Any]] = {}
     for item in store.fresh_products():
         title = strip_supplier_artifacts(item.name).strip()
-        if title in wanted:
-            if title in products:
-                return []
-            products[title] = item
-    if len(products) != count:
+        if title not in wanted:
+            continue
+        card = cards_db.get_for_product(item)
+        if not card or not card.get("in_stock"):
+            continue
+        prev = cards_by_title.get(title)
+        if prev is not None and prev.get("product_id") != card.get("product_id"):
+            return []
+        if prev is None or (card.get("is_ready_verified") and not prev.get("is_ready_verified")):
+            cards_by_title[title] = card
+    if len(cards_by_title) != count:
         return []
-    cards = [cards_db.get_for_product(products[t]) for t in titles]
-    if any(not c or not c.get("in_stock") for c in cards):
-        return []
-    return cards
+    return [cards_by_title[t] for t in titles]
 
 
 async def send_telethon_product_card(
@@ -2662,16 +2665,41 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         return web.json_response(agent_hub.build_a2a_agent_card())
 
     async def api_v1_agents_list(_request: web.Request) -> web.Response:
+        sep = agent_hub.separated_agent_report()
         return web.json_response(
             {
                 "ok": True,
                 "total_agents": len(agent_hub.agents),
+                "internal_agents_count": sep["internal_agents"]["count"],
+                "external_agents_registered": sep["external_agents"]["adapters_registered"],
+                "external_agents_connected_verified": sep["external_agents"]["connected_verified_count"],
                 "agents": agent_hub.list_agents(),
                 "mcp_endpoint": f"{PUBLIC_BASE_URL}/mcp",
                 "agent_card_endpoint": f"{PUBLIC_BASE_URL}/.well-known/agent.json",
+                "external_agents_endpoint": f"{PUBLIC_BASE_URL}/api/v1/agents/external",
                 "github_integrations": GITHUB_AGENT_ECOSYSTEM,
             }
         )
+
+    async def api_v1_external_agents(_request: web.Request) -> web.Response:
+        return web.json_response({"ok": True, **agent_hub.separated_agent_report()})
+
+    async def api_v1_external_agents_probe(request: web.Request) -> web.Response:
+        if not check_api_auth(request):
+            return web.json_response({"ok": False, "error": "Admin authorization required"}, status=401)
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        allow_http = bool(body.get("allow_external_http", False))
+        max_retries = max(0, min(int(body.get("max_retries", 2)), 2))
+        report = await agent_hub.probe_external_agents(
+            allow_external_http=allow_http,
+            max_retries=max_retries,
+        )
+        return web.json_response({"ok": True, **report})
 
     async def api_v1_agents_dispatch(request: web.Request) -> web.Response:
         try:
@@ -2721,6 +2749,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
     app.router.add_get("/openapi.json", openapi_json)
     app.router.add_get("/.well-known/agent.json", api_a2a_agent_card)
     app.router.add_get("/api/v1/agents", api_v1_agents_list)
+    app.router.add_get("/api/v1/agents/external", api_v1_external_agents)
+    app.router.add_post("/api/v1/agents/external/probe", api_v1_external_agents_probe)
     app.router.add_post("/api/v1/agents/dispatch", api_v1_agents_dispatch)
     app.router.add_post("/api/v1/agents/{agent_id}/run", api_v1_agent_run)
     app.router.add_post("/mcp", api_mcp_endpoint)

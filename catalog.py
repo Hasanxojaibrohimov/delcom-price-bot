@@ -281,11 +281,15 @@ _GLUED_BRAND_NUM_RE = re.compile(
 )
 
 _QUERY_ALIAS_SUBS: List[Tuple[re.Pattern, str]] = [
-    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:tp[\s\-]*link|tplink|тп[\s\-]*линк|тплинк)(?=$|[^a-zа-яё0-9])", re.I), "tp-link"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:tp[\s\-]*link|tplink|tp[\s\-]*lnk|tplnk|tp[\s\-]*lik|tplik|tipi[\s\-]*link|тп[\s\-]*линк|тплинк|тплик|типи[\s\-]*линк)(?=$|[^a-zа-яё0-9])", re.I), "tp-link"),
     (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:d[\s\-]*link|dlink|д[\s\-]*линк|длинк)(?=$|[^a-zа-яё0-9])", re.I), "d-link"),
-    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:wi[\s\-]*fi|вай[\s\-]*фай|вайфай)(?=$|[^a-zа-яё0-9])", re.I), "wifi"),
-    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:роутер\w*|роутор\w*|рутер\w*|rotuer|ruter|маршрутизатор\w*|marshrutizator\w*)(?=$|[^a-zа-яё0-9])", re.I), "router"),
-    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:арчер|arher|arhcer)(?=$|[^a-zа-яё0-9])", re.I), "archer"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:wi[\s\-]*fi\w*|waifi|way[\s\-]*fay|vay[\s\-]*fay|vayfay|вай[\s\-]*фай|вайфай)(?=$|[^a-zа-яё0-9])", re.I), "wifi"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:роутер\w*|роутор\w*|роутир\w*|раутер\w*|раутир\w*|рутер\w*|ройтер\w*|router\w*|rotuer\w*|rouetr\w*|roueter\w*|routor\w*|routr\w*|roter\w*|ruter\w*|rutir\w*|rauter\w*|ravter\w*|rawter\w*|royter\w*|roytir\w*|маршрутизатор\w*|marshrutizator\w*)(?=$|[^a-zа-яё0-9])", re.I), "router"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:арчер|арчр|arher|arhcer|arcer|archr|archre)(?=$|[^a-zа-яё0-9])", re.I), "archer"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:меркусис|меркусус|mercusis|merkusys|merkusis)(?=$|[^a-zа-яё0-9])", re.I), "mercusys"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:тенда|tendo)(?=$|[^a-zа-яё0-9])", re.I), "tenda"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:микротик|mikrotek)(?=$|[^a-zа-яё0-9])", re.I), "mikrotik"),
+    (re.compile(r"(?:^|(?<=[^a-zа-яё0-9]))(?:кинетик|kenetic|kinetik)(?=$|[^a-zа-яё0-9])", re.I), "keenetic"),
 ]
 
 
@@ -325,8 +329,17 @@ def resolve_canonical_query_alias(text: str) -> Dict[str, Any]:
     """
     norm = normalize_hardware_query(text)
     toks = norm.split()
-    has_router_ctx = any(t in ("router", "wifi", "archer", "deco") for t in toks) or bool(
-        re.search(r"\b(?:tl-?wr|wr\d{3,4}|td-?w\d{4})\b", norm)
+    has_non_router_hw = bool(_ROUTER_PRODUCT_EXCLUDE_RE.search(norm)) or bool(
+        re.search(
+            r"\b([hbz]\d{3}m?|a\d{3}m?|x\d{3}e?|lga\s*\d+|am[45]|ddr[345]|"
+            r"rtx|gtx|ryzen|i[3579][-\s]?\d{4,5}|epson|canon|hp\s+laser|printer|принтер|мфу)\b",
+            norm,
+            re.I,
+        )
+    )
+    has_router_ctx = (not has_non_router_hw) and (
+        any(t in ("router", "wifi", "archer", "deco") for t in toks)
+        or bool(re.search(r"\b(?:tl-?wr|wr\d{3,4}|td-?w\d{4})\b", norm))
     )
     has_tplink = "tp-link" in norm or bool(re.search(r"\b(?:tl-?wr|archer|deco)\b", norm))
 
@@ -4173,9 +4186,28 @@ class CatalogStore:
     ) -> str:
         target = (canonical_label or raw_query).strip()
         lines = [f"Assalomu alaykum!\n\n«{target}» katalogda topilmadi."]
+        filtered: List[Product] = []
         if alternatives:
-            lines.append("Mavjud yaqin analog (aynan so'ralgan model emas):")
+            q_low = f"{raw_query} {canonical_label}".lower()
+            q_ddr = set(re.findall(r"\bddr[345]\b", q_low))
+            q_router = is_router_product(q_low) or bool(re.search(r"\b(router|роутер|wifi|wi-fi)\b", q_low))
+            q_ram = bool(q_ddr) or bool(re.search(r"\b(ram|озу|operativka|dimm|sodimm)\b", q_low))
             for item in alternatives:
+                item_low = f"{item.name} {item.params}".lower()
+                if q_ddr:
+                    item_ddr = set(re.findall(r"\bddr[345]\b", item_low))
+                    if item_ddr and not (item_ddr & q_ddr):
+                        continue
+                    if not item_ddr and not re.search(r"\b(ram|озу|operativka|dimm|sodimm)\b", item_low):
+                        continue
+                elif q_ram and not re.search(r"\b(ddr[345]|ram|озу|operativka|dimm|sodimm)\b", item_low):
+                    continue
+                if q_router and not is_router_product(item_low):
+                    continue
+                filtered.append(item)
+        if filtered:
+            lines.append("Mavjud yaqin analog (aynan so'ralgan model emas):")
+            for item in filtered:
                 _, sell_uzs = self.compute_unit_prices(item.price, item.currency, product=item)
                 lines.append(f"{strip_supplier_artifacts(item.name)} — {format_int(sell_uzs)} so'm")
         return "\n".join(lines)

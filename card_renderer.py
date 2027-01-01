@@ -156,7 +156,7 @@ def analyze_monitor_front_view(raw_bytes: bytes) -> dict:
         crop = prod_img.crop(
             (int(pw * 0.10), int(ph * 0.08), max(1, int(pw * 0.90)), max(1, int(ph * 0.65)))
         ).resize((48, 32), Image.Resampling.BILINEAR)
-        pixels = list(crop.getdata())
+        pixels = list(crop.get_flattened_data()) if hasattr(crop, "get_flattened_data") else list(crop.getdata())
         total_px = max(1, len(pixels))
         bright_px = 0
         colorful_px = 0
@@ -582,12 +582,16 @@ def render_live_product_card(product, price_uzs):
     )
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=48)
 def _render_live_card_cached(path, mtime_ns, size, sha, name, model, price, status, confirmed):
     with Image.open(path) as im:
         base = ImageOps.exif_transpose(im).convert("RGB")
-    # Legacy verified photos have no template. Keep their entire frame.
-    photo = base.crop((56, 120, 1024, 693)) if base.size == (CARD_SIZE, CARD_SIZE) else base
+    # Legacy verified photos have no template. Clean near-white studio borders onto pure white.
+    if base.size == (CARD_SIZE, CARD_SIZE):
+        photo = base.crop((56, 120, 1024, 693))
+    else:
+        with open(path, "rb") as fh:
+            photo, _ = prepare_product_photo(fh.read())
     canvas = Image.new("RGB", (1080, 1350), BG_WHITE)
     draw = ImageDraw.Draw(canvas)
     _draw_delcom_header(draw, "")

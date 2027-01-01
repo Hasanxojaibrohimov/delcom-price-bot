@@ -30,6 +30,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 from antigravity_agent import AntigravityPriceAgent, sanitize_agent_reply
 from catalog import CatalogStore, extract_quantity, parse_component_line, strip_supplier_artifacts
 from miniapp_db import check_build_compatibility, classify_product, extract_specs
+from v6.external_agents import ExternalAgentHub, OSS_REFERENCE_ARCHITECTURE
 from v6.smart_document import extract_hardware_candidate_lines, extract_model_codes_from_text
 from v6.smart_memory import DISCOUNT_ASK_RE
 from v6.zero_token import fix_hardware_typos
@@ -40,6 +41,10 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 
 GITHUB_AGENT_ECOSYSTEM: List[Dict[str, str]] = [
     {"name": "Model Context Protocol (MCP)", "protocol": "JSON-RPC 2.0", "endpoint": "/mcp", "repos": "Claude Code, Cursor, Antigravity, GitHub Copilot"},
+    {"name": "Omnigent Meta-Harness", "protocol": "CLI / MCP Adapter", "endpoint": "/api/v1/agents/external", "repos": "omnigent-ai/omnigent"},
+    {"name": "CrewAI Multi-Agent Roles", "protocol": "MCP / REST", "endpoint": "/api/v1/agents/dispatch", "repos": "crewAIInc/crewAI"},
+    {"name": "LiteLLM Free-Only Gateway", "protocol": "OpenAI-Compat Free", "endpoint": "/api/v1/agents/external", "repos": "BerriAI/litellm"},
+    {"name": "Agent Orchestrator Fleet", "protocol": "Probe / Lifecycle", "endpoint": "/api/v1/agents/external/probe", "repos": "OrchestratorInc/agent-orchestrator"},
     {"name": "n8n AI Agent Workflows", "protocol": "MCP / HTTP Tool", "endpoint": "/mcp", "repos": "n8n-io/n8n"},
     {"name": "Dify Agentic Workflows", "protocol": "OpenAPI 3.1 / MCP", "endpoint": "/openapi.json", "repos": "langgenius/dify"},
     {"name": "Open WebUI Tools", "protocol": "OpenAPI 3.1 / MCP", "endpoint": "/openapi.json", "repos": "open-webui/open-webui"},
@@ -72,7 +77,7 @@ def _strip_recursive(obj: Any) -> Any:
 
 
 class AIDelcomAgentHub:
-    """Registry, orchestrator, and MCP/A2A adapter for 20 specialized AIDelcom agents."""
+    """Registry, orchestrator, and MCP/A2A adapter for 20 internal zero-token agents + unified external AI hub."""
 
     def __init__(
         self,
@@ -81,12 +86,14 @@ class AIDelcomAgentHub:
         ai_router: Any = None,
         antigravity_agent: Optional[AntigravityPriceAgent] = None,
         public_base_url: str = "",
+        external_hub: Optional[ExternalAgentHub] = None,
     ) -> None:
         self.store = store
         self.v6 = v6_engine
         self.ai_router = ai_router
         self.antigravity_agent = antigravity_agent or AntigravityPriceAgent.from_env(store=store)
         self.public_base_url = public_base_url.rstrip("/")
+        self.external_hub = external_hub or ExternalAgentHub()
         self._stats: Dict[str, Dict[str, Any]] = {}
         self.agents: Dict[str, AgentSpec] = {}
         self._handlers: Dict[str, Callable[[Dict[str, Any], str, bool], Awaitable[Dict[str, Any]]]] = {}
@@ -656,13 +663,27 @@ class AIDelcomAgentHub:
         # 20. System Guardian & 20-Provider V7 Switch Agent
         async def _system_guardian(args: Dict[str, Any], sid: str, include_admin: bool) -> Dict[str, Any]:
             switch_info = self.ai_router.switch_status() if self.ai_router is not None else {}
-            providers_total = len(switch_info.get("provider_registry") or {})
+            registry = switch_info.get("provider_registry") or {}
+            providers_total = len(registry)
+            guard = getattr(self.ai_router, "guard", None) if self.ai_router is not None else None
+            free_limits = guard.status_summary() if guard is not None else {}
+            paid_disabled = [
+                name for name, info in registry.items()
+                if isinstance(info, dict) and info.get("policy") == "paid_disabled"
+            ]
+            sep = self.separated_agent_report()
             return {
                 "ok": True,
                 "agents_connected": len(self.agents),
+                "internal_agents_active": sep["internal_agents"]["active_local_count"],
+                "external_agents_registered": sep["external_agents"]["adapters_registered"],
+                "external_agents_connected_verified": sep["external_agents"]["connected_verified_count"],
+                "external_paid_blocked": sep["external_agents"]["blocked_paid_count"],
                 "catalog_products": self.store.counts().get("total", 0),
                 "v7_external_providers_catalog": providers_total,
                 "local_only": bool((switch_info.get("checks") or {}).get("local_only", True)),
+                "paid_providers_disabled": len(paid_disabled),
+                "free_limits": free_limits,
                 "antigravity_sdk": self.antigravity_agent.status(),
                 "mcp_endpoint": f"{self.public_base_url}/mcp" if self.public_base_url else "/mcp",
             }
@@ -699,13 +720,39 @@ class AIDelcomAgentHub:
             )
         return out
 
+    def separated_agent_report(self) -> Dict[str, Any]:
+        """Strictly separate the 20 internal zero-token agents from real external AI agents."""
+        return self.external_hub.separated_report(self.list_agents())
+
+    async def probe_external_agents(
+        self,
+        *,
+        allow_external_http: bool = False,
+        max_retries: int = 2,
+        timeout_s: float = 5.0,
+    ) -> Dict[str, Any]:
+        """Run bounded live request-response probes across external AI agents ($0.00 policy)."""
+        await self.external_hub.probe_all(
+            allow_external_http=allow_external_http,
+            max_retries=max_retries,
+            timeout_s=timeout_s,
+        )
+        return self.separated_agent_report()
+
     def summary(self) -> Dict[str, Any]:
+        sep = self.separated_agent_report()
         return {
             "total_agents": len(self.agents),
             "active_agents": len(self.agents),
+            "internal_agents_count": sep["internal_agents"]["count"],
+            "external_agents_registered": sep["external_agents"]["adapters_registered"],
+            "external_agents_connected_verified": sep["external_agents"]["connected_verified_count"],
+            "external_paid_blocked": sep["external_agents"]["blocked_paid_count"],
+            "oss_architecture": OSS_REFERENCE_ARCHITECTURE,
             "protocols": ["MCP (JSON-RPC 2.0)", "A2A (/.well-known/agent.json)", "OpenAPI 3.1", "Telegram"],
             "mcp_endpoint": "/mcp",
             "agent_card_endpoint": "/.well-known/agent.json",
+            "external_agents_endpoint": "/api/v1/agents/external",
             "agent_ids": list(self.agents.keys()),
         }
 
@@ -879,15 +926,23 @@ class AIDelcomAgentHub:
         }
 
     def format_telegram_summary(self) -> str:
+        sep = self.separated_agent_report()
+        ext = sep["external_agents"]
         lines = [
-            f"🤖 AIDelcom Multi-Agent Hub — {len(self.agents)} ta faol agent ulangan:\n",
+            f"🤖 AIDelcom Multi-Agent Hub — {len(self.agents)} ta faol agent (ichki, 0-token lokal):\n",
         ]
         for idx, spec in enumerate(self.agents.values(), 1):
             icon = "🧠" if spec.mode == "hybrid_sdk" else "⚡"
             lines.append(f"{idx:02d}. {icon} {spec.name} (`{spec.agent_id}`)")
+        lines.append(
+            f"\n🌐 Tashqi AI agentlar (alohida hisob, $0.00 qoida): "
+            f"{ext['connected_verified_count']}/{ext['adapters_registered']} live tasdiqlangan "
+            f"(pullik API bloklangan: {ext['blocked_paid_count']})"
+        )
         base = self.public_base_url or "https://delcom-ai-agent-production.up.railway.app"
-        lines.append(f"\n🔌 GitHub / AI ulanish nuqtalari:")
+        lines.append("\n🔌 GitHub / AI ulanish nuqtalari:")
         lines.append(f"• MCP Server: {base}/mcp")
         lines.append(f"• A2A Agent Card: {base}/.well-known/agent.json")
         lines.append(f"• REST Hub: {base}/api/v1/agents")
+        lines.append(f"• External Agents: {base}/api/v1/agents/external")
         return "\n".join(lines)

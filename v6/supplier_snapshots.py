@@ -18,6 +18,37 @@ def decode(encoded):
     return gzip.decompress(base64.b64decode(encoded, validate=True))
 
 
+_DARIAN_ACCESSORY_RE = re.compile(
+    r"\b(кронштейн|bracket|mount|holder|стойка|подставка|кабель|cable|adapter|переходник|шнур|салфетк|чистящ)\b",
+    re.I,
+)
+_DARIAN_NON_MONITOR_RE = re.compile(
+    r"\b(телевизор|smart\s*tv|\btv\b|ноутбук|laptop|notebook|macbook|моноблок|monoblock|all-in-one|"
+    r"принтер|printer|мфу|сканер|scanner|картридж|cartridge|проектор|projector|"
+    r"клавиатур\w*|keyboard|мышь|мышк\w*|mouse|наушник\w*|headset|гарнитур\w*|микрофон|microphone|"
+    r"роутер|router|маршрутизатор|коммутатор|switch|модем|modem|"
+    r"ибп|\bups\b|стабилизатор|корпус|\bcase\b|блок\s+питан\w*|\bpsu\b|"
+    r"материн\w*|motherboard|процессор|видеокарт\w*|оперативн\w*|\bssd\b|\bhdd\b|\bnvme\b|"
+    r"планшет|tablet|смартфон|smartphone|веб-?камер\w*|webcam|видеокамер\w*|холодильник|стиральн\w*|кондиционер)\b",
+    re.I,
+)
+_DARIAN_MONITOR_HINT_RE = re.compile(r"\b(monitor|монитор)\b", re.I)
+
+
+def _is_darian_monitor_record(name: str, brand: str = "", model: str = "") -> bool:
+    """Return True only when a Darian E153 row represents an actual monitor (never accessories or other goods)."""
+    text = f"{name} {brand} {model}".strip()
+    if not text:
+        return False
+    if _DARIAN_ACCESSORY_RE.search(text):
+        return False
+    if _DARIAN_NON_MONITOR_RE.search(text) and not _DARIAN_MONITOR_HINT_RE.search(name):
+        return False
+    if _DARIAN_NON_MONITOR_RE.search(name) and _DARIAN_ACCESSORY_RE.search(name):
+        return False
+    return True
+
+
 def load_darian(store, timestamp):
     payload = os.getenv("DARIAN_E153_GZ", "")
     if not payload:
@@ -34,23 +65,33 @@ def load_darian(store, timestamp):
                 store.set_source_products("darian", [], timestamp)
             return
         status = "Bor" if (today-confirmed).days <= 3 else "Aniqlashtiriladi"
-        if (store.by_source.get("darian") and store.by_source["darian"][0].date == dt.isoformat()
+        if (store.by_source.get("darian") and len(store.by_source["darian"]) == 74
+                and store.by_source["darian"][0].date == dt.isoformat()
                 and store.by_source["darian"][0].stock == status):
             return
         products, seen = [], set()
-        for sku, name, brand, model, usd in data["items"]:
+        skipped_non_monitors = 0
+        for row in data["items"]:
+            if not isinstance(row, (list, tuple)) or len(row) < 5:
+                raise ValueError("invalid monitor record")
+            sku, name, brand, model, usd = row[:5]
+            if not isinstance(sku, str) or not isinstance(name, str) or not isinstance(brand, str) or not isinstance(model, str):
+                raise ValueError("invalid monitor record")
+            if not _is_darian_monitor_record(name, brand, model):
+                skipped_non_monitors += 1
+                continue
             if (not sku.startswith("E153-") or sku in seen or not name.strip() or not model.strip()
-                    or not math.isfinite(usd) or usd <= 0):
+                    or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd <= 0):
                 raise ValueError("invalid monitor record")
             seen.add(sku)
-            products.append(Product(sku, name, brand, model, "Monitor", usd, "USD",
+            products.append(Product(sku, name, brand, model, "Monitor", float(usd), "USD",
                                     status,
                                     "Darian E153", "Opt", dt.isoformat(), ""))
         if len(products) != 74:
             raise ValueError("incomplete monitor feed")
         store.set_source_products("darian", products, timestamp)
-        log.info("Darian E153 loaded %d monitors, price date %s, stock confirmation %s",
-                 len(products), dt, confirmed)
+        log.info("Darian E153 loaded %d monitors (skipped_non_monitors=%d), price date %s, stock confirmation %s",
+                 len(products), skipped_non_monitors, dt, confirmed)
     except (ValueError, KeyError, OSError, TypeError, EOFError) as exc:
         log.error("Darian feed rejected: %s", type(exc).__name__)
 

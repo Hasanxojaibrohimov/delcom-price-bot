@@ -71,6 +71,35 @@ def build_disambiguation_keyboard(candidates: List[Dict[str, Any]]) -> Dict[str,
     return {"inline_keyboard": rows}
 
 
+def build_start_keyboard(public_base_url: str = "") -> Dict[str, Any]:
+    rows: List[List[Dict[str, Any]]] = [
+        [{"text": "🖥 Kompyuter yig‘ish", "callback_data": "pcbuild:menu"}],
+    ]
+    base = str(public_base_url or "").strip().rstrip("/")
+    if base.startswith("https://"):
+        rows.append([{"text": "⚙️ Interaktiv konfigurator", "web_app": {"url": base}}])
+    return {"inline_keyboard": rows}
+
+
+def build_pc_budget_keyboard() -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "💼 6 mln so‘m (Ofis)", "callback_data": "pcbuild:6:office"},
+                {"text": "🎮 8 mln so‘m (O‘yin)", "callback_data": "pcbuild:8:gaming"},
+            ],
+            [
+                {"text": "🎮 10 mln so‘m (O‘yin)", "callback_data": "pcbuild:10:gaming"},
+                {"text": "🎮 12 mln so‘m (O‘yin)", "callback_data": "pcbuild:12:gaming"},
+            ],
+            [
+                {"text": "🚀 15 mln so‘m (Pro)", "callback_data": "pcbuild:15:gaming"},
+                {"text": "🔥 20 mln so‘m (Render)", "callback_data": "pcbuild:20:render"},
+            ],
+        ]
+    }
+
+
 ALLOWED_UPDATES = ["message", "business_message", "business_connection", "callback_query"]
 
 
@@ -479,9 +508,64 @@ class TelegramBotAPIRunner:
     async def _reply_to_callback(self, session: aiohttp.ClientSession, token: str, chat_id: int, data: str,
                                  biz_id: str = "") -> None:
         action, pid = data.split(":", 1)
+
+        def _cb_payload(extra: Dict[str, Any]) -> Dict[str, Any]:
+            p = {"chat_id": chat_id, **extra}
+            if biz_id:
+                p["business_connection_id"] = biz_id
+            return p
+
+        if action == "pcbuild":
+            if pid == "menu":
+                await self._api_call(
+                    session,
+                    token,
+                    "sendMessage",
+                    _cb_payload(
+                        {
+                            "text": (
+                                "🖥 Kompyuter yig‘ish (byudjet va moslik tekshiruvi bilan)\n\n"
+                                "Quyidagi so‘mdagi byudjetlardan birini tanlang yoki o‘z byudjetingizni yozing "
+                                "(masalan: «10 mln so‘mga o‘yin kompyuteri yig‘ib ber»):"
+                            ),
+                            "reply_markup": build_pc_budget_keyboard(),
+                        }
+                    ),
+                )
+                return
+            parts = pid.split(":")
+            try:
+                mln = float(parts[0])
+            except ValueError:
+                mln = 0.0
+            role = parts[1] if len(parts) > 1 and parts[1] in ("office", "gaming", "design", "render", "universal") else "gaming"
+            if mln > 0 and self.store.usd_rate > 0:
+                from pc_builder import build_pc_for_budget, format_customer_build
+
+                budget_usd = round((mln * 1_000_000.0) / float(self.store.usd_rate), 2)
+                build = await asyncio.to_thread(
+                    build_pc_for_budget,
+                    self.store,
+                    budget_usd=budget_usd,
+                    role=role,
+                    router_provider="local_nlu",
+                )
+                if build is not None:
+                    self.store.chat_sessions[f"bot:{chat_id}"] = build
+                    reply_txt = format_customer_build(build, currency_display="UZS", usd_rate=self.store.usd_rate)
+                    await self._api_call(session, token, "sendMessage", _cb_payload({"text": reply_txt}))
+                    return
+            await self._api_call(
+                session,
+                token,
+                "sendMessage",
+                _cb_payload({"text": "⚠️ Ushbu byudjet uchun mos qismlar hozircha yetarli emas. Boshqa byudjet tanlang yoki xabar yozing."}),
+            )
+            return
+
         prod = self.cards_db.get_by_id(pid)
         if not prod:
-            await self._api_call(session, token, "sendMessage", {"chat_id": chat_id, "text": "⚠️ Mahsulot bazadan topilmadi."})
+            await self._api_call(session, token, "sendMessage", _cb_payload({"text": "⚠️ Mahsulot bazadan topilmadi."}))
             return
 
         live_uzs = self.search_engine.get_live_price_uzs(prod)
@@ -495,12 +579,12 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendMessage",
-                {"chat_id": chat_id, "text": format_full_specs_message(prod, live_uzs)},
+                _cb_payload({"text": format_full_specs_message(prod, live_uzs)}),
             )
         elif action == "analog":
             analogs = self.cards_db.get_analogs(pid, limit=5)
             kb = build_disambiguation_keyboard(analogs) if analogs else None
-            payload: Dict[str, Any] = {"chat_id": chat_id, "text": format_analogs_message(prod, analogs)}
+            payload: Dict[str, Any] = _cb_payload({"text": format_analogs_message(prod, analogs)})
             if kb:
                 payload["reply_markup"] = kb
             await self._api_call(session, token, "sendMessage", payload)
@@ -509,7 +593,7 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendMessage",
-                {"chat_id": chat_id, "text": format_share_message(prod, live_uzs, self.public_base_url)},
+                _cb_payload({"text": format_share_message(prod, live_uzs, self.public_base_url)}),
             )
         elif action == "order":
             self._awaiting_phone[chat_id] = pid
@@ -517,14 +601,15 @@ class TelegramBotAPIRunner:
                 session,
                 token,
                 "sendMessage",
-                {
-                    "chat_id": chat_id,
-                    "text": (
-                        f"🛒 Buyurtma: {prod['display_name']}\n"
-                        f"💰 Narxi: {format_int(live_uzs)} so'm\n\n"
-                        "Buyurtmani rasmiylashtirish uchun telefon raqamingizni yuboring (masalan: +998 90 123 45 67):"
-                    ),
-                },
+                _cb_payload(
+                    {
+                        "text": (
+                            f"🛒 Buyurtma: {prod['display_name']}\n"
+                            f"💰 Narxi: {format_int(live_uzs)} so'm\n\n"
+                            "Buyurtmani rasmiylashtirish uchun telefon raqamingizni yuboring (masalan: +998 90 123 45 67):"
+                        ),
+                    }
+                ),
             )
 
     async def _handle_message(
@@ -654,6 +739,7 @@ class TelegramBotAPIRunner:
                             "(masalan: i5 14400F, TP-Link AX73 yoki RTX 5060) "
                             "— sizga tasdiqlangan rasmli kartochka, parametrlar va so'mdagi amaldagi narxni yuboraman.\n\nDELCOM"
                         ),
+                        "reply_markup": build_start_keyboard(self.public_base_url),
                     }
                 ),
             )
@@ -720,6 +806,17 @@ class TelegramBotAPIRunner:
         sid = f"bot:{chat_id}"
         zt = await asyncio.to_thread(self.search_engine.process_message, text, session_id=sid, include_admin=False, is_bot_api=True)
 
+        if zt.mode == "ignore":
+            # If user sent a holiday postcard/sticker with a brief greeting caption (e.g. "Assalomu alaykum"),
+            # still inspect the attached image/sticker so holiday media isn't silently ignored.
+            has_media = bool(msg.get("photo") or msg.get("sticker") or msg.get("animation") or msg.get("document"))
+            if has_media:
+                hol_media = await self._detect_media_holiday_reply(session, token, msg)
+                if hol_media is not None:
+                    _, hol_reply = hol_media
+                    await self._api_call(session, token, "sendMessage", _reply_payload({"text": hol_reply}))
+            return
+
         if zt.mode in ("single_card", "priced_card") and zt.product:
             await self.send_product_card(
                 session,
@@ -779,7 +876,46 @@ class TelegramBotAPIRunner:
                     reply_on_no_match=True,
                 )
             if res and res.get("should_reply") and res.get("reply"):
-                await self._api_call(session, token, "sendMessage", _reply_payload({"text": str(res["reply"])}))
+                reply_text = str(res["reply"])
+                if (
+                    int(res.get("matches_count") or 0) == 1
+                    and not res.get("not_found")
+                    and not res.get("is_budget_build")
+                    and not res.get("is_config")
+                ):
+                    from catalog import strip_supplier_artifacts
+
+                    single_title = ""
+                    for line in reply_text.splitlines():
+                        if line.startswith("• "):
+                            single_title = line[2:].strip()
+                            break
+                    if single_title:
+                        matched_card = None
+                        ambiguous = False
+                        for item in self.store.fresh_products():
+                            if strip_supplier_artifacts(item.name).strip() != single_title:
+                                continue
+                            card = self.cards_db.get_for_product(item)
+                            if not card or not card.get("in_stock"):
+                                continue
+                            if matched_card is not None and matched_card.get("product_id") != card.get("product_id"):
+                                ambiguous = True
+                                break
+                            if matched_card is None or (card.get("is_ready_verified") and not matched_card.get("is_ready_verified")):
+                                matched_card = card
+                        if matched_card and not ambiguous and len(reply_text) <= 1000:
+                            self.search_engine.last_product[sid] = matched_card["product_id"]
+                            await self.send_product_card(
+                                session,
+                                token,
+                                chat_id,
+                                matched_card,
+                                reply_text,
+                                business_connection_id=biz_id,
+                            )
+                            return
+                await self._api_call(session, token, "sendMessage", _reply_payload({"text": reply_text}))
 
     async def _poll_loop(self) -> None:
         async with aiohttp.ClientSession() as session:
