@@ -21,12 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import glob
 import io
 import logging
 import os
 import random
 import re
+import signal
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -36,13 +38,16 @@ from aiohttp import web
 from dotenv import load_dotenv
 import json
 from telethon import TelegramClient, events
+from telethon.errors import AuthKeyDuplicatedError
 from telethon.sessions import StringSession
 
 from ai_router import SmartModelRouter
 from antigravity_agent import AntigravityPriceAgent
+from failover_lease import FailoverLeaseWatchdog
+from failover_sync import FailoverStateSynchronizer
 from v6.agent_hub import AIDelcomAgentHub, GITHUB_AGENT_ECOSYSTEM
 from v6.ai_switch import local_only
-from v6.memory_optimizer import BoundedLRUDict, ThreadSafeTTLMap, get_ram_snapshot
+from v6.memory_optimizer import BoundedLRUDict, ThreadSafeTTLMap, get_ram_snapshot, optimize_runtime_memory
 from v6.omnigent_orchestrator import OmnigentMetaHarness
 from card_renderer import render_live_product_card
 from catalog import (
@@ -100,6 +105,10 @@ if local_only():
     # Process-only protection for legacy helpers. The Railway secret is untouched.
     os.environ.pop("GROQ_API_KEY", None)
 
+LOW_MEMORY_MODE = os.environ.get("LOW_MEMORY_MODE", "0").strip() == "1"
+if LOW_MEMORY_MODE:
+    gc.set_threshold(400, 5, 5)
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -109,7 +118,12 @@ logger = logging.getLogger("delcom-price-bot")
 
 TG_API_ID = int(os.environ.get("TG_API_ID") or os.environ.get("TELEGRAM_API_ID") or "0")
 TG_API_HASH = (os.environ.get("TG_API_HASH") or os.environ.get("TELEGRAM_API_HASH") or "").strip()
-TG_SESSION = (os.environ.get("TG_SESSION") or "").strip()
+_FAILOVER_ROLE_ENV = (os.environ.get("FAILOVER_ROLE") or "primary").strip().lower()
+TG_SESSION = (
+    (os.environ.get("TG_SESSION_BACKUP") or os.environ.get("TG_SESSION") or "").strip()
+    if _FAILOVER_ROLE_ENV == "standby"
+    else (os.environ.get("TG_SESSION") or "").strip()
+)
 BOT_API_KEY = (os.environ.get("BOT_API_KEY") or "").strip()
 R23_TG_CHANNEL = (os.environ.get("R23_TG_CHANNEL") or "").strip().lstrip("@")
 PORT = int(os.environ.get("PORT", "8080"))
@@ -124,6 +138,8 @@ OWNER_SILENCE_SECONDS = int(os.environ.get("OWNER_SILENCE_SECONDS", "0"))
 CHAT_COOLDOWN_SECONDS = int(os.environ.get("CHAT_COOLDOWN_SECONDS", "1"))
 MIN_TYPING_DELAY = float(os.environ.get("MIN_TYPING_DELAY", "0.8"))
 MAX_TYPING_DELAY = float(os.environ.get("MAX_TYPING_DELAY", "1.8"))
+
+failover_watchdog = FailoverLeaseWatchdog.from_env(session_str=TG_SESSION)
 
 from miniapp_db import MiniAppStorage
 from miniapp_routes import MiniAppContext, register_miniapp_routes
@@ -558,6 +574,9 @@ async def send_telethon_product_card(
     remember_saved: bool = False,
 ) -> bool:
     """Send a verified DELCOM portrait card using the current catalog price and stock."""
+    if not failover_watchdog.can_act():
+        logger.warning("Blocked send_telethon_product_card (fail-closed lease inactive)")
+        return False
     pid = str(product["product_id"])
     fresh = cards_db.get_by_id(pid)
 
@@ -1233,6 +1252,11 @@ async def _sync_catalog(client: TelegramClient) -> Dict[str, int]:
         logger.warning("V6 post-sync hook error: %s", exc)
     c = store.counts()
     logger.info("Full incremental sync complete: %s", c)
+    if failover_watchdog.enabled and failover_watchdog.can_act():
+        try:
+            await failover_sync.push_all(force=False)
+        except Exception as exc:
+            logger.debug("Post-sync failover push skipped: %s", exc)
     return c
 
 
@@ -1933,6 +1957,28 @@ def check_api_auth(request: web.Request) -> bool:
 
 miniapp_storage = MiniAppStorage(db_path=os.path.join(DATA_DIR, "miniapp.db"))
 
+failover_sync = FailoverStateSynchronizer(
+    watchdog=failover_watchdog,
+    store=store,
+    miniapp_storage=miniapp_storage,
+    v6_db=v6_engine.db,
+    cards_db=cards_db,
+    sync_interval_s=float(os.environ.get("FAILOVER_SYNC_INTERVAL", "60") or "60"),
+)
+
+
+def _schedule_control_state_push() -> None:
+    if not failover_watchdog.enabled or not failover_watchdog.can_act():
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(failover_sync.push_control_state())
+    except RuntimeError:
+        pass
+
+
+store._on_state_saved = _schedule_control_state_push
+
 
 _PRIVATE_NO_CORS_PREFIXES = (
     "/api/admin/",
@@ -2101,7 +2147,8 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
 
     async def ready(_request: web.Request) -> web.Response:
         # No catalog scans, customer data, active probes or financial details.
-        online = bool(tg_connected and client is not None and client.is_connected()
+        lease_ok = failover_watchdog.can_act()
+        online = bool(lease_ok and tg_connected and client is not None and client.is_connected()
                       and telegram_reply_stats.get("dm_listener_active")
                       and telegram_reply_stats.get("saved_messages_listener_active"))
         products = store.counts().get("total", 0)
@@ -2109,6 +2156,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
         return web.json_response({
             "ok": ok, "version": __version__, "commit": get_build_info()["commit_short"],
             "telegram": online, "catalog_loaded": bool(products),
+            "failover_enabled": failover_watchdog.enabled,
+            "failover_role": failover_watchdog.role,
+            "failover_lease": lease_ok,
             "local_only": local_only(), "external_text_routes": len(ai_router._provider_chain(1)),
             "switch_shared": _shared_switch(), "agents_connected": len(agent_hub.agents),
         }, status=200 if ok else 503, headers={"Cache-Control": "no-store"})
@@ -2237,6 +2287,9 @@ def build_web_app(client: Optional[TelegramClient] = None) -> web.Application:
                     "monthly_cost_usd": mon["monthly_cost_usd"],
                 },
                 "api_guard": api_guard.status_summary(),
+                "failover": failover_watchdog.status_snapshot(),
+                "failover_sync": failover_sync.status(),
+                "low_memory_mode": LOW_MEMORY_MODE,
             }
         )
 
@@ -2911,33 +2964,125 @@ async def main() -> None:
     sync_cards_incremental()
 
     await warm_catalog()
-    logger.info("Connecting to Telegram via StringSession...")
-    client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
-    await client.connect()
-    if not await client.is_user_authorized():
-        raise SystemExit("ERROR: TG_SESSION is not authorized. Please regenerate StringSession.")
+    if LOW_MEMORY_MODE:
+        optimize_runtime_memory(cooldown_map=last_owner_reply, ttl_maps=(last_bot_reply,))
 
-    me = await client.get_me()
+    client = TelegramClient(StringSession(TG_SESSION), TG_API_ID, TG_API_HASH)
+    stop_event = asyncio.Event()
+
+    # Start HTTP server FIRST so /health and /readyz stay responsive during lease handshake/quarantine.
+    web_app = build_web_app(client)
+    runner = web.AppRunner(web_app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    await site.start()
+    binfo = get_build_info()
+    logger.info(
+        "HTTP server listening on port %d (%s v%s | commit=%s | deploy=%s | failover=%s role=%s low_mem=%s)",
+        PORT,
+        binfo["product_name"],
+        binfo["version"],
+        binfo["commit_short"],
+        binfo["deployed_at_uzt"],
+        failover_watchdog.enabled,
+        failover_watchdog.role,
+        LOW_MEMORY_MODE,
+    )
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            pass
+
+    # Fail-closed lease gate BEFORE connecting to Telegram!
+    if failover_watchdog.enabled:
+        logger.info(
+            "Failover enabled (node=%s, role=%s): pulling latest synced state and acquiring exclusive lease...",
+            failover_watchdog.node_id,
+            failover_watchdog.role,
+        )
+        await failover_sync.pull_all(force=True)
+        while not stop_event.is_set():
+            if failover_watchdog.role == "primary":
+                await failover_watchdog.signal_primary_ready(True)
+            acquired, acq_res = await failover_watchdog.try_acquire()
+            if acquired:
+                logger.info(
+                    "Exclusive failover lease granted (node=%s role=%s epoch=%s)",
+                    failover_watchdog.node_id,
+                    failover_watchdog.role,
+                    acq_res.get("lease_epoch"),
+                )
+                # Pull once more right after lease acquisition to capture any final handover flush.
+                await failover_sync.pull_all(force=True)
+                break
+            reason = str(acq_res.get("reason") or "lease_busy")
+            if reason == "duplicate_telethon_session":
+                logger.critical(
+                    "BLOCKED: Standby Telethon session matches primary session fingerprint! "
+                    "Configure a distinct TG_SESSION_BACKUP to prevent AuthKeyDuplicatedError."
+                )
+                await runner.cleanup()
+                raise SystemExit("ERROR: duplicate_telethon_session")
+            logger.info("Waiting for failover lease (%s); retrying in 3s...", reason)
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=3.0)
+            except asyncio.TimeoutError:
+                pass
+        if stop_event.is_set():
+            await runner.cleanup()
+            return
+
+    logger.info("Connecting to Telegram via StringSession...")
+    try:
+        await client.connect()
+        if not await client.is_user_authorized():
+            if failover_watchdog.enabled:
+                await failover_watchdog.release()
+            await runner.cleanup()
+            raise SystemExit("ERROR: TG_SESSION is not authorized. Please regenerate StringSession.")
+        me = await client.get_me()
+    except AuthKeyDuplicatedError:
+        logger.critical("AuthKeyDuplicatedError detected! Locking Telegram fail-closed and releasing lease.")
+        failover_watchdog.mark_auth_key_duplicated()
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        await runner.cleanup()
+        raise SystemExit("ERROR: AuthKeyDuplicatedError — generate a dedicated Telethon StringSession.")
+
     tg_connected = True
     tg_user_name = f"{me.first_name or ''} {me.last_name or ''}".strip()
     logger.info("Telegram authorized successfully! User ID=%s", me.id)
 
-    # Initialize V5 Smart Cards background worker & optional Bot API runner
-    card_worker = CardQueueWorker(
-        cards_db=cards_db,
-        tg_client=client,
-        seed_manifest_path=SEED_MANIFEST_PATH,
-        batch_size=20,
-        per_item_delay=0.6,
-    )
+    # Initialize V5 Smart Cards background worker (skipped in 256MB LOW_MEMORY_MODE; synced cards remain active)
+    if not LOW_MEMORY_MODE:
+        card_worker = CardQueueWorker(
+            cards_db=cards_db,
+            tg_client=client,
+            seed_manifest_path=SEED_MANIFEST_PATH,
+            batch_size=20,
+            per_item_delay=0.6,
+        )
+    else:
+        card_worker = None
 
     async def _safe_send_saved(text_msg: str) -> Any:
+        if not failover_watchdog.can_act():
+            logger.warning("Blocked _safe_send_saved (fail-closed lease inactive)")
+            return None
         _remember_saved_bot_text(text_msg)
         sent = await client.send_message(me.id, text_msg)
         _remember_saved_bot_msg(sent)
         return sent
 
     async def _safe_reply(event: events.NewMessage.Event, text_msg: str, is_saved: bool = False) -> Any:
+        if not failover_watchdog.can_act():
+            logger.warning("Blocked _safe_reply (fail-closed lease inactive)")
+            return None
         if is_saved or event.chat_id == me.id:
             _remember_saved_bot_text(text_msg)
         sent = await event.reply(text_msg)
@@ -2946,6 +3091,9 @@ async def main() -> None:
         return sent
 
     async def _safe_send_saved_photo(raw_bytes: bytes, filename: str, caption: str) -> Any:
+        if not failover_watchdog.can_act():
+            logger.warning("Blocked _safe_send_saved_photo (fail-closed lease inactive)")
+            return None
         _remember_saved_bot_text(caption)
         try:
             bio = io.BytesIO(raw_bytes)
@@ -2977,6 +3125,7 @@ async def main() -> None:
         public_base_url=PUBLIC_BASE_URL,
         voice_engine=v6_engine.voice,
         smart_query_cb=process_smart_query,
+        failover_watchdog=failover_watchdog,
     )
 
     async def _notify_owner_unrecognized_photo(
@@ -2990,6 +3139,8 @@ async def main() -> None:
         filename: str = "photo.jpg",
         replied_customer: bool = False,
     ) -> None:
+        if not failover_watchdog.can_act():
+            return
         user_handle = f" (@{cust_username})" if cust_username else ""
         header = (
             "🔔 Rasmda aniq model tasdiqlanmadi"
@@ -3024,22 +3175,6 @@ async def main() -> None:
         except Exception as exc:
             logger.debug("Owner Bot API photo notify skipped: %s", exc)
 
-    # Start HTTP health & V6 API server
-    web_app = build_web_app(client)
-    runner = web.AppRunner(web_app)
-    await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
-    await site.start()
-    binfo = get_build_info()
-    logger.info(
-        "HTTP server listening on port %d (%s v%s | commit=%s | deploy=%s)",
-        PORT,
-        binfo["product_name"],
-        binfo["version"],
-        binfo["commit_short"],
-        binfo["deployed_at_uzt"],
-    )
-
     # Launch once the event loop regains control, after registering handlers.
     initial_task = asyncio.create_task(initial_sync(client))
 
@@ -3047,10 +3182,84 @@ async def main() -> None:
     sync_task = asyncio.create_task(periodic_sync_loop(client))
     daily_1900_task = asyncio.create_task(daily_delcom_1900_loop())
     report_task = asyncio.create_task(daily_sales.owner_loop(v6_engine.db, _safe_send_saved))
-    card_worker.start()
+    if card_worker is not None:
+        card_worker.start()
     tg_bot_runner.start()
 
+    async def _on_lease_lost(reason: str) -> None:
+        global tg_connected
+        logger.warning("FAIL-CLOSED: lease lost (%s) — pausing Telegram replies & Bot API!", reason)
+        tg_connected = False
+        telegram_reply_stats["dm_listener_active"] = False
+        telegram_reply_stats["saved_messages_listener_active"] = False
+        if tg_bot_runner is not None:
+            tg_bot_runner.stop()
+        if failover_watchdog.role == "standby":
+            stop_event.set()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+    async def _on_lease_acquired() -> None:
+        global tg_connected
+        await failover_sync.pull_all(force=True)
+        if not client.is_connected() and not failover_watchdog.status_snapshot().get("auth_key_duplicated"):
+            try:
+                await client.connect()
+            except AuthKeyDuplicatedError:
+                failover_watchdog.mark_auth_key_duplicated()
+                stop_event.set()
+                return
+            except Exception as exc:
+                logger.warning("Telethon reconnect after lease acquisition failed: %s", exc)
+                return
+        tg_connected = bool(client.is_connected())
+        telegram_reply_stats["dm_listener_active"] = tg_connected
+        telegram_reply_stats["saved_messages_listener_active"] = tg_connected
+        if tg_bot_runner is not None and tg_connected:
+            tg_bot_runner.start()
+
+    async def _on_handover_requested() -> None:
+        logger.info("Standby handover requested by recovered primary — flushing state & releasing lease...")
+        stop_event.set()
+        try:
+            await failover_sync.push_all(force=True)
+        except Exception:
+            pass
+        if tg_bot_runner is not None:
+            tg_bot_runner.stop()
+        try:
+            await client.disconnect()
+        except Exception:
+            pass
+        await failover_watchdog.release()
+
+    async def _low_mem_gc_loop() -> None:
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=300.0)
+                break
+            except asyncio.TimeoutError:
+                optimize_runtime_memory(cooldown_map=last_owner_reply, ttl_maps=(last_bot_reply,))
+
+    watchdog_task = asyncio.create_task(
+        failover_watchdog.run_loop(
+            on_acquired=_on_lease_acquired,
+            on_lost=_on_lease_lost,
+            on_handover_requested=_on_handover_requested,
+            stop_event=stop_event,
+        )
+    )
+    state_sync_task = asyncio.create_task(failover_sync.run_loop(stop_event=stop_event))
+    gc_task = asyncio.create_task(_low_mem_gc_loop()) if LOW_MEMORY_MODE else None
+
+    if failover_watchdog.enabled:
+        asyncio.create_task(failover_sync.push_all(force=False))
+
     async def _send_export_if_requested(chat_target: Any, res: Dict[str, Any]) -> bool:
+        if not failover_watchdog.can_act():
+            return False
         if not res.get("is_export") or not res.get("export_rows"):
             return False
         fmt = str(res.get("export_format") or "excel")
@@ -3407,6 +3616,12 @@ async def main() -> None:
     async def on_outgoing(event: events.NewMessage.Event) -> None:
         if not event.is_private:
             return
+        if not failover_watchdog.can_act():
+            return
+        if event.chat_id == me.id and getattr(event, "id", None):
+            claimed = await failover_watchdog.claim_dedup(f"tg:saved:{event.id}", ttl_seconds=1800)
+            if not claimed:
+                return
 
         if await chat_controls.handle_outgoing(event):
             return
@@ -3786,6 +4001,15 @@ async def main() -> None:
     async def on_incoming(event: events.NewMessage.Event) -> None:
         if not event.is_private or event.chat_id == me.id or is_chat_command(event.raw_text or ""):
             return
+        if not failover_watchdog.can_act():
+            logger.debug("Ignored incoming DM chat=%s (fail-closed lease inactive)", event.chat_id)
+            return
+        msg_id = getattr(event, "id", None)
+        if msg_id:
+            claimed = await failover_watchdog.claim_dedup(f"tg:dm:{event.chat_id}:{msg_id}", ttl_seconds=3600)
+            if not claimed:
+                logger.info("Skipped duplicate/unleased DM chat=%s msg_id=%s", event.chat_id, msg_id)
+                return
         await chat_controls.run(event.chat_id, _reply_to_customer, event)
 
     async def _reply_to_customer(event: events.NewMessage.Event) -> None:
@@ -4005,17 +4229,46 @@ async def main() -> None:
         binfo["commit_short"],
     )
     try:
-        await client.run_until_disconnected()
+        disconnect_task = asyncio.create_task(client.run_until_disconnected())
+        stop_wait_task = asyncio.create_task(stop_event.wait())
+        done, pending = await asyncio.wait(
+            {disconnect_task, stop_wait_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for t in pending:
+            t.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        if disconnect_task in done:
+            exc = disconnect_task.exception()
+            if isinstance(exc, AuthKeyDuplicatedError):
+                logger.critical("AuthKeyDuplicatedError during runtime! Entering permanent fail-closed lockdown.")
+                failover_watchdog.mark_auth_key_duplicated()
+            elif exc is not None:
+                raise exc
     finally:
-        initial_task.cancel()
-        sync_task.cancel()
-        daily_1900_task.cancel()
-        report_task.cancel()
-        await asyncio.gather(initial_task, sync_task, daily_1900_task, report_task, return_exceptions=True)
+        stop_event.set()
+        if failover_watchdog.enabled and failover_watchdog.can_act():
+            try:
+                await failover_sync.push_all(force=True)
+            except Exception as exc:
+                logger.debug("Final failover state flush error: %s", exc)
+        bg_tasks = [initial_task, sync_task, daily_1900_task, report_task, watchdog_task, state_sync_task]
+        if gc_task is not None:
+            bg_tasks.append(gc_task)
+        for t in bg_tasks:
+            t.cancel()
+        await asyncio.gather(*bg_tasks, return_exceptions=True)
         if card_worker is not None:
             card_worker.stop()
         if tg_bot_runner is not None:
             tg_bot_runner.stop()
+        try:
+            if client.is_connected():
+                await client.disconnect()
+        except Exception:
+            pass
+        if failover_watchdog.enabled:
+            await failover_watchdog.release()
         await runner.cleanup()
 
 

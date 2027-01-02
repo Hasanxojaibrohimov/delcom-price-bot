@@ -115,9 +115,11 @@ class TelegramBotAPIRunner:
         voice_engine: Any = None,
         smart_query_cb: Optional[Callable[..., Any]] = None,
         chat_controls: Optional[PersonalChatControls] = None,
+        failover_watchdog: Any = None,
     ) -> None:
         self.store = store
         self.chat_controls = chat_controls
+        self.failover_watchdog = failover_watchdog
         self.storage = storage
         self.cards_db = cards_db
         self.search_engine = search_engine
@@ -140,6 +142,10 @@ class TelegramBotAPIRunner:
         self.active = False
         self.bot_username = ""
 
+    def _lease_allows_telegram(self) -> bool:
+        wd = self.failover_watchdog
+        return True if wd is None else bool(wd.can_act())
+
     def _get_token(self) -> str:
         env_tok = (os.environ.get("TG_BOT_TOKEN") or os.environ.get("BOT_TOKEN") or "").strip()
         if env_tok:
@@ -155,6 +161,7 @@ class TelegramBotAPIRunner:
             self._task = asyncio.create_task(self._poll_loop())
 
     def stop(self) -> None:
+        self.active = False
         if self._task and not self._task.done():
             self._task.cancel()
 
@@ -166,6 +173,9 @@ class TelegramBotAPIRunner:
         payload: Optional[Dict[str, Any]] = None,
         form: Optional[aiohttp.FormData] = None,
     ) -> Optional[Dict[str, Any]]:
+        if not self._lease_allows_telegram():
+            logger.debug("Bot API %s blocked (fail-closed lease inactive)", method)
+            return None
         url = f"https://api.telegram.org/bot{token}/{method}"
         try:
             if form is not None:
@@ -913,6 +923,10 @@ class TelegramBotAPIRunner:
     async def _poll_loop(self) -> None:
         async with aiohttp.ClientSession() as session:
             while True:
+                if not self._lease_allows_telegram():
+                    self.active = False
+                    await asyncio.sleep(2)
+                    continue
                 token = self._get_token()
                 if not token:
                     self.active = False
@@ -925,22 +939,32 @@ class TelegramBotAPIRunner:
                         self.bot_username = (me.get("result") or {}).get("username") or ""
                         logger.info("Interactive Telegram Bot API listener LIVE: @%s (DM + Business + Voice)", self.bot_username)
                     else:
-                        await asyncio.sleep(60)
+                        await asyncio.sleep(15)
                         continue
                 try:
+                    poll_timeout = 10 if (self.failover_watchdog is not None and getattr(self.failover_watchdog, "enabled", False)) else 25
                     updates = await self._api_call(
                         session,
                         token,
                         "getUpdates",
                         {
                             "offset": self._offset,
-                            "timeout": 25,
+                            "timeout": poll_timeout,
                             "allowed_updates": list(ALLOWED_UPDATES),
                         },
                     )
                     if updates and updates.get("ok"):
                         for upd in updates.get("result") or []:
-                            self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+                            upd_id = int(upd.get("update_id", 0))
+                            self._offset = max(self._offset, upd_id + 1)
+                            if not self._lease_allows_telegram():
+                                self.active = False
+                                break
+                            if self.failover_watchdog is not None and upd_id > 0:
+                                claimed = await self.failover_watchdog.claim_dedup(f"tg:bot:{upd_id}", ttl_seconds=3600)
+                                if not claimed:
+                                    logger.info("Skipped duplicate/unleased Bot API update_id=%d", upd_id)
+                                    continue
                             if "business_connection" in upd:
                                 self._update_business_connection(upd["business_connection"])
                             elif "callback_query" in upd:
@@ -952,6 +976,7 @@ class TelegramBotAPIRunner:
                     else:
                         await asyncio.sleep(5)
                 except asyncio.CancelledError:
+                    self.active = False
                     raise
                 except Exception as exc:
                     logger.debug("Bot API poll error: %s", exc)
