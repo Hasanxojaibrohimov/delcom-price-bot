@@ -4,7 +4,7 @@
     {
       "label": "AIDelcom: OpenCode iPhone ulash",
       "type": "shell",
-      "command": "if ! command -v opencode >/dev/null 2>&1; then npm install -g @opencode/cli || exit 1; fi; opencode pair --remote",
+      "command": "export PATH=\"$HOME/.local/bin:$PATH\"; if ! command -v opencode >/dev/null 2>&1; then npm install --global --prefix \"$HOME/.local\" @opencode/cli || exit 1; fi; opencode pair --remote",
       "options": {
         "cwd": "${workspaceFolder}"
       },
