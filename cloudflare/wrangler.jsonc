@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aidelcom-failover-coordinator",
+  "main": "failover_coordinator_worker.js",
+  "compatibility_date": "2027-01-02",
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true,
+      "invocation_logs": true
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "FAILOVER_DB",
+      "database_name": "aidelcom-failover-db",
+      "database_id": "15997a24-6d16-4cb1-aa79-ab793f1d7bdf"
+    }
+  ]
+}

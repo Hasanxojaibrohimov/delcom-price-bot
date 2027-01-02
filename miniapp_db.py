@@ -984,10 +984,33 @@ class MiniAppStorage:
 
     # --- Orders ---
     def create_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.strftime("%Y-%m-%d %H:%M UTC")
+        prev_min = datetime.fromtimestamp(now_dt.timestamp() - 60, tz=timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        items_json = json.dumps(order["items"], ensure_ascii=False)
+        tg_uid = str(order.get("tg_user_id", ""))
+        phone = str(order["phone"])
+        total_uzs = int(order["total_uzs"])
         with self._conn() as conn:
+            # Idempotent deduplication across retries / failover handovers
+            existing = conn.execute(
+                """
+                SELECT * FROM orders
+                WHERE phone = ? AND tg_user_id = ? AND items_json = ? AND total_uzs = ?
+                  AND created_at IN (?, ?)
+                ORDER BY id DESC LIMIT 1
+                """,
+                (phone, tg_uid, items_json, total_uzs, now, prev_min),
+            ).fetchone()
+            if existing is not None:
+                res = self._row_to_order(dict(existing))
+                res["duplicate_prevented"] = True
+                return res
+
             row = conn.execute("SELECT COALESCE(MAX(id), 0) AS mx FROM orders").fetchone()
             next_num = 1001 + int(row["mx"])
+            while conn.execute("SELECT 1 FROM orders WHERE order_no=?", (f"AD-{next_num}",)).fetchone():
+                next_num += 1
             order_no = f"AD-{next_num}"
             cur = conn.execute(
                 """
@@ -1001,17 +1024,17 @@ class MiniAppStorage:
                     order_no,
                     now,
                     order.get("customer_name", ""),
-                    str(order.get("tg_user_id", "")),
+                    tg_uid,
                     order.get("tg_username", ""),
                     order.get("client_token", ""),
                     order.get("lang", "uz"),
-                    order["phone"],
+                    phone,
                     order.get("address", ""),
                     order.get("location_lat"),
                     order.get("location_lng"),
                     order.get("note", ""),
-                    json.dumps(order["items"], ensure_ascii=False),
-                    int(order["total_uzs"]),
+                    items_json,
+                    total_uzs,
                     float(order["total_usd"]),
                     float(order["usd_rate"]),
                     float(order["markup_percent"]),

@@ -2574,6 +2574,12 @@ class CatalogStore:
         os.replace(tmp_path, self.state_path)
         if self.cache_store is not None:
             self.cache_store.invalidate_price_cache(reason="settings_updated")
+        hook = getattr(self, "_on_state_saved", None)
+        if callable(hook):
+            try:
+                hook()
+            except Exception:
+                pass
 
     def is_chat_disabled(self, chat_id: object) -> bool:
         try:
