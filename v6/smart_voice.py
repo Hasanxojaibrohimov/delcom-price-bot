@@ -307,16 +307,26 @@ class SmartVoiceEngine:
 
     @staticmethod
     def _check_faster_whisper() -> bool:
+        if os.environ.get("LOW_MEMORY_MODE", "0").strip() == "1":
+            return False
+        import importlib.util
         try:
-            import faster_whisper  # type: ignore  # noqa: F401
-            return True
-        except ImportError:
+            return importlib.util.find_spec("faster_whisper") is not None
+        except Exception:
             return False
 
     def _has_local_ram_headroom(self) -> Tuple[bool, Dict[str, Optional[float]]]:
         rss_mb = get_process_memory_mb()
         lim_mb, cur_mb = get_container_memory_info_mb()
         free_mb = round(lim_mb - cur_mb, 1) if (lim_mb is not None and cur_mb is not None) else None
+
+        if os.environ.get("LOW_MEMORY_MODE", "0").strip() == "1":
+            return False, {
+                "process_ram_mb": rss_mb,
+                "container_limit_mb": lim_mb,
+                "container_used_mb": cur_mb,
+                "container_free_mb": free_mb,
+            }
 
         # If local model is already loaded in RAM, allow reuse unless container is critically tight (<120 MB free)
         if self._local_model is not None:

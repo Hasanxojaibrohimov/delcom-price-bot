@@ -1,0 +1,12 @@
+{
+  "name": "AIDelcom OpenCode workspace",
+  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "postCreateCommand": "npm install --global --prefix \"$HOME/.local\" @opencode/cli",
+  "customizations": {
+    "vscode": {
+      "settings": {
+        "task.allowAutomaticTasks": "off"
+      }
+    }
+  }
+}
