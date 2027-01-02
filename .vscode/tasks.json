@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "AIDelcom: OpenCode iPhone ulash",
+      "type": "shell",
+      "command": "if ! command -v opencode >/dev/null 2>&1; then npm install -g @opencode/cli || exit 1; fi; opencode pair --remote",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "presentation": {
+        "reveal": "always",
+        "focus": true,
+        "panel": "dedicated",
+        "clear": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}
