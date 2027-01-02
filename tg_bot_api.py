@@ -921,6 +921,22 @@ class TelegramBotAPIRunner:
                 await self._api_call(session, token, "sendMessage", _reply_payload({"text": reply_text}))
 
     async def _poll_loop(self) -> None:
+        from promotions import Promotions
+        self.active = False
+        self.news = None
+        self.news_task = None
+        self.news_token = None
+        try:
+            await self._poll_updates(Promotions)
+        finally:
+            if self.news_task:
+                self.news_task.cancel()
+                await asyncio.gather(self.news_task, return_exceptions=True)
+            if self.news:
+                self.news.db.close()
+            self.news_token = None
+
+    async def _poll_updates(self, promotions_cls) -> None:
         async with aiohttp.ClientSession() as session:
             while True:
                 if not self._lease_allows_telegram():
@@ -932,11 +948,36 @@ class TelegramBotAPIRunner:
                     self.active = False
                     await asyncio.sleep(30)
                     continue
+                if self.news_token != token:
+                    self.active = False
+                    if self.news_task:
+                        self.news_task.cancel()
+                        await asyncio.gather(self.news_task, return_exceptions=True)
+                        self.news_task = None
+                        self.news.db.close()
+                        self.news = None
                 if not self.active:
                     me = await self._api_call(session, token, "getMe")
                     if me and me.get("ok"):
                         self.active = True
                         self.bot_username = (me.get("result") or {}).get("username") or ""
+                        self.news_token = token
+                        owner = os.environ.get("PROMO_OWNER_ID", "").strip()
+                        identity = me["result"]
+                        if (self.news is None and self.bot_username.lower() == "aidelcom_bot"
+                                and owner.isdecimal() and int(owner) > 0 and identity.get("id")):
+                            try:
+                                path = os.path.join(os.environ.get("DATA_DIR", "data"),
+                                                    f"news-{identity['id']}-{int(owner)}.sqlite")
+                                self.news = promotions_cls(self, int(owner), path)
+                                self.news.identity = identity["id"]
+                                async def news_api(method, payload):
+                                    if not self.active or self.news.identity != (me.get("result") or {}).get("id"):
+                                        return None
+                                    return await self._api_call(session, self.news_token, method, payload)
+                                self.news_task = asyncio.create_task(self.news.run(news_api))
+                            except Exception:
+                                logger.exception("News unavailable")
                         logger.info("Interactive Telegram Bot API listener LIVE: @%s (DM + Business + Voice)", self.bot_username)
                     else:
                         await asyncio.sleep(15)
@@ -964,6 +1005,13 @@ class TelegramBotAPIRunner:
                                 claimed = await self.failover_watchdog.claim_dedup(f"tg:bot:{upd_id}", ttl_seconds=3600)
                                 if not claimed:
                                     logger.info("Skipped duplicate/unleased Bot API update_id=%d", upd_id)
+                                    continue
+                            if self.news:
+                                try:
+                                    if await self.news.handle(news_api, upd):
+                                        continue
+                                except Exception:
+                                    logger.exception("Promotion update skipped")
                                     continue
                             if "business_connection" in upd:
                                 self._update_business_connection(upd["business_connection"])
