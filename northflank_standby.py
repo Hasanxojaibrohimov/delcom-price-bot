@@ -4,6 +4,7 @@ import os
 import threading
 import time
 import urllib.request
+from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PRIMARY = os.getenv("PRIMARY_HEALTH_URL", "https://delcom-ai-agent-production.up.railway.app/health")
@@ -28,7 +29,14 @@ def probe():
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in ("/", "/health", "/status"):
+        self.respond(send_body=True)
+
+    def do_HEAD(self):
+        self.respond(send_body=False)
+
+    def respond(self, send_body):
+        path = urlsplit(self.path).path.rstrip("/") or "/"
+        if path not in ("/", "/health", "/status"):
             self.send_error(404)
             return
         with lock:
@@ -40,7 +48,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if send_body:
+            self.wfile.write(body)
 
 if __name__ == "__main__":
     threading.Thread(target=probe, daemon=True).start()
